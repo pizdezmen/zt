@@ -14,3 +14,4 @@ lightyear = { workspace = true, features = [
     "input_native",
 ] }
 serde = { workspace = true }
+miniz_oxide = "0.8"

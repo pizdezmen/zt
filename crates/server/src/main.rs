@@ -2,10 +2,11 @@
 //!
 //! Запуск: `cargo run --release -p server` (порт 5000)
 //! или `cargo run --release -p server -- --port 6000`.
+//! Мир: `--new-world имя --size 4096 --seed 123` или `--world имя` (см. [`server::world`]).
 
 use bevy::{app::ScheduleRunnerPlugin, log::LogPlugin, prelude::*, state::app::StatesPlugin};
 use lightyear::prelude::server::ServerPlugins;
-use server::{GameServerPlugin, spawn_network_server, start_server};
+use server::{GameServerPlugin, insert_terrain, spawn_network_server, start_server, world};
 use shared::{DEFAULT_PORT, SharedPlugin, TICK_DURATION};
 
 fn main() {
@@ -23,6 +24,8 @@ fn main() {
     .add_plugins((SharedPlugin, GameServerPlugin))
     .add_systems(Startup, start_server);
 
+    let terrain = world::load_or_create(&world::WorldArgs::from_env());
+    insert_terrain(app.world_mut(), terrain);
     spawn_network_server(app.world_mut(), port);
     info!("Сервер слушает UDP-порт {port}");
     app.run();

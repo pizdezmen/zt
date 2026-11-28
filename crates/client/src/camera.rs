@@ -9,6 +9,8 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions},
 };
 
+use shared::terrain::Terrain;
+
 use crate::player::LocalPlayer;
 
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -170,6 +172,7 @@ fn rotate_camera(
 fn follow_player(
     time: Res<Time>,
     mode: Res<CameraMode>,
+    terrain: Option<Res<Terrain>>,
     player: Single<&Transform, (With<LocalPlayer>, Without<GameCamera>)>,
     camera: Single<(&mut Transform, &mut GameCamera)>,
 ) {
@@ -185,7 +188,10 @@ fn follow_player(
             let offset = Vec3::new(SHOULDER_OFFSET, 0.0, cam.third_person_distance);
             cam_tf.translation = cam.focus + rotation * offset;
             // Не уходим под землю, когда смотрим снизу вверх.
-            cam_tf.translation.y = cam_tf.translation.y.max(0.3);
+            let ground = terrain
+                .as_ref()
+                .map_or(0.0, |t| t.height(cam_tf.translation.x, cam_tf.translation.z));
+            cam_tf.translation.y = cam_tf.translation.y.max(ground + 0.3);
             cam_tf.rotation = rotation;
         }
         CameraMode::TopDown => {

@@ -7500,6 +7500,8 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "lightyear",
+ "ron",
+ "serde",
  "shared",
 ]
 
@@ -7540,6 +7542,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "lightyear",
+ "miniz_oxide 0.8.9",
  "serde",
 ]
 

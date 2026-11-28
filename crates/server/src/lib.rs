@@ -2,20 +2,29 @@
 //! - внутри игры, когда играешь один (сервер локально, см. `client`);
 //! - отдельной программой `dedicated` для сетевой игры.
 //!
-//! Сервер создаёт персонажа каждому подключившемуся, считает движение по вводу
-//! от клиентов и рассылает результат всем.
+//! Сервер создаёт или загружает мир ([`world`]), отдаёт рельеф каждому
+//! подключившемуся, создаёт ему персонажа, считает движение по вводу от
+//! клиентов и рассылает результат всем.
+
+pub mod world;
 
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
+use std::sync::Arc;
+
 use bevy::prelude::*;
 use lightyear::connection::client::Connected;
+use lightyear::connection::host::HostClient;
 use lightyear::netcode::NetcodeServer;
 use lightyear::prelude::server::*;
 use lightyear::prelude::*;
+use shared::terrain::{PIECE_SIZE, Terrain, TerrainChannel, TerrainPiece};
 use shared::{PRIVATE_KEY, PROTOCOL_ID, Player, SimPosition};
 
 /// Как часто сервер рассылает состояние мира клиентам.
 const SEND_INTERVAL: core::time::Duration = core::time::Duration::from_millis(50);
+/// Сколько кусков рельефа отправлять одному игроку за кадр.
+const PIECES_PER_FRAME: usize = 4;
 
 pub struct GameServerPlugin;
 
@@ -23,7 +32,49 @@ impl Plugin for GameServerPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(ReplicationMetadata::new(SEND_INTERVAL))
             .add_observer(on_new_link)
-            .add_observer(on_connected);
+            .add_observer(on_connected)
+            .add_systems(Update, upload_terrain);
+    }
+}
+
+/// Файл рельефа, который сервер отдаёт игрокам.
+#[derive(Resource, Clone)]
+pub struct TerrainFile(pub Arc<Vec<u8>>);
+
+/// Кладёт рельеф мира в сервер. Вызывать до запуска.
+pub fn insert_terrain(world: &mut World, terrain: Terrain) {
+    world.insert_resource(TerrainFile(Arc::new(terrain.to_bytes())));
+    world.insert_resource(terrain);
+}
+
+/// Игроку ещё отправляется рельеф: следующий кусок.
+#[derive(Component)]
+struct TerrainUpload {
+    next: usize,
+}
+
+/// Шлёт рельеф кусками, по несколько за кадр, чтобы не забить канал.
+fn upload_terrain(
+    file: Option<Res<TerrainFile>>,
+    mut uploads: Query<(Entity, &mut TerrainUpload, &mut MessageSender<TerrainPiece>)>,
+    mut commands: Commands,
+) {
+    let Some(file) = file else { return };
+    let pieces: Vec<&[u8]> = file.0.chunks(PIECE_SIZE).collect();
+    let total = pieces.len() as u32;
+    for (entity, mut upload, mut sender) in &mut uploads {
+        let end = (upload.next + PIECES_PER_FRAME).min(pieces.len());
+        for index in upload.next..end {
+            sender.send::<TerrainChannel>(TerrainPiece {
+                index: index as u32,
+                total,
+                bytes: pieces[index].to_vec(),
+            });
+        }
+        upload.next = end;
+        if end == pieces.len() {
+            commands.entity(entity).remove::<TerrainUpload>();
+        }
     }
 }
 
@@ -68,19 +119,24 @@ fn on_new_link(trigger: On<Add<LinkOf>>, mut commands: Commands) {
         .insert((ReplicationSender, Name::new("Client")));
 }
 
-/// Клиент подключился: создаём ему персонажа.
+/// Клиент подключился: отправляем ему рельеф и создаём персонажа.
 /// Свой персонаж у клиента предсказывается, чужие интерполируются.
 /// Когда клиент отключается, его персонаж удаляется.
 fn on_connected(
     trigger: On<Add<Connected>>,
-    clients: Query<&RemoteId, With<ClientOf>>,
+    clients: Query<(&RemoteId, Has<HostClient>), With<ClientOf>>,
     players: Query<(), With<Player>>,
     mut commands: Commands,
 ) {
-    let Ok(client_id) = clients.get(trigger.entity) else {
+    let Ok((client_id, is_host)) = clients.get(trigger.entity) else {
         return;
     };
     let client_id = client_id.0;
+    // Одиночная игра: клиент живёт в одном процессе с сервером, рельеф у него
+    // уже есть. Остальным отправляем.
+    if !is_host {
+        commands.entity(trigger.entity).insert(TerrainUpload { next: 0 });
+    }
     // Ставим рядом друг с другом, а не в одну точку.
     let index = players.iter().count() as f32;
     let position = Vec2::new(index * 1.5, 0.0);

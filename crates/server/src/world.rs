@@ -1,0 +1,198 @@
+//! Мир на диске: создание нового мира и загрузка готового.
+//!
+//! ```text
+//! saves/<имя>/
+//!   world.ron      зерно, размер и настройки рельефа, чтобы их можно было прочитать
+//!   terrain.bin    рельеф: настройки и сжатая сетка высот
+//! ```
+//!
+//! Флаги запуска (и у игры, и у выделенного сервера):
+//! - `--new-world имя [--size метры] [--seed число]` — создать новый мир;
+//! - `--world имя` — загрузить готовый;
+//! - без флагов загружается мир `world`, а если его нет, он создаётся.
+
+use std::path::{Path, PathBuf};
+
+use bevy::prelude::*;
+use shared::terrain::{Terrain, TerrainData, TerrainSettings, generate};
+
+/// Папка с мирами (от папки, из которой запущена игра).
+pub const SAVES_DIR: &str = "saves";
+/// Мир по умолчанию.
+pub const DEFAULT_WORLD: &str = "world";
+/// Размер нового мира по умолчанию, м.
+pub const DEFAULT_SIZE: u32 = 4096;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorldArgs {
+    pub name: String,
+    /// `--new-world`: создать новый мир, а не загрузить.
+    pub create: bool,
+    pub size: Option<u32>,
+    pub seed: Option<u64>,
+}
+
+impl WorldArgs {
+    pub fn from_env() -> Self {
+        Self::parse(std::env::args().skip(1))
+    }
+
+    pub fn parse(args: impl IntoIterator<Item = String>) -> Self {
+        let mut out = WorldArgs {
+            name: DEFAULT_WORLD.into(),
+            create: false,
+            size: None,
+            seed: None,
+        };
+        let mut args = args.into_iter();
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--new-world" => {
+                    out.create = true;
+                    out.name = args.next().expect("После --new-world нужно имя мира");
+                }
+                "--world" => out.name = args.next().expect("После --world нужно имя мира"),
+                "--size" => {
+                    let v = args.next().unwrap_or_default();
+                    out.size = Some(v.parse().unwrap_or_else(|_| {
+                        panic!("--size: нужен размер мира в метрах, например 4096, а не «{v}»")
+                    }));
+                }
+                "--seed" => {
+                    let v = args.next().unwrap_or_default();
+                    out.seed = Some(v.parse().unwrap_or_else(|_| {
+                        panic!("--seed: нужно целое число, а не «{v}»")
+                    }));
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+}
+
+#[derive(serde::Serialize)]
+struct WorldInfo<'a> {
+    name: &'a str,
+    terrain: &'a TerrainSettings,
+}
+
+pub fn world_dir(name: &str) -> PathBuf {
+    Path::new(SAVES_DIR).join(name)
+}
+
+/// Создаёт или загружает мир по флагам запуска и возвращает его рельеф.
+pub fn load_or_create(args: &WorldArgs) -> Terrain {
+    let dir = world_dir(&args.name);
+    let exists = dir.join("terrain.bin").exists();
+    if args.create && exists {
+        panic!(
+            "Мир «{}» уже есть ({}). Выбери другое имя или удали папку.",
+            args.name,
+            dir.display()
+        );
+    }
+    if !args.create && exists {
+        if args.size.is_some() || args.seed.is_some() {
+            warn!("--size и --seed действуют только с --new-world, мир «{}» уже создан", args.name);
+        }
+        let terrain = load(&dir).unwrap_or_else(|e| panic!("Мир «{}» не загрузился: {e}", args.name));
+        info!(
+            "Загружен мир «{}»: {} м, зерно {}",
+            args.name, terrain.settings.size, terrain.settings.seed
+        );
+        return terrain;
+    }
+    if !args.create && args.name != DEFAULT_WORLD {
+        panic!("Мира «{}» нет. Создать: --new-world {}", args.name, args.name);
+    }
+
+    let settings = TerrainSettings::new(
+        args.seed.unwrap_or_else(random_seed),
+        args.size.unwrap_or(DEFAULT_SIZE),
+    );
+    let started = std::time::Instant::now();
+    let terrain = Terrain::new(generate(&settings));
+    info!(
+        "Создан мир «{}»: {} м, зерно {}, за {:.2} с",
+        args.name,
+        terrain.settings.size,
+        terrain.settings.seed,
+        started.elapsed().as_secs_f32()
+    );
+    save(&dir, &args.name, &terrain).unwrap_or_else(|e| {
+        panic!("Не удалось сохранить мир в {}: {e}", dir.display())
+    });
+    terrain
+}
+
+pub fn save(dir: &Path, name: &str, terrain: &TerrainData) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let info = WorldInfo {
+        name,
+        terrain: &terrain.settings,
+    };
+    let text = ron::ser::to_string_pretty(&info, ron::ser::PrettyConfig::default())
+        .map_err(std::io::Error::other)?;
+    write_atomic(&dir.join("world.ron"), text.as_bytes())?;
+    write_atomic(&dir.join("terrain.bin"), &terrain.to_bytes())
+}
+
+pub fn load(dir: &Path) -> Result<Terrain, Box<dyn std::error::Error>> {
+    let bytes = std::fs::read(dir.join("terrain.bin"))?;
+    Ok(Terrain::new(TerrainData::from_bytes(&bytes)?))
+}
+
+/// Сначала во временный файл, потом переименование: если игра упадёт посреди
+/// записи, старый файл останется целым.
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)
+}
+
+fn random_seed() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos(),
+    );
+    // Короткое число, чтобы его было удобно записать и повторить.
+    hasher.finish() % 1_000_000_000
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_args() {
+        let args = |s: &str| WorldArgs::parse(s.split_whitespace().map(String::from));
+        assert_eq!(args("").name, "world");
+        let a = args("--connect 1.2.3.4 --new-world mir --size 6000 --seed 42");
+        assert_eq!(
+            a,
+            WorldArgs {
+                name: "mir".into(),
+                create: true,
+                size: Some(6000),
+                seed: Some(42)
+            }
+        );
+        assert!(!args("--world mir").create);
+    }
+
+    #[test]
+    fn save_and_load() {
+        let dir = std::env::temp_dir().join(format!("zt-world-test-{}", std::process::id()));
+        let terrain = Terrain::new(generate(&TerrainSettings::new(9, 512)));
+        save(&dir, "test", &terrain).unwrap();
+        let loaded = load(&dir).unwrap();
+        assert_eq!(*loaded.0, *terrain.0);
+        assert!(std::fs::read_to_string(dir.join("world.ron")).unwrap().contains("seed: 9"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
