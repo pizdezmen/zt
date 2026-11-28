@@ -1,4 +1,4 @@
-# Настройка среды для сборки игры на Windows и полная проверка.
+﻿# Настройка среды для сборки игры на Windows и полная проверка.
 # Запуск из корня проекта (PowerShell):
 #   powershell -ExecutionPolicy Bypass -File tools\setup.ps1
 $ErrorActionPreference = "Stop"
@@ -54,13 +54,14 @@ Write-Host ("Собрано за {0:N0} с" -f $sw.Elapsed.TotalSeconds)
 
 Step "7. Запуск игры на 25 секунд"
 $log = "target\game-check.log"
-$p = Start-Process cargo -ArgumentList "run","--release" -PassThru -NoNewWindow -RedirectStandardError $log
+$logErr = "target\game-check-err.log"
+$p = Start-Process cargo -ArgumentList "run","--release" -PassThru -NoNewWindow -RedirectStandardOutput $log -RedirectStandardError $logErr
 Start-Sleep 25
 if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force; Get-Process game -ErrorAction SilentlyContinue | Stop-Process -Force }
-$text = Get-Content $log -Raw
+$text = (Get-Content $log -Raw -Encoding UTF8) + (Get-Content $logErr -Raw -Encoding UTF8)
 if ($text -match "Загружено анимаций: (\d+)") { Write-Host "Анимаций загружено: $($Matches[1])" -ForegroundColor Green }
 else { Write-Host "Строки про анимации нет, смотри $log" -ForegroundColor Yellow }
-$errors = Select-String -Path $log -Pattern "ERROR|panicked"
+$errors = Select-String -Path $log, $logErr -Pattern "ERROR|panicked" -Encoding UTF8
 if ($errors) { Write-Host "Ошибки в логе:" -ForegroundColor Red; $errors | ForEach-Object { $_.Line } }
 else { Write-Host "Ошибок в логе нет" -ForegroundColor Green }
 
