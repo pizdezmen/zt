@@ -9,6 +9,7 @@ use bevy::prelude::*;
 use lightyear::prelude::input::native::InputPlugin;
 use lightyear::prelude::*;
 
+use crate::terrain::{TerrainChannel, TerrainPiece};
 use crate::{Facing, HandledPresses, MotionState, Player, PlayerInput, SimPosition, Velocity};
 
 pub struct ProtocolPlugin;
@@ -16,6 +17,15 @@ pub struct ProtocolPlugin;
 impl Plugin for ProtocolPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(InputPlugin::<PlayerInput>::default());
+
+        // Рельеф: сервер шлёт его кусками подключившемуся игроку.
+        app.add_channel::<TerrainChannel>(ChannelSettings {
+            mode: ChannelMode::OrderedReliable(ReliableSettings::default()),
+            ..default()
+        })
+        .add_direction(NetworkDirection::ServerToClient);
+        app.register_message::<TerrainPiece>()
+            .add_direction(NetworkDirection::ServerToClient);
 
         app.component::<Player>().replicate();
         app.component::<SimPosition>()

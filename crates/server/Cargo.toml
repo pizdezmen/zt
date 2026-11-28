@@ -12,6 +12,8 @@ path = "src/main.rs"
 shared = { path = "../shared" }
 bevy = { workspace = true, features = ["std", "multi_threaded", "bevy_log", "bevy_state"] }
 lightyear = { workspace = true, features = ["std", "server", "netcode", "udp"] }
+serde = { workspace = true }
+ron = "0.12"
 
 [dev-dependencies]
 # Для теста: настоящий сетевой клиент в одном процессе с сервером.

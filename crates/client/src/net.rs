@@ -12,7 +12,7 @@ use lightyear::netcode::client_plugin::NetcodeConfig;
 use lightyear::prelude::client::*;
 use lightyear::prelude::server::ServerPlugins;
 use lightyear::prelude::*;
-use ::server::{GameServerPlugin, spawn_local_server, start_server};
+use ::server::{GameServerPlugin, insert_terrain, spawn_local_server, start_server, world};
 use shared::{DEFAULT_PORT, PRIVATE_KEY, PROTOCOL_ID, TICK_DURATION};
 
 pub enum Mode {
@@ -60,6 +60,8 @@ pub fn add_network(app: &mut App, mode: &Mode) {
                 },
                 GameServerPlugin,
             ));
+            let terrain = world::load_or_create(&world::WorldArgs::from_env());
+            insert_terrain(app.world_mut(), terrain);
             let server = spawn_local_server(app.world_mut());
             app.world_mut()
                 .spawn((Client, Name::new("LocalClient"), LinkOf { endpoint: server }));

@@ -5,6 +5,10 @@
 //!   и в сеть не выходит;
 //! - `cargo run --release -- --connect 192.168.1.10:5000` — подключиться к
 //!   выделенному серверу (`cargo run --release -p server`) по IP.
+//!
+//! Мир в одиночной игре: `--new-world имя --size 4096 --seed 123` создаёт новый,
+//! `--world имя` загружает готовый, без флагов берётся мир `world`
+//! (папка `saves/`, см. `server::world`).
 
 mod animation;
 mod camera;
@@ -12,6 +16,7 @@ mod hud;
 mod input;
 mod net;
 mod player;
+mod terrain;
 mod world;
 
 use bevy::prelude::*;
@@ -43,6 +48,7 @@ fn main() {
 
     app.add_plugins((
         world::WorldPlugin,
+        terrain::TerrainPlugin,
         player::PlayerPlugin,
         input::InputPlugin,
         animation::PlayerAnimationPlugin,

@@ -1,6 +1,7 @@
 //! Сервер и клиент по настоящему UDP на этом компьютере, без окна.
 //! Клиент подключается, получает своего персонажа, жмёт «вперёд» и прыжок,
 //! а сервер двигает персонажа и запускает прыжок ровно один раз.
+//! Рельеф с сервера доходит до клиента целиком.
 
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use core::time::Duration;
@@ -13,10 +14,16 @@ use lightyear::prelude::input::client::InputSystems;
 use lightyear::prelude::input::native::{ActionState, InputMarker};
 use lightyear::prelude::server::ServerPlugins;
 use lightyear::prelude::*;
-use ::server::{GameServerPlugin, spawn_network_server, start_server};
+use ::server::{GameServerPlugin, insert_terrain, spawn_network_server, start_server};
+use shared::terrain::{Terrain, TerrainSettings, generate};
 use shared::*;
 
 const PORT: u16 = 5917;
+
+/// Мир 2 км: файл рельефа больше одного куска.
+fn test_terrain() -> Terrain {
+    Terrain::new(generate(&TerrainSettings::new(31337, 2048)))
+}
 
 fn server_app() -> App {
     let mut app = App::new();
@@ -26,6 +33,7 @@ fn server_app() -> App {
         })
         .add_plugins((SharedPlugin, GameServerPlugin))
         .add_systems(Startup, start_server);
+    insert_terrain(app.world_mut(), test_terrain());
     spawn_network_server(app.world_mut(), PORT);
     app.finish();
     app.cleanup();
@@ -119,6 +127,13 @@ fn client_moves_player_on_server() {
 
     run_both(&mut server, &mut client, Duration::from_secs(2));
 
+    // Рельеф дошёл целиком и совпадает с серверным.
+    let terrain = client
+        .world()
+        .get_resource::<Terrain>()
+        .expect("рельеф не дошёл до клиента");
+    assert_eq!(*terrain.0, *test_terrain().0);
+
     // У клиента появился свой предсказанный персонаж.
     let predicted = client
         .world_mut()
@@ -205,6 +220,7 @@ fn local_game_moves_player() {
             })
             .in_set(InputSystems::WriteClientInputs),
         );
+    insert_terrain(app.world_mut(), test_terrain());
     let server = ::server::spawn_local_server(app.world_mut());
     app.world_mut()
         .spawn((Client, LinkOf { endpoint: server }));

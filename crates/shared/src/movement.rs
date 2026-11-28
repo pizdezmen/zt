@@ -1,6 +1,7 @@
 //! Движение персонажа игрока.
 //!
-//! Мир плоский (XZ), высоту пока не считаем: прыжок и кувырок «рисует» анимация.
+//! Позиция персонажа на карте двумерная (X, Z). Высота берётся из рельефа
+//! ([`Terrain::height`](crate::terrain::Terrain)), прыжок и кувырок «рисует» анимация.
 //! Все скорости и длительности в одном месте, чтобы их было легко подкручивать.
 
 use bevy::prelude::*;
@@ -9,6 +10,7 @@ use lightyear::prelude::input::native::ActionState;
 use serde::{Deserialize, Serialize};
 
 use crate::input::{HandledPresses, PlayerInput};
+use crate::terrain::Terrain;
 
 /// Как быстро набирается и сбрасывается скорость (чем больше, тем резче).
 const ACCELERATION: f32 = 12.0;
@@ -217,6 +219,7 @@ fn local_dir(facing: Vec2, move_dir: Vec2) -> MoveDir {
 /// вводом, и результат получается тот же.
 pub fn simulate_players(
     time: Res<Time>,
+    terrain: Option<Res<Terrain>>,
     mut players: Query<
         (
             &ActionState<PlayerInput>,
@@ -349,6 +352,14 @@ pub fn simulate_players(
         velocity.0 = velocity.0.lerp(target_velocity, blend);
 
         position.0 += velocity.0 * dt;
+        // За краем мира ничего нет: дальше края не пускаем.
+        if let Some(terrain) = &terrain {
+            let clamped = terrain.clamp_to_map(position.0);
+            if clamped != position.0 {
+                position.0 = clamped;
+                velocity.0 = Vec2::ZERO;
+            }
+        }
 
         state.moving = moving;
         state.speed = velocity.0.length();
