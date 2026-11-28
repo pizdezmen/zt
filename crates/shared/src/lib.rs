@@ -19,7 +19,7 @@ pub use input::*;
 pub use movement::*;
 
 /// Тиков симуляции в секунду.
-pub const TICK_HZ: f64 = 64.0;
+pub const TICK_HZ: f64 = 30.0;
 pub const TICK_DURATION: Duration = Duration::from_nanos((1e9 / TICK_HZ) as u64);
 
 /// Порт выделенного сервера по умолчанию (UDP).
