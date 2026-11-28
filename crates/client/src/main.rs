@@ -36,7 +36,7 @@ fn main() {
             player::PlayerPlugin,
             input::InputPlugin,
             animation::PlayerAnimationPlugin,
-            camera::TopDownCameraPlugin,
+            camera::GameCameraPlugin,
             hud::HudPlugin,
         ))
         .run();

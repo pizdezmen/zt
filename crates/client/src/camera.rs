@@ -1,58 +1,205 @@
-//! Камера сверху под углом, плавно следует за игроком. Колесо мыши = зум.
+//! Камера. Два режима, переключаются на F5:
+//! - из-за спины (по умолчанию): мышь крутит камеру, персонаж смотрит туда же, прицел в центре;
+//! - сверху: камера над игроком, персонаж смотрит на курсор.
+//! Колесо мыши = зум в обоих режимах. Esc отпускает курсор, клик снова захватывает.
 
-use bevy::{input::mouse::AccumulatedMouseScroll, prelude::*};
+use bevy::{
+    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
+    prelude::*,
+    window::{CursorGrabMode, CursorOptions},
+};
 
 use crate::player::LocalPlayer;
 
-/// Направление от игрока к камере (не нормализовано): сверху и чуть сзади.
-const CAMERA_OFFSET_DIR: Vec3 = Vec3::new(0.0, 1.0, 0.62);
-const MIN_DISTANCE: f32 = 6.0;
-const MAX_DISTANCE: f32 = 30.0;
-const FOLLOW_SHARPNESS: f32 = 8.0;
-
-#[derive(Component)]
-pub struct TopDownCamera {
-    pub distance: f32,
+#[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CameraMode {
+    #[default]
+    ThirdPerson,
+    TopDown,
 }
 
-pub struct TopDownCameraPlugin;
+/// Вид из-за спины.
+const SHOULDER_HEIGHT: f32 = 1.55;
+/// Сдвиг вправо, чтобы персонаж был не по центру, а слева от прицела.
+const SHOULDER_OFFSET: f32 = 0.6;
+const TP_MIN_DISTANCE: f32 = 1.5;
+const TP_MAX_DISTANCE: f32 = 7.0;
+const MIN_PITCH: f32 = -1.2;
+const MAX_PITCH: f32 = 0.6;
+const MOUSE_SENSITIVITY: f32 = 0.003;
 
-impl Plugin for TopDownCameraPlugin {
+/// Вид сверху: направление от игрока к камере.
+const TOP_DOWN_DIR: Vec3 = Vec3::new(0.0, 1.0, 0.62);
+const TD_MIN_DISTANCE: f32 = 6.0;
+const TD_MAX_DISTANCE: f32 = 30.0;
+
+const FOLLOW_SHARPNESS: f32 = 14.0;
+
+#[derive(Component)]
+pub struct GameCamera {
+    /// Поворот вокруг вертикали. 0 = смотрим в -Z.
+    pub yaw: f32,
+    /// Наклон: меньше нуля = смотрим вниз.
+    pub pitch: f32,
+    pub third_person_distance: f32,
+    pub top_down_distance: f32,
+    /// Сглаженная точка, за которой следим.
+    focus: Vec3,
+}
+
+impl GameCamera {
+    /// Направление взгляда камеры по земле (X, Z).
+    pub fn forward_xz(&self) -> Vec2 {
+        Vec2::new(-self.yaw.sin(), -self.yaw.cos())
+    }
+
+    pub fn right_xz(&self) -> Vec2 {
+        let f = self.forward_xz();
+        Vec2::new(-f.y, f.x)
+    }
+}
+
+pub struct GameCameraPlugin;
+
+impl Plugin for GameCameraPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn_camera).add_systems(
-            PostUpdate,
-            follow_player.before(TransformSystems::Propagate),
-        );
+        app.init_resource::<CameraMode>()
+            .add_systems(Startup, spawn_camera)
+            .add_systems(Update, (switch_mode, grab_cursor, rotate_camera))
+            .add_systems(
+                PostUpdate,
+                follow_player.before(TransformSystems::Propagate),
+            );
     }
 }
 
 fn spawn_camera(mut commands: Commands) {
-    let distance = 11.0;
     commands.spawn((
         Name::new("Camera"),
         Camera3d::default(),
-        TopDownCamera { distance },
-        Transform::from_translation(CAMERA_OFFSET_DIR.normalize() * distance)
-            .looking_at(Vec3::ZERO, Vec3::Y),
+        Projection::Perspective(PerspectiveProjection {
+            fov: 60f32.to_radians(),
+            ..default()
+        }),
+        GameCamera {
+            yaw: 0.0,
+            pitch: -0.25,
+            third_person_distance: 3.2,
+            top_down_distance: 11.0,
+            focus: Vec3::Y * SHOULDER_HEIGHT,
+        },
+        Transform::from_xyz(0.0, 2.5, 4.0).looking_at(Vec3::Y, Vec3::Y),
+        // Дымка вдали: прячет край площадки и даёт атмосферу.
+        DistanceFog {
+            color: Color::srgb(0.55, 0.65, 0.72),
+            falloff: FogFalloff::Linear {
+                start: 35.0,
+                end: 120.0,
+            },
+            ..default()
+        },
     ));
+}
+
+fn switch_mode(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut mode: ResMut<CameraMode>,
+    mut cursor: Single<&mut CursorOptions>,
+) {
+    if keys.just_pressed(KeyCode::F5) {
+        *mode = match *mode {
+            CameraMode::ThirdPerson => CameraMode::TopDown,
+            CameraMode::TopDown => CameraMode::ThirdPerson,
+        };
+        let lock = *mode == CameraMode::ThirdPerson;
+        set_grab(&mut cursor, lock);
+    }
+}
+
+fn set_grab(cursor: &mut CursorOptions, lock: bool) {
+    cursor.visible = !lock;
+    cursor.grab_mode = if lock {
+        CursorGrabMode::Locked
+    } else {
+        CursorGrabMode::None
+    };
+}
+
+/// В режиме из-за спины курсор спрятан и захвачен. Esc отпускает, клик захватывает.
+fn grab_cursor(
+    mode: Res<CameraMode>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut cursor: Single<&mut CursorOptions>,
+    mut started: Local<bool>,
+) {
+    if *mode != CameraMode::ThirdPerson {
+        return;
+    }
+    if !*started || mouse.just_pressed(MouseButton::Left) {
+        *started = true;
+        set_grab(&mut cursor, true);
+    }
+    if keys.just_pressed(KeyCode::Escape) {
+        set_grab(&mut cursor, false);
+    }
+}
+
+fn rotate_camera(
+    mode: Res<CameraMode>,
+    motion: Res<AccumulatedMouseMotion>,
+    scroll: Res<AccumulatedMouseScroll>,
+    cursor: Single<&CursorOptions>,
+    mut camera: Single<&mut GameCamera>,
+) {
+    let zoom = -scroll.delta.y.signum() * 0.1;
+    match *mode {
+        CameraMode::ThirdPerson => {
+            if cursor.grab_mode != CursorGrabMode::None {
+                camera.yaw -= motion.delta.x * MOUSE_SENSITIVITY;
+                camera.pitch =
+                    (camera.pitch - motion.delta.y * MOUSE_SENSITIVITY).clamp(MIN_PITCH, MAX_PITCH);
+            }
+            if scroll.delta.y != 0.0 {
+                camera.third_person_distance = (camera.third_person_distance * (1.0 + zoom))
+                    .clamp(TP_MIN_DISTANCE, TP_MAX_DISTANCE);
+            }
+        }
+        CameraMode::TopDown => {
+            if scroll.delta.y != 0.0 {
+                camera.top_down_distance = (camera.top_down_distance * (1.0 + zoom))
+                    .clamp(TD_MIN_DISTANCE, TD_MAX_DISTANCE);
+            }
+        }
+    }
 }
 
 fn follow_player(
     time: Res<Time>,
-    scroll: Res<AccumulatedMouseScroll>,
-    player: Single<&Transform, (With<LocalPlayer>, Without<TopDownCamera>)>,
-    camera: Single<(&mut Transform, &mut TopDownCamera)>,
+    mode: Res<CameraMode>,
+    player: Single<&Transform, (With<LocalPlayer>, Without<GameCamera>)>,
+    camera: Single<(&mut Transform, &mut GameCamera)>,
 ) {
     let (mut cam_tf, mut cam) = camera.into_inner();
-    if scroll.delta.y != 0.0 {
-        cam.distance = (cam.distance * (1.0 - scroll.delta.y.signum() * 0.1))
-            .clamp(MIN_DISTANCE, MAX_DISTANCE);
-    }
-
-    let focus = player.translation + Vec3::Y * 1.0;
-    let target = focus + CAMERA_OFFSET_DIR.normalize() * cam.distance;
     let blend = 1.0 - (-FOLLOW_SHARPNESS * time.delta_secs()).exp();
-    cam_tf.translation = cam_tf.translation.lerp(target, blend);
-    let look_at = cam_tf.translation - CAMERA_OFFSET_DIR.normalize() * cam.distance;
-    cam_tf.look_at(look_at, Vec3::Y);
+
+    match *mode {
+        CameraMode::ThirdPerson => {
+            let target = player.translation + Vec3::Y * SHOULDER_HEIGHT;
+            cam.focus = cam.focus.lerp(target, blend);
+            // Поворот камеры не сглаживаем, иначе прицел «плывёт».
+            let rotation = Quat::from_euler(EulerRot::YXZ, cam.yaw, cam.pitch, 0.0);
+            let offset = Vec3::new(SHOULDER_OFFSET, 0.0, cam.third_person_distance);
+            cam_tf.translation = cam.focus + rotation * offset;
+            // Не уходим под землю, когда смотрим снизу вверх.
+            cam_tf.translation.y = cam_tf.translation.y.max(0.3);
+            cam_tf.rotation = rotation;
+        }
+        CameraMode::TopDown => {
+            let target = player.translation + Vec3::Y;
+            cam.focus = cam.focus.lerp(target, blend);
+            cam_tf.translation = cam.focus + TOP_DOWN_DIR.normalize() * cam.top_down_distance;
+            cam_tf.look_at(cam.focus, Vec3::Y);
+        }
+    }
 }

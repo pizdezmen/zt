@@ -3,7 +3,10 @@
 use bevy::prelude::*;
 use shared::{Action, PlayerInput};
 
-use crate::player::LocalPlayer;
+use crate::{
+    camera::{CameraMode, GameCamera},
+    player::LocalPlayer,
+};
 
 pub struct InputPlugin;
 
@@ -17,18 +20,21 @@ fn read_input(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     window: Single<&Window>,
-    camera: Single<(&Camera, &GlobalTransform)>,
+    mode: Res<CameraMode>,
+    camera: Single<(&Camera, &GlobalTransform, &GameCamera)>,
     mut player: Single<(&mut PlayerInput, &GlobalTransform), With<LocalPlayer>>,
 ) {
     let (input, player_tf) = &mut *player;
 
-    // Камера не вращается: W = вверх по экрану = -Z в мире.
+    let (camera, camera_tf, game_camera) = *camera;
+
+    // dir.x: вправо, dir.y: вперёд (от камеры).
     let mut dir = Vec2::ZERO;
     if keys.pressed(KeyCode::KeyW) {
-        dir.y -= 1.0;
+        dir.y += 1.0;
     }
     if keys.pressed(KeyCode::KeyS) {
-        dir.y += 1.0;
+        dir.y -= 1.0;
     }
     if keys.pressed(KeyCode::KeyA) {
         dir.x -= 1.0;
@@ -36,7 +42,14 @@ fn read_input(
     if keys.pressed(KeyCode::KeyD) {
         dir.x += 1.0;
     }
-    input.move_dir = dir.normalize_or_zero();
+    let dir = dir.normalize_or_zero();
+    input.move_dir = match *mode {
+        CameraMode::ThirdPerson => {
+            game_camera.forward_xz() * dir.y + game_camera.right_xz() * dir.x
+        }
+        // Камера сверху не вращается: W = вверх по экрану = -Z в мире.
+        CameraMode::TopDown => Vec2::new(dir.x, -dir.y),
+    };
     input.sprint = keys.pressed(KeyCode::ShiftLeft);
     input.walk = keys.pressed(KeyCode::AltLeft);
 
@@ -70,8 +83,13 @@ fn read_input(
         input.action = action;
     }
 
-    // Взгляд: точка на земле под курсором.
-    let (camera, camera_tf) = *camera;
+    if *mode == CameraMode::ThirdPerson {
+        // Из-за спины персонаж смотрит туда же, куда камера.
+        input.aim = Some(game_camera.forward_xz());
+        return;
+    }
+
+    // Сверху: смотрим на точку земли под курсором.
     input.aim = window
         .cursor_position()
         .and_then(|cursor| camera.viewport_to_world(camera_tf, cursor).ok())
