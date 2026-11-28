@@ -54,4 +54,3 @@ blender --background --python tools/convert_mixamo.py -- mixamo assets/character
 
 Скорости и длительности действий — в `crates/shared/src/movement.rs`, выбор клипов — в `crates/client/src/animation.rs`.
 
-Шрифт DejaVu Sans (`assets/fonts`), лицензия в `assets/fonts/LICENSE_DEJAVU`.
