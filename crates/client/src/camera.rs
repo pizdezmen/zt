@@ -89,15 +89,6 @@ fn spawn_camera(mut commands: Commands) {
             focus: Vec3::Y * SHOULDER_HEIGHT,
         },
         Transform::from_xyz(0.0, 2.5, 4.0).looking_at(Vec3::Y, Vec3::Y),
-        // Дымка вдали: прячет край площадки и даёт атмосферу.
-        DistanceFog {
-            color: Color::srgb(0.55, 0.65, 0.72),
-            falloff: FogFalloff::Linear {
-                start: 35.0,
-                end: 120.0,
-            },
-            ..default()
-        },
     ));
 }
 
