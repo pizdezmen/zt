@@ -12,7 +12,7 @@
 
 ## Запуск
 
-1. Rust ставится через [rustup](https://rustup.rs). Нужная версия указана в `rust-toolchain.toml`, rustup подтянет её сам.
+1. Проще всего: `powershell -ExecutionPolicy Bypass -File tools\setup.ps1` — поставит MSVC Build Tools и Rust, если их нет, прогонит тесты, соберёт и запустит игру с проверкой лога. Вручную: Rust через [rustup](https://rustup.rs), версию из `rust-toolchain.toml` он подтянет сам.
 2. Положи `player.glb` в `assets/characters/` (в репозитории его нет, см. ниже).
 3. `cargo run --release` (или `cargo run`, первая сборка долгая).
 
