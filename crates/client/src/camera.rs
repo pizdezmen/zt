@@ -1,7 +1,8 @@
 //! Камера. Два режима, переключаются на F5:
 //! - из-за спины (по умолчанию): мышь крутит камеру, персонаж смотрит туда же, прицел в центре;
 //! - сверху: камера над игроком, персонаж смотрит на курсор.
-//! Колесо мыши = зум в обоих режимах. Esc отпускает курсор, клик снова захватывает.
+//! Колесо мыши = зум в обоих режимах. Пока открыто меню (пауза), камера стоит,
+//! а курсор свободен.
 
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
@@ -11,7 +12,10 @@ use bevy::{
 
 use shared::terrain::Terrain;
 
+use crate::net::GameState;
 use crate::player::LocalPlayer;
+use crate::settings::{Control, Settings};
+use crate::ui::Screen;
 
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CameraMode {
@@ -67,7 +71,11 @@ impl Plugin for GameCameraPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CameraMode>()
             .add_systems(Startup, spawn_camera)
-            .add_systems(Update, (switch_mode, grab_cursor, rotate_camera))
+            .add_systems(Update, grab_cursor)
+            .add_systems(
+                Update,
+                (switch_mode, rotate_camera).run_if(crate::ui::playing),
+            )
             .add_systems(
                 PostUpdate,
                 follow_player
@@ -98,50 +106,47 @@ fn spawn_camera(mut commands: Commands) {
 
 fn switch_mode(
     keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    settings: Res<Settings>,
     mut mode: ResMut<CameraMode>,
-    mut cursor: Single<&mut CursorOptions>,
 ) {
-    if keys.just_pressed(KeyCode::F5) {
+    if settings
+        .bindings
+        .just_pressed(Control::SwitchCamera, &keys, &mouse)
+    {
         *mode = match *mode {
             CameraMode::ThirdPerson => CameraMode::TopDown,
             CameraMode::TopDown => CameraMode::ThirdPerson,
         };
-        let lock = *mode == CameraMode::ThirdPerson;
-        set_grab(&mut cursor, lock);
     }
 }
 
-fn set_grab(cursor: &mut CursorOptions, lock: bool) {
-    cursor.visible = !lock;
-    cursor.grab_mode = if lock {
+/// Курсор спрятан и захвачен только в игре, без меню, в виде из-за спины.
+fn grab_cursor(
+    mode: Res<CameraMode>,
+    screen: Res<Screen>,
+    state: Res<State<GameState>>,
+    window: Single<&Window>,
+    mut cursor: Single<&mut CursorOptions>,
+) {
+    let lock = *mode == CameraMode::ThirdPerson
+        && *screen == Screen::None
+        && *state.get() == GameState::InGame
+        && window.focused;
+    let grab_mode = if lock {
         CursorGrabMode::Locked
     } else {
         CursorGrabMode::None
     };
-}
-
-/// В режиме из-за спины курсор спрятан и захвачен. Esc отпускает, клик захватывает.
-fn grab_cursor(
-    mode: Res<CameraMode>,
-    mouse: Res<ButtonInput<MouseButton>>,
-    keys: Res<ButtonInput<KeyCode>>,
-    mut cursor: Single<&mut CursorOptions>,
-    mut started: Local<bool>,
-) {
-    if *mode != CameraMode::ThirdPerson {
-        return;
-    }
-    if !*started || mouse.just_pressed(MouseButton::Left) {
-        *started = true;
-        set_grab(&mut cursor, true);
-    }
-    if keys.just_pressed(KeyCode::Escape) {
-        set_grab(&mut cursor, false);
+    if cursor.grab_mode != grab_mode || cursor.visible == lock {
+        cursor.grab_mode = grab_mode;
+        cursor.visible = !lock;
     }
 }
 
 fn rotate_camera(
     mode: Res<CameraMode>,
+    settings: Res<Settings>,
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
     cursor: Single<&CursorOptions>,
@@ -151,9 +156,9 @@ fn rotate_camera(
     match *mode {
         CameraMode::ThirdPerson => {
             if cursor.grab_mode != CursorGrabMode::None {
-                camera.yaw -= motion.delta.x * MOUSE_SENSITIVITY;
-                camera.pitch =
-                    (camera.pitch - motion.delta.y * MOUSE_SENSITIVITY).clamp(MIN_PITCH, MAX_PITCH);
+                let speed = MOUSE_SENSITIVITY * settings.mouse_sensitivity;
+                camera.yaw -= motion.delta.x * speed;
+                camera.pitch = (camera.pitch - motion.delta.y * speed).clamp(MIN_PITCH, MAX_PITCH);
             }
             if scroll.delta.y != 0.0 {
                 camera.third_person_distance = (camera.third_person_distance * (1.0 + zoom))

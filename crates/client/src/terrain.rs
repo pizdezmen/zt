@@ -18,11 +18,11 @@ use bevy::{
 use shared::terrain::{SURFACE_STEP, Terrain, TerrainData};
 
 use crate::camera::GameCamera;
+use crate::net::GameState;
+use crate::settings::Settings;
 
 /// Сторона куска, м.
 pub const CHUNK_SIZE: f32 = 64.0;
-/// Как далеко видно землю, кусков от камеры.
-const VIEW_CHUNKS: i32 = 12;
 /// Сколько новых кусков начинать строить за кадр.
 const STARTS_PER_FRAME: usize = 6;
 /// Глубина «юбки» по краю куска, м.
@@ -37,7 +37,8 @@ impl Plugin for TerrainPlugin {
             (setup_material, update_chunks, finish_chunks)
                 .chain()
                 .run_if(resource_exists::<Terrain>),
-        );
+        )
+        .add_systems(OnEnter(GameState::Menu), clear_chunks);
     }
 }
 
@@ -84,10 +85,13 @@ fn setup_material(
 /// Какие куски нужны вокруг камеры и с какой подробностью; лишние убираем.
 fn update_chunks(
     terrain: Res<Terrain>,
+    settings: Res<Settings>,
     camera: Single<&Transform, With<GameCamera>>,
     mut chunks: ResMut<Chunks>,
     mut commands: Commands,
 ) {
+    // Дальность зависит от качества графики (см. настройки).
+    let view = settings.quality.view_chunks();
     let half = terrain.half_size();
     let first = (-half / CHUNK_SIZE).floor() as i32;
     let last = (half / CHUNK_SIZE).ceil() as i32 - 1;
@@ -99,7 +103,7 @@ fn update_chunks(
 
     // Лишние: далеко от камеры.
     chunks.0.retain(|key, chunk| {
-        let keep = (*key - center).abs().max_element() <= VIEW_CHUNKS + 1;
+        let keep = (*key - center).abs().max_element() <= view + 1;
         if !keep && let Some(entity) = chunk.entity {
             commands.entity(entity).despawn();
         }
@@ -108,8 +112,8 @@ fn update_chunks(
 
     // Нужные, ближние первыми.
     let mut wanted = Vec::new();
-    for z in (center.y - VIEW_CHUNKS).max(first)..=(center.y + VIEW_CHUNKS).min(last) {
-        for x in (center.x - VIEW_CHUNKS).max(first)..=(center.x + VIEW_CHUNKS).min(last) {
+    for z in (center.y - view).max(first)..=(center.y + view).min(last) {
+        for x in (center.x - view).max(first)..=(center.x + view).min(last) {
             let key = IVec2::new(x, z);
             let distance = (key - center).abs().max_element();
             let step = lod_step(distance);
@@ -141,6 +145,15 @@ fn update_chunks(
 }
 
 /// Готовые сетки ставим на место старых.
+/// Вышли в меню: земля прошлого мира больше не нужна.
+fn clear_chunks(mut chunks: ResMut<Chunks>, mut commands: Commands) {
+    for (_, chunk) in chunks.0.drain() {
+        if let Some(entity) = chunk.entity {
+            commands.entity(entity).despawn();
+        }
+    }
+}
+
 fn finish_chunks(
     material: Res<TerrainMaterial>,
     mut chunks: ResMut<Chunks>,

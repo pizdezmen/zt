@@ -1,14 +1,14 @@
-//! Клиент игры: окно, камера, анимации, управление.
+//! Клиент игры: окно, меню, камера, анимации, управление.
 //!
-//! «Всегда сервер»:
-//! - `cargo run --release` — одиночная игра, сервер запускается внутри игры
-//!   и в сеть не выходит;
-//! - `cargo run --release -- --connect 192.168.1.10:5000` — подключиться к
-//!   выделенному серверу (`cargo run --release -p server`) по IP.
+//! «Всегда сервер»: одиночная игра запускает сервер внутри игры (в сеть он не
+//! выходит), сетевая подключается к выделенному серверу
+//! (`cargo run --release -p server`) по IP. И то и другое выбирается в главном
+//! меню (см. [`ui`]), миры лежат в папке `saves/` (см. `server::world`).
 //!
-//! Мир в одиночной игре: `--new-world имя --size 4096 --seed 123` создаёт новый,
-//! `--world имя` загружает готовый, без флагов берётся мир `world`
-//! (папка `saves/`, см. `server::world`).
+//! Флаги запуска, чтобы сразу попасть в игру без меню:
+//! - `--connect 192.168.1.10:5000` — подключиться к серверу;
+//! - `--new-world имя --size 4096 --seed 123` — создать мир и играть;
+//! - `--world имя` — играть в готовый мир.
 
 mod animation;
 mod camera;
@@ -16,14 +16,20 @@ mod hud;
 mod input;
 mod net;
 mod player;
+mod settings;
 mod terrain;
+mod ui;
 mod world;
 
-use bevy::prelude::*;
+use bevy::{
+    prelude::*,
+    window::{MonitorSelection, PresentMode, WindowMode, WindowResolution},
+};
 use shared::SharedPlugin;
 
 fn main() {
-    let mode = net::Mode::from_args();
+    let start = net::Mode::from_args().unwrap_or_else(|e| panic!("{e}"));
+    let settings = settings::load();
 
     let mut app = App::new();
     app.add_plugins(
@@ -31,6 +37,17 @@ fn main() {
             .set(WindowPlugin {
                 primary_window: Some(Window {
                     title: "ZT".into(),
+                    resolution: WindowResolution::new(settings.resolution.0, settings.resolution.1),
+                    mode: if settings.fullscreen {
+                        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+                    } else {
+                        WindowMode::Windowed
+                    },
+                    present_mode: if settings.vsync {
+                        PresentMode::AutoVsync
+                    } else {
+                        PresentMode::AutoNoVsync
+                    },
                     ..default()
                 }),
                 ..default()
@@ -40,13 +57,16 @@ fn main() {
                 ..default()
             }),
     )
-    .insert_resource(ClearColor(Color::srgb(0.55, 0.65, 0.72)));
+    .insert_resource(ClearColor(Color::srgb(0.55, 0.65, 0.72)))
+    .insert_resource(settings);
 
     // Сеть: плагины lightyear должны стоять раньше SharedPlugin.
-    net::add_network(&mut app, &mode);
+    app.add_plugins(net::NetPlugin);
     app.add_plugins(SharedPlugin);
 
     app.add_plugins((
+        settings::SettingsPlugin,
+        ui::UiPlugin,
         world::WorldPlugin,
         terrain::TerrainPlugin,
         player::PlayerPlugin,
@@ -54,8 +74,14 @@ fn main() {
         animation::PlayerAnimationPlugin,
         camera::GameCameraPlugin,
         hud::HudPlugin,
-    ))
-    .run();
+    ));
+
+    if let Some(mode) = start {
+        app.add_systems(Startup, move |mut commands: Commands| {
+            commands.queue(net::StartGame(mode.clone()));
+        });
+    }
+    app.run();
 }
 
 /// Папка `assets` лежит в корне репозитория. При `cargo run` Bevy считает пути

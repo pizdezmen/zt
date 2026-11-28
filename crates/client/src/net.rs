@@ -1,85 +1,196 @@
-//! Подключение к серверу.
+//! Запуск и остановка игры.
 //!
-//! Одиночная игра: сервер живёт в этом же процессе, игрок подключается к нему
-//! напрямую, без сети («host-client» в lightyear).
-//! Сетевая игра: подключаемся к выделенному серверу по UDP через netcode.
+//! «Всегда сервер»:
+//! - одиночная игра: сервер живёт в этом же процессе, игрок подключается к нему
+//!   напрямую, без сети («host-client» в lightyear);
+//! - сетевая игра: подключаемся к выделенному серверу по UDP через netcode.
+//!
+//! Плагины сервера и клиента lightyear стоят в игре всегда, а сами сервер и
+//! клиент (сущности) создаются, когда игрок выбрал в меню мир или адрес, и
+//! удаляются, когда он выходит в главное меню.
 
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+use core::time::Duration;
 
 use bevy::prelude::*;
 use lightyear::netcode::NetcodeClient;
 use lightyear::netcode::client_plugin::NetcodeConfig;
 use lightyear::prelude::client::*;
-use lightyear::prelude::server::ServerPlugins;
+use lightyear::prelude::server::{ClientOf, ServerPlugins, Start, Stop};
 use lightyear::prelude::*;
-use ::server::{GameServerPlugin, insert_terrain, spawn_local_server, start_server, world};
-use shared::{DEFAULT_PORT, PRIVATE_KEY, PROTOCOL_ID, TICK_DURATION};
+use ::server::{GameServerPlugin, TerrainFile, insert_terrain, spawn_local_server, world};
+use shared::terrain::{Terrain, TerrainDownload};
+use shared::{DEFAULT_PORT, PRIVATE_KEY, PROTOCOL_ID, Player, TICK_DURATION};
 
+use crate::player::LocalPlayer;
+use crate::settings::Settings;
+
+/// Сколько ждать подключения к серверу.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Игра идёт или открыто главное меню.
+#[derive(States, Default, Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum GameState {
+    #[default]
+    Menu,
+    InGame,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Mode {
-    /// Сервер внутри игры.
-    Local,
+    /// Сервер внутри игры с этим миром.
+    Local(world::WorldArgs),
     /// Подключение к серверу по адресу.
     Connect(SocketAddr),
 }
 
 impl Mode {
-    /// `--connect IP[:порт]`, без него одиночная игра.
-    pub fn from_args() -> Self {
-        let mut args = std::env::args().skip(1);
-        while let Some(arg) = args.next() {
-            if arg == "--connect" {
-                let Some(addr) = args.next() else {
-                    panic!("После --connect нужен адрес сервера, например 192.168.1.10:5000");
-                };
-                return Mode::Connect(parse_addr(&addr));
-            }
+    /// Флаги запуска: `--connect IP[:порт]`, `--world имя`, `--new-world имя ...`.
+    /// Без них игра открывает главное меню.
+    pub fn from_args() -> Result<Option<Self>, String> {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if let Some(i) = args.iter().position(|a| a == "--connect") {
+            let addr = args.get(i + 1).ok_or(
+                "После --connect нужен адрес сервера, например 192.168.1.10:5000".to_string(),
+            )?;
+            return parse_addr(addr).map(|a| Some(Mode::Connect(a)));
         }
-        Mode::Local
+        if args.iter().any(|a| a == "--world" || a == "--new-world") {
+            return Ok(Some(Mode::Local(world::WorldArgs::parse(args))));
+        }
+        Ok(None)
     }
 }
 
-fn parse_addr(text: &str) -> SocketAddr {
+/// `IP` или `IP:порт`. Без порта берётся 5000.
+pub fn parse_addr(text: &str) -> Result<SocketAddr, String> {
+    let text = text.trim();
     if let Ok(addr) = text.parse() {
-        return addr;
+        return Ok(addr);
     }
     if let Ok(ip) = text.parse::<IpAddr>() {
-        return SocketAddr::new(ip, DEFAULT_PORT);
+        return Ok(SocketAddr::new(ip, DEFAULT_PORT));
     }
-    panic!("Не понял адрес сервера «{text}». Пример: 192.168.1.10:5000");
+    // Имя компьютера, например localhost:5000.
+    use std::net::ToSocketAddrs;
+    let with_port = if text.contains(':') {
+        text.to_string()
+    } else {
+        format!("{text}:{DEFAULT_PORT}")
+    };
+    if !text.is_empty()
+        && let Some(addr) = with_port.to_socket_addrs().ok().and_then(|mut a| a.next())
+    {
+        return Ok(addr);
+    }
+    Err(format!("Не понял адрес сервера «{text}». Пример: 192.168.1.10:5000"))
 }
 
-pub fn add_network(app: &mut App, mode: &Mode) {
-    match *mode {
-        Mode::Local => {
-            app.add_plugins((
-                ServerPlugins {
-                    tick_duration: TICK_DURATION,
-                },
-                ClientPlugins {
-                    tick_duration: TICK_DURATION,
-                },
-                GameServerPlugin,
-            ));
-            let terrain = world::load_or_create(&world::WorldArgs::from_env());
-            insert_terrain(app.world_mut(), terrain);
-            let server = spawn_local_server(app.world_mut());
-            app.world_mut()
-                .spawn((Client, Name::new("LocalClient"), LinkOf { endpoint: server }));
-            // Сначала запускаем сервер, потом подключаемся к нему.
-            app.add_systems(Startup, (start_server, connect).chain());
-        }
-        Mode::Connect(server_addr) => {
-            app.add_plugins(ClientPlugins {
+/// Идущая игра: какие сущности сервера и клиента мы создали.
+#[derive(Resource)]
+pub struct Session {
+    pub mode: Mode,
+    server: Option<Entity>,
+    client: Entity,
+    started: std::time::Instant,
+    pub connected: bool,
+}
+
+/// Чем закончилась последняя попытка начать игру или почему игра прервалась.
+/// Меню показывает это игроку.
+#[derive(Resource, Default)]
+pub struct SessionError(pub Option<String>);
+
+pub struct NetPlugin;
+
+impl Plugin for NetPlugin {
+    fn build(&self, app: &mut App) {
+        // Сеть: плагины lightyear должны стоять раньше SharedPlugin.
+        app.add_plugins((
+            ServerPlugins {
                 tick_duration: TICK_DURATION,
-            });
-            spawn_network_client(app.world_mut(), server_addr);
-            info!("Подключаюсь к {server_addr}");
-            app.add_systems(Startup, connect);
+            },
+            ClientPlugins {
+                tick_duration: TICK_DURATION,
+            },
+            GameServerPlugin,
+        ))
+        .init_state::<GameState>()
+        .init_resource::<SessionError>()
+        .add_systems(Update, watch_connection.run_if(in_state(GameState::InGame)));
+    }
+}
+
+/// Начать игру (выполняется командой, чтобы её можно было вызвать из меню).
+pub struct StartGame(pub Mode);
+
+impl Command for StartGame {
+    type Out = ();
+
+    fn apply(self, world: &mut World) {
+        if world.contains_resource::<Session>() {
+            leave(world);
+        }
+        world.resource_mut::<SessionError>().0 = None;
+        let result = match &self.0 {
+            Mode::Local(args) => start_local(world, args),
+            Mode::Connect(addr) => {
+                start_connect(world, *addr);
+                Ok(())
+            }
+        };
+        match result {
+            Ok(()) => world
+                .resource_mut::<NextState<GameState>>()
+                .set(GameState::InGame),
+            Err(e) => {
+                error!("{e}");
+                world.resource_mut::<SessionError>().0 = Some(e);
+            }
         }
     }
 }
 
-fn spawn_network_client(world: &mut World, server_addr: SocketAddr) {
+/// Выйти из игры в главное меню.
+pub struct LeaveGame;
+
+impl Command for LeaveGame {
+    type Out = ();
+
+    fn apply(self, world: &mut World) {
+        leave(world);
+    }
+}
+
+fn start_local(world: &mut World, args: &world::WorldArgs) -> Result<(), String> {
+    let terrain = world::try_load_or_create(args)?;
+    insert_terrain(world, terrain);
+    let server = spawn_local_server(world);
+    let client = world
+        .spawn((Client, Name::new("LocalClient"), LinkOf { endpoint: server }))
+        .id();
+    // Сначала запускаем сервер, потом подключаемся к нему.
+    world.trigger(Start { entity: server });
+    // Сервер должен успеть стать запущенным до запроса на подключение.
+    world.flush();
+    world.trigger(Connect { entity: client });
+    world.flush();
+    world.insert_resource(Session {
+        mode: Mode::Local(args.clone()),
+        server: Some(server),
+        client,
+        started: std::time::Instant::now(),
+        connected: false,
+    });
+    let mut settings = world.resource_mut::<Settings>();
+    if settings.last_world.as_deref() != Some(args.name.as_str()) {
+        settings.last_world = Some(args.name.clone());
+    }
+    info!("Одиночная игра, мир «{}»", args.name);
+    Ok(())
+}
+
+fn start_connect(world: &mut World, server_addr: SocketAddr) {
     world.insert_resource(PredictionManager::default());
     let auth = Authentication::Manual {
         server_addr,
@@ -97,16 +208,97 @@ fn spawn_network_client(world: &mut World, server_addr: SocketAddr) {
         },
     )
     .expect("netcode-клиент");
-    world.spawn((
-        Name::new("Client"),
-        Client,
-        ReplicationReceiver,
-        Link::default(),
-        LocalAddr(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)),
-        PeerAddr(server_addr),
-        netcode,
-        UdpIo::default(),
-    ));
+    let client = world
+        .spawn((
+            Name::new("Client"),
+            Client,
+            ReplicationReceiver,
+            Link::default(),
+            LocalAddr(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)),
+            PeerAddr(server_addr),
+            netcode,
+            UdpIo::default(),
+        ))
+        .id();
+    world.trigger(Connect { entity: client });
+    world.flush();
+    world.insert_resource(Session {
+        mode: Mode::Connect(server_addr),
+        server: None,
+        client,
+        started: std::time::Instant::now(),
+        connected: false,
+    });
+    info!("Подключаюсь к {server_addr}");
+}
+
+/// Останавливает сервер и клиент, убирает всё, что относится к миру.
+fn leave(world: &mut World) {
+    if let Some(session) = world.remove_resource::<Session>() {
+        if world.get_entity(session.client).is_ok() {
+            world.trigger(Disconnect {
+                entity: session.client,
+            });
+        }
+        if let Some(server) = session.server
+            && world.get_entity(server).is_ok()
+        {
+            world.trigger(Stop { entity: server });
+        }
+        world.flush();
+        // Персонажи и подключённые к нашему серверу клиенты.
+        let mut doomed: Vec<Entity> = world
+            .query_filtered::<Entity, Or<(With<Player>, With<ClientOf>)>>()
+            .iter(world)
+            .collect();
+        doomed.push(session.client);
+        doomed.extend(session.server);
+        for entity in doomed {
+            if let Ok(e) = world.get_entity_mut(entity) {
+                e.despawn();
+            }
+        }
+        info!("Игра остановлена");
+    }
+    world.remove_resource::<Terrain>();
+    world.remove_resource::<TerrainFile>();
+    world.remove_resource::<PredictionManager>();
+    world.insert_resource(TerrainDownload::default());
+    world
+        .resource_mut::<NextState<GameState>>()
+        .set(GameState::Menu);
+}
+
+/// Сетевая игра: подключились, не подключились или связь пропала.
+fn watch_connection(
+    mut session: ResMut<Session>,
+    clients: Query<(Has<Connected>, Has<Disconnected>), With<Client>>,
+    local_player: Query<(), With<LocalPlayer>>,
+    mut error: ResMut<SessionError>,
+    mut commands: Commands,
+) {
+    let Ok((connected, disconnected)) = clients.get(session.client) else {
+        return;
+    };
+    // Подключились, когда сервер выдал нам персонажа.
+    if connected && !local_player.is_empty() && !session.connected {
+        session.connected = true;
+    }
+    let Mode::Connect(addr) = session.mode else {
+        return;
+    };
+    let failed = if session.connected {
+        disconnected.then(|| "Связь с сервером потеряна.".to_string())
+    } else if disconnected || session.started.elapsed() > CONNECT_TIMEOUT {
+        Some(format!("Не удалось подключиться к {addr}."))
+    } else {
+        None
+    };
+    if let Some(text) = failed {
+        warn!("{text}");
+        error.0 = Some(text);
+        commands.queue(LeaveGame);
+    }
 }
 
 /// Номер клиента на сервере. Пока без аккаунтов: случайный, чтобы два игрока
@@ -124,8 +316,165 @@ fn random_client_id() -> u64 {
     hasher.finish()
 }
 
-fn connect(mut commands: Commands, client: Single<Entity, With<Client>>) {
-    commands.trigger(Connect {
-        entity: client.into_inner(),
-    });
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_addresses() {
+        assert_eq!(
+            parse_addr("192.168.1.10").unwrap(),
+            "192.168.1.10:5000".parse().unwrap()
+        );
+        assert_eq!(
+            parse_addr(" 10.0.0.2:6000 ").unwrap(),
+            "10.0.0.2:6000".parse().unwrap()
+        );
+        assert!(parse_addr("").is_err());
+        assert!(parse_addr("не адрес").is_err());
+    }
+}
+
+/// Игра из меню без окна: одиночная игра запускается, останавливается и
+/// запускается снова; потом та же игра подключается к выделенному серверу.
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+    use bevy::state::app::StatesPlugin;
+    use lightyear::prelude::server::ServerPlugins;
+    use shared::SharedPlugin;
+
+    fn game_app() -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin))
+            .insert_resource(Settings::default())
+            .add_plugins(NetPlugin)
+            .add_plugins(SharedPlugin);
+        app.finish();
+        app.cleanup();
+        app
+    }
+
+    fn run(apps: &mut [&mut App], duration: Duration) {
+        let start = std::time::Instant::now();
+        while start.elapsed() < duration {
+            for app in apps.iter_mut() {
+                app.update();
+            }
+            std::thread::sleep(Duration::from_millis(4));
+        }
+    }
+
+    fn players(app: &mut App) -> usize {
+        app.world_mut()
+            .query_filtered::<(), With<Player>>()
+            .iter(app.world())
+            .count()
+    }
+
+    fn state(app: &App) -> GameState {
+        *app.world().resource::<State<GameState>>().get()
+    }
+
+    #[test]
+    fn start_leave_start_and_connect() {
+        let dir = std::env::temp_dir().join(format!("zt-session-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_current_dir(&dir).unwrap();
+
+        let mut app = game_app();
+        let new_world = world::WorldArgs {
+            name: "тест".into(),
+            create: true,
+            size: Some(512),
+            seed: Some(7),
+        };
+        app.world_mut()
+            .commands()
+            .queue(StartGame(Mode::Local(new_world.clone())));
+        run(&mut [&mut app], Duration::from_millis(500));
+        assert_eq!(state(&app), GameState::InGame);
+        assert_eq!(players(&mut app), 1);
+        assert!(app.world().contains_resource::<Terrain>());
+        assert_eq!(
+            app.world().resource::<Settings>().last_world.as_deref(),
+            Some("тест")
+        );
+
+        // Тот же мир второй раз не создать.
+        app.world_mut()
+            .commands()
+            .queue(StartGame(Mode::Local(new_world)));
+        run(&mut [&mut app], Duration::from_millis(100));
+        assert!(app.world().resource::<SessionError>().0.is_some());
+
+        app.world_mut().commands().queue(LeaveGame);
+        run(&mut [&mut app], Duration::from_millis(200));
+        assert_eq!(state(&app), GameState::Menu);
+        assert_eq!(players(&mut app), 0);
+        assert!(!app.world().contains_resource::<Terrain>());
+
+        // Снова в тот же мир.
+        let load = world::WorldArgs {
+            name: "тест".into(),
+            create: false,
+            size: None,
+            seed: None,
+        };
+        app.world_mut()
+            .commands()
+            .queue(StartGame(Mode::Local(load)));
+        run(&mut [&mut app], Duration::from_millis(500));
+        assert_eq!(state(&app), GameState::InGame);
+        assert_eq!(players(&mut app), 1);
+        app.world_mut().commands().queue(LeaveGame);
+        run(&mut [&mut app], Duration::from_millis(200));
+        assert_eq!(players(&mut app), 0);
+
+        // Выделенный сервер и подключение к нему из той же игры.
+        const PORT: u16 = 5931;
+        let mut server = App::new();
+        server
+            .add_plugins((MinimalPlugins, StatesPlugin))
+            .add_plugins(ServerPlugins {
+                tick_duration: TICK_DURATION,
+            })
+            .add_plugins((SharedPlugin, GameServerPlugin))
+            .add_systems(Startup, ::server::start_server);
+        insert_terrain(
+            server.world_mut(),
+            Terrain::new(shared::terrain::generate(
+                &shared::terrain::TerrainSettings::new(3, 1024),
+            )),
+        );
+        ::server::spawn_network_server(server.world_mut(), PORT);
+        server.finish();
+        server.cleanup();
+
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), PORT);
+        app.world_mut()
+            .commands()
+            .queue(StartGame(Mode::Connect(addr)));
+        run(&mut [&mut server, &mut app], Duration::from_secs(2));
+        assert_eq!(state(&app), GameState::InGame);
+        assert!(app.world().contains_resource::<Terrain>(), "рельеф не дошёл");
+        assert_eq!(players(&mut server), 1);
+        assert_eq!(players(&mut app), 1);
+
+        app.world_mut().commands().queue(LeaveGame);
+        run(&mut [&mut server, &mut app], Duration::from_secs(4));
+        assert_eq!(players(&mut app), 0);
+        assert_eq!(players(&mut server), 0, "сервер не убрал ушедшего игрока");
+
+        // Сервер не отвечает: через время ошибка и возврат в меню.
+        let dead = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), PORT + 1);
+        app.world_mut()
+            .commands()
+            .queue(StartGame(Mode::Connect(dead)));
+        run(&mut [&mut app], CONNECT_TIMEOUT + Duration::from_secs(1));
+        assert_eq!(state(&app), GameState::Menu);
+        assert!(app.world().resource::<SessionError>().0.is_some());
+
+        std::fs::remove_dir_all(dir).ok();
+    }
 }
