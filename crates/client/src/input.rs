@@ -4,6 +4,8 @@
 //! нажатия добавляем к счётчикам ([`shared::Presses`]). Каждый тик
 //! (`FixedPreUpdate`) кладём этот снимок в `ActionState<PlayerInput>` своего
 //! персонажа. Дальше lightyear сам запоминает его под номером тика и шлёт на сервер.
+//! Клавиши берутся из настроек ([`Settings::bindings`]). Пока открыто меню,
+//! персонаж стоит: зажатые клавиши не считаются.
 
 use bevy::prelude::*;
 use lightyear::prelude::input::client::InputSystems;
@@ -13,6 +15,8 @@ use shared::{Action, PlayerInput};
 use crate::{
     camera::{CameraMode, GameCamera},
     player::LocalPlayer,
+    settings::{Control, Settings},
+    ui::Screen,
 };
 
 pub struct InputPlugin;
@@ -44,6 +48,8 @@ fn write_tick_input(
 fn read_input(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
+    settings: Res<Settings>,
+    screen: Res<Screen>,
     window: Single<&Window>,
     mode: Res<CameraMode>,
     camera: Single<(&Camera, &GlobalTransform, &GameCamera)>,
@@ -53,18 +59,30 @@ fn read_input(
     let input = &mut local.0;
     let (camera, camera_tf, game_camera) = *camera;
 
+    // Меню открыто или только что закрыто кликом (этот клик не удар).
+    if *screen != Screen::None || screen.is_changed() {
+        // Стоим на месте. Счётчики нажатий не трогаем.
+        input.move_dir = Vec2::ZERO;
+        input.sprint = false;
+        input.walk = false;
+        return;
+    }
+    let b = &settings.bindings;
+    let pressed = |c| b.pressed(c, &keys, &mouse);
+    let just = |c| b.just_pressed(c, &keys, &mouse);
+
     // dir.x: вправо, dir.y: вперёд (от камеры).
     let mut dir = Vec2::ZERO;
-    if keys.pressed(KeyCode::KeyW) {
+    if pressed(Control::Forward) {
         dir.y += 1.0;
     }
-    if keys.pressed(KeyCode::KeyS) {
+    if pressed(Control::Back) {
         dir.y -= 1.0;
     }
-    if keys.pressed(KeyCode::KeyA) {
+    if pressed(Control::Left) {
         dir.x -= 1.0;
     }
-    if keys.pressed(KeyCode::KeyD) {
+    if pressed(Control::Right) {
         dir.x += 1.0;
     }
     let dir = dir.normalize_or_zero();
@@ -75,35 +93,30 @@ fn read_input(
         // Камера сверху не вращается: W = вверх по экрану = -Z в мире.
         CameraMode::TopDown => Vec2::new(dir.x, -dir.y),
     };
-    input.sprint = keys.pressed(KeyCode::ShiftLeft);
-    input.walk = keys.pressed(KeyCode::AltLeft);
+    input.sprint = pressed(Control::Sprint);
+    input.walk = pressed(Control::Walk);
 
-    if keys.just_pressed(KeyCode::KeyC) || keys.just_pressed(KeyCode::ControlLeft) {
+    if just(Control::Crouch) {
         input.presses.press_crouch();
     }
-    if keys.just_pressed(KeyCode::KeyZ) {
+    if just(Control::Prone) {
         input.presses.press_prone();
     }
 
     let action = [
-        (KeyCode::Space, Action::Jump),
-        (KeyCode::KeyV, Action::Roll),
-        (KeyCode::KeyF, Action::Punch),
-        (KeyCode::KeyG, Action::Kick),
-        (KeyCode::KeyT, Action::Throw),
-        (KeyCode::Digit1, Action::Wave),
-        (KeyCode::Digit2, Action::ThumbsUp),
-        (KeyCode::Digit3, Action::Point),
-        (KeyCode::Digit4, Action::Drink),
+        (Control::Jump, Action::Jump),
+        (Control::Roll, Action::Roll),
+        (Control::Punch, Action::Punch),
+        (Control::Kick, Action::Kick),
+        (Control::Throw, Action::Throw),
+        (Control::Wave, Action::Wave),
+        (Control::ThumbsUp, Action::ThumbsUp),
+        (Control::Point, Action::Point),
+        (Control::Drink, Action::Drink),
     ]
     .into_iter()
-    .find(|(key, _)| keys.just_pressed(*key))
-    .map(|(_, action)| action)
-    .or_else(|| {
-        mouse
-            .just_pressed(MouseButton::Left)
-            .then_some(Action::Punch)
-    });
+    .find(|(control, _)| just(*control))
+    .map(|(_, action)| action);
     if let Some(action) = action {
         input.presses.press_action(action);
     }

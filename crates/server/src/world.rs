@@ -82,29 +82,43 @@ pub fn world_dir(name: &str) -> PathBuf {
 }
 
 /// Создаёт или загружает мир по флагам запуска и возвращает его рельеф.
+/// При ошибке (мира нет, имя занято, файл битый) останавливает программу:
+/// так ведёт себя выделенный сервер. Меню игры берёт [`try_load_or_create`].
 pub fn load_or_create(args: &WorldArgs) -> Terrain {
+    try_load_or_create(args).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// То же, что [`load_or_create`], но ошибку возвращает текстом для игрока.
+pub fn try_load_or_create(args: &WorldArgs) -> Result<Terrain, String> {
     let dir = world_dir(&args.name);
     let exists = dir.join("terrain.bin").exists();
     if args.create && exists {
-        panic!(
+        return Err(format!(
             "Мир «{}» уже есть ({}). Выбери другое имя или удали папку.",
             args.name,
             dir.display()
-        );
+        ));
     }
     if !args.create && exists {
         if args.size.is_some() || args.seed.is_some() {
             warn!("--size и --seed действуют только с --new-world, мир «{}» уже создан", args.name);
         }
-        let terrain = load(&dir).unwrap_or_else(|e| panic!("Мир «{}» не загрузился: {e}", args.name));
+        let terrain =
+            load(&dir).map_err(|e| format!("Мир «{}» не загрузился: {e}", args.name))?;
         info!(
             "Загружен мир «{}»: {} м, зерно {}",
             args.name, terrain.settings.size, terrain.settings.seed
         );
-        return terrain;
+        return Ok(terrain);
     }
     if !args.create && args.name != DEFAULT_WORLD {
-        panic!("Мира «{}» нет. Создать: --new-world {}", args.name, args.name);
+        return Err(format!(
+            "Мира «{}» нет. Создать: --new-world {}",
+            args.name, args.name
+        ));
+    }
+    if let Err(e) = check_name(&args.name) {
+        return Err(e.into());
     }
 
     let settings = TerrainSettings::new(
@@ -120,10 +134,75 @@ pub fn load_or_create(args: &WorldArgs) -> Terrain {
         terrain.settings.seed,
         started.elapsed().as_secs_f32()
     );
-    save(&dir, &args.name, &terrain).unwrap_or_else(|e| {
-        panic!("Не удалось сохранить мир в {}: {e}", dir.display())
-    });
-    terrain
+    save(&dir, &args.name, &terrain)
+        .map_err(|e| format!("Не удалось сохранить мир в {}: {e}", dir.display()))?;
+    Ok(terrain)
+}
+
+/// Подходит ли имя для папки мира.
+pub fn check_name(name: &str) -> Result<(), &'static str> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("Введи имя мира.");
+    }
+    if trimmed != name || name.ends_with('.') {
+        return Err("Имя не может начинаться или кончаться пробелом или точкой.");
+    }
+    if name.chars().any(|c| matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control()) {
+        return Err("В имени нельзя использовать знаки / \\ : * ? \" < > |");
+    }
+    if name.chars().count() > 40 {
+        return Err("Имя слишком длинное, не больше 40 букв.");
+    }
+    Ok(())
+}
+
+/// Мир в списке: имя и то, что о нём записано в `world.ron`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorldSummary {
+    pub name: String,
+    pub size: Option<u32>,
+    pub seed: Option<u64>,
+}
+
+#[derive(serde::Deserialize)]
+struct WorldInfoFile {
+    terrain: TerrainBrief,
+}
+
+#[derive(serde::Deserialize)]
+struct TerrainBrief {
+    seed: u64,
+    size: u32,
+}
+
+/// Все миры в папке `saves/` (там, где есть рельеф), по имени.
+pub fn list_worlds() -> Vec<WorldSummary> {
+    let Ok(entries) = std::fs::read_dir(SAVES_DIR) else {
+        return Vec::new();
+    };
+    let mut worlds: Vec<WorldSummary> = entries
+        .flatten()
+        .filter(|e| e.path().join("terrain.bin").exists())
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let info = std::fs::read_to_string(e.path().join("world.ron"))
+                .ok()
+                .and_then(|text| ron::from_str::<WorldInfoFile>(&text).ok());
+            Some(WorldSummary {
+                name,
+                size: info.as_ref().map(|i| i.terrain.size),
+                seed: info.as_ref().map(|i| i.terrain.seed),
+            })
+        })
+        .collect();
+    worlds.sort_by_key(|w| w.name.to_lowercase());
+    worlds
+}
+
+/// Есть ли мир с таким именем.
+pub fn world_exists(name: &str) -> bool {
+    world_dir(name).join("terrain.bin").exists()
 }
 
 pub fn save(dir: &Path, name: &str, terrain: &TerrainData) -> std::io::Result<()> {
