@@ -1,0 +1,18 @@
+[package]
+name = "server"
+edition.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "dedicated"
+path = "src/main.rs"
+
+# Без графики: выделенный сервер запускается без окна.
+[dependencies]
+shared = { path = "../shared" }
+bevy = { workspace = true, features = ["std", "multi_threaded", "bevy_log", "bevy_state"] }
+lightyear = { workspace = true, features = ["std", "server", "netcode", "udp"] }
+
+[dev-dependencies]
+# Для теста: настоящий сетевой клиент в одном процессе с сервером.
+lightyear = { workspace = true, features = ["std", "client", "server", "netcode", "udp"] }

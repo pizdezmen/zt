@@ -1,6 +1,13 @@
-//! Клавиатура и мышь -> `PlayerInput`.
+//! Клавиатура и мышь -> ввод игрока по тикам.
+//!
+//! Каждый кадр (`Update`) собираем, что зажато и куда смотрит камера, а разовые
+//! нажатия добавляем к счётчикам ([`shared::Presses`]). Каждый тик
+//! (`FixedPreUpdate`) кладём этот снимок в `ActionState<PlayerInput>` своего
+//! персонажа. Дальше lightyear сам запоминает его под номером тика и шлёт на сервер.
 
 use bevy::prelude::*;
+use lightyear::prelude::input::client::InputSystems;
+use lightyear::prelude::input::native::{ActionState, InputMarker};
 use shared::{Action, PlayerInput};
 
 use crate::{
@@ -12,7 +19,25 @@ pub struct InputPlugin;
 
 impl Plugin for InputPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, read_input);
+        app.init_resource::<LocalInput>()
+            .add_systems(Update, read_input)
+            .add_systems(
+                FixedPreUpdate,
+                write_tick_input.in_set(InputSystems::WriteClientInputs),
+            );
+    }
+}
+
+/// Последний снимок ввода с клавиатуры и мыши.
+#[derive(Resource, Default)]
+struct LocalInput(PlayerInput);
+
+fn write_tick_input(
+    local: Res<LocalInput>,
+    mut player: Query<&mut ActionState<PlayerInput>, With<InputMarker<PlayerInput>>>,
+) {
+    if let Ok(mut state) = player.single_mut() {
+        state.0 = local.0.clone();
     }
 }
 
@@ -22,10 +47,10 @@ fn read_input(
     window: Single<&Window>,
     mode: Res<CameraMode>,
     camera: Single<(&Camera, &GlobalTransform, &GameCamera)>,
-    mut player: Single<(&mut PlayerInput, &GlobalTransform), With<LocalPlayer>>,
+    player: Single<&GlobalTransform, With<LocalPlayer>>,
+    mut local: ResMut<LocalInput>,
 ) {
-    let (input, player_tf) = &mut *player;
-
+    let input = &mut local.0;
     let (camera, camera_tf, game_camera) = *camera;
 
     // dir.x: вправо, dir.y: вперёд (от камеры).
@@ -54,10 +79,10 @@ fn read_input(
     input.walk = keys.pressed(KeyCode::AltLeft);
 
     if keys.just_pressed(KeyCode::KeyC) || keys.just_pressed(KeyCode::ControlLeft) {
-        input.crouch_pressed = true;
+        input.presses.press_crouch();
     }
     if keys.just_pressed(KeyCode::KeyZ) {
-        input.prone_pressed = true;
+        input.presses.press_prone();
     }
 
     let action = [
@@ -79,8 +104,8 @@ fn read_input(
             .just_pressed(MouseButton::Left)
             .then_some(Action::Punch)
     });
-    if action.is_some() {
-        input.action = action;
+    if let Some(action) = action {
+        input.presses.press_action(action);
     }
 
     if *mode == CameraMode::ThirdPerson {
@@ -94,5 +119,5 @@ fn read_input(
         .cursor_position()
         .and_then(|cursor| camera.viewport_to_world(camera_tf, cursor).ok())
         .and_then(|ray| ray.plane_intersection_point(Vec3::ZERO, InfinitePlane3d::new(Vec3::Y)))
-        .map(|point| (point - player_tf.translation()).xz());
+        .map(|point| (point - player.translation()).xz());
 }

@@ -43,7 +43,7 @@ if (Test-Path "assets\characters\player.glb") {
 }
 
 Step "5. Тесты"
-cargo test -p shared
+cargo test -p shared -p server
 if ($LASTEXITCODE -ne 0) { throw "Тесты упали" }
 
 Step "6. Сборка release (первый раз 5-15 минут)"

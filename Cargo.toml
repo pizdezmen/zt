@@ -1,13 +1,17 @@
 [workspace]
 resolver = "3"
-members = ["crates/shared", "crates/client"]
+members = ["crates/shared", "crates/server", "crates/client"]
+# `cargo run` из корня запускает игру. Выделенный сервер: `cargo run -p server`.
+default-members = ["crates/client"]
 
 [workspace.package]
 edition = "2024"
 version = "0.1.0"
 
 [workspace.dependencies]
-bevy = "0.20.1"
+bevy = { version = "0.20.1", default-features = false }
+lightyear = { version = "0.31.0", default-features = false }
+serde = { version = "1", features = ["derive"] }
 
 # Быстрее собирать в debug: наш код без оптимизаций, зависимости с оптимизацией.
 [profile.dev]

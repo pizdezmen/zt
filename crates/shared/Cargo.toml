@@ -3,5 +3,14 @@ name = "shared"
 edition.workspace = true
 version.workspace = true
 
+# Только логика, без графики: этот крейт собирается и в выделенный сервер.
 [dependencies]
-bevy = { workspace = true }
+bevy = { workspace = true, features = ["std", "multi_threaded", "bevy_log", "serialize", "bevy_curve"] }
+lightyear = { workspace = true, features = [
+    "std",
+    "replication",
+    "prediction",
+    "interpolation",
+    "input_native",
+] }
+serde = { workspace = true }

@@ -9,4 +9,7 @@ path = "src/main.rs"
 
 [dependencies]
 shared = { path = "../shared" }
-bevy = { workspace = true }
+# Сервер внутри игры: одиночная игра = сервер локально.
+server = { path = "../server" }
+bevy = { workspace = true, features = ["default"] }
+lightyear = { workspace = true, features = ["std", "client", "server", "netcode", "udp"] }
