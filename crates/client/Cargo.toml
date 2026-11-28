@@ -1,0 +1,12 @@
+[package]
+name = "client"
+edition.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "game"
+path = "src/main.rs"
+
+[dependencies]
+shared = { path = "../shared" }
+bevy = { workspace = true }

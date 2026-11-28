@@ -1,0 +1,4 @@
+/target
+# Модель и анимации с Mixamo в открытый репозиторий не кладём:
+# собираются локально через tools/convert_mixamo.py (см. README).
+/assets/characters/*.glb
