@@ -2,3 +2,6 @@
 # Модель и анимации с Mixamo в открытый репозиторий не кладём:
 # собираются локально через tools/convert_mixamo.py (см. README).
 /assets/characters/*.glb
+# Исходные FBX с Mixamo и собранный из них glb лежат локально.
+/mixamo/
+/converted/

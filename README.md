@@ -18,17 +18,17 @@
 
 ## Модель и анимации
 
-Файлы Mixamo в открытый репозиторий не кладём. Собрать `player.glb` из папки с FBX:
+Файлы Mixamo в открытый репозиторий не кладём. FBX лежат локально в папке `mixamo/` (она в .gitignore). Собрать из них `player.glb`:
 
 ```
 pip install bpy        # модуль Blender для Python 3.13
-python tools/convert_mixamo.py "H:\zt" assets/characters/player.glb
+python tools/convert_mixamo.py mixamo assets/characters/player.glb
 ```
 
 или через установленный Blender:
 
 ```
-blender --background --python tools/convert_mixamo.py -- "H:\zt" assets/characters/player.glb
+blender --background --python tools/convert_mixamo.py -- mixamo assets/characters/player.glb
 ```
 
 Модель берётся из `Breathing Idle.fbx` (в нём есть меш), анимации из всех FBX в папке.
