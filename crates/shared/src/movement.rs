@@ -5,9 +5,6 @@
 
 use bevy::prelude::*;
 
-/// Радиус персонажа для столкновений с препятствиями, м.
-pub const PLAYER_RADIUS: f32 = 0.35;
-
 /// Как быстро набирается и сбрасывается скорость (чем больше, тем резче).
 const ACCELERATION: f32 = 12.0;
 /// Скорость поворота корпуса, рад/с.
@@ -168,12 +165,6 @@ pub struct PreviousSim {
 )]
 pub struct Player;
 
-/// Препятствие: прямоугольник в плане (X, Z) вокруг `Transform::translation`.
-#[derive(Component, Debug, Clone, Copy)]
-pub struct Obstacle {
-    pub half_extents: Vec2,
-}
-
 /// Скорость по позе, темпу и направлению, м/с.
 /// Подобрана под клипы Mixamo, чтобы ноги не скользили.
 pub fn move_speed(stance: Stance, gait: Gait, dir: MoveDir) -> f32 {
@@ -253,7 +244,6 @@ pub fn simulate_players(
         ),
         With<Player>,
     >,
-    obstacles: Query<(&Transform, &Obstacle), Without<Player>>,
 ) {
     let dt = time.delta_secs();
     for (mut input, mut state, mut facing, mut velocity, mut position, mut previous) in &mut players
@@ -370,12 +360,7 @@ pub fn simulate_players(
         let blend = 1.0 - (-ACCELERATION * dt).exp();
         velocity.0 = velocity.0.lerp(target_velocity, blend);
 
-        let mut pos = position.0 + velocity.0 * dt;
-        for (obstacle_tf, obstacle) in &obstacles {
-            pos = push_out_of_box(pos, obstacle_tf.translation.xz(), obstacle.half_extents);
-        }
-
-        position.0 = pos;
+        position.0 += velocity.0 * dt;
 
         state.moving = moving;
         state.speed = velocity.0.length();
@@ -395,34 +380,6 @@ fn start_action(state: &mut MotionState, facing: &mut Facing, action: Action, mo
     });
 }
 
-/// Выталкивает круг радиуса `PLAYER_RADIUS` из прямоугольника.
-fn push_out_of_box(pos: Vec2, center: Vec2, half: Vec2) -> Vec2 {
-    let local = pos - center;
-    let closest = local.clamp(-half, half);
-    let delta = local - closest;
-    let dist_sq = delta.length_squared();
-    if dist_sq > PLAYER_RADIUS * PLAYER_RADIUS {
-        return pos;
-    }
-    if dist_sq > 1e-8 {
-        let dist = dist_sq.sqrt();
-        return pos + delta / dist * (PLAYER_RADIUS - dist);
-    }
-    // Центр внутри прямоугольника: выталкиваем по ближайшей стороне.
-    let pen = half - local.abs();
-    if pen.x < pen.y {
-        Vec2::new(
-            center.x + (half.x + PLAYER_RADIUS) * local.x.signum(),
-            pos.y,
-        )
-    } else {
-        Vec2::new(
-            pos.x,
-            center.y + (half.y + PLAYER_RADIUS) * local.y.signum(),
-        )
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,16 +391,6 @@ mod tests {
         assert_eq!(local_dir(f, Vec2::new(0.0, 1.0)), MoveDir::Backward);
         assert_eq!(local_dir(f, Vec2::new(1.0, 0.0)), MoveDir::Right);
         assert_eq!(local_dir(f, Vec2::new(-1.0, 0.0)), MoveDir::Left);
-    }
-
-    #[test]
-    fn push_out() {
-        let p = push_out_of_box(Vec2::new(1.1, 0.0), Vec2::ZERO, Vec2::ONE);
-        assert!((p.x - (1.0 + PLAYER_RADIUS)).abs() < 1e-4);
-        let p = push_out_of_box(Vec2::new(0.9, 0.0), Vec2::ZERO, Vec2::ONE);
-        assert!((p.x - (1.0 + PLAYER_RADIUS)).abs() < 1e-4);
-        let far = Vec2::new(5.0, 5.0);
-        assert_eq!(push_out_of_box(far, Vec2::ZERO, Vec2::ONE), far);
     }
 
     #[test]
