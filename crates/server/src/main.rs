@@ -1,0 +1,39 @@
+//! Выделенный сервер для игры по сети, без окна.
+//!
+//! Запуск: `cargo run --release -p server` (порт 5000)
+//! или `cargo run --release -p server -- --port 6000`.
+
+use bevy::{app::ScheduleRunnerPlugin, log::LogPlugin, prelude::*, state::app::StatesPlugin};
+use lightyear::prelude::server::ServerPlugins;
+use server::{GameServerPlugin, spawn_network_server, start_server};
+use shared::{DEFAULT_PORT, SharedPlugin, TICK_DURATION};
+
+fn main() {
+    let port = parse_port().unwrap_or(DEFAULT_PORT);
+
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(TICK_DURATION)),
+        LogPlugin::default(),
+        StatesPlugin,
+    ))
+    .add_plugins(ServerPlugins {
+        tick_duration: TICK_DURATION,
+    })
+    .add_plugins((SharedPlugin, GameServerPlugin))
+    .add_systems(Startup, start_server);
+
+    spawn_network_server(app.world_mut(), port);
+    info!("Сервер слушает UDP-порт {port}");
+    app.run();
+}
+
+fn parse_port() -> Option<u16> {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--port" {
+            return args.next()?.parse().ok();
+        }
+    }
+    None
+}

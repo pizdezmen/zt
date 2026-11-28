@@ -1,21 +1,46 @@
-//! Общая логика игры: то, что потом будет считать сервер.
+//! Общая логика игры: то, что считает сервер (и клиент для своего персонажа).
 //!
-//! Здесь нет графики и анимаций. Клиент кладёт в [`PlayerInput`] то, что нажал
-//! игрок, а [`simulate_players`] в `FixedUpdate` двигает персонажа и выставляет
-//! [`MotionState`]. Клиент по `MotionState` выбирает анимацию.
-//! Когда появится сеть, `PlayerInput` будет приходить на сервер по сети,
-//! а `Transform`/`MotionState` реплицироваться обратно.
+//! Здесь нет графики и анимаций, этот крейт собирается и в выделенный сервер.
+//! Клиент каждый тик кладёт ввод в `ActionState<PlayerInput>` (см. [`input`]),
+//! lightyear шлёт его на сервер, а [`simulate_players`] в `FixedUpdate` двигает
+//! персонажа и выставляет [`MotionState`]. Клиент по `MotionState` выбирает анимацию.
+
+use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+use core::time::Duration;
 
 use bevy::prelude::*;
 
+pub mod input;
 pub mod movement;
+pub mod protocol;
 
+pub use input::*;
 pub use movement::*;
 
+/// Тиков симуляции в секунду.
+pub const TICK_HZ: f64 = 64.0;
+pub const TICK_DURATION: Duration = Duration::from_nanos((1e9 / TICK_HZ) as u64);
+
+/// Порт выделенного сервера по умолчанию (UDP).
+pub const DEFAULT_PORT: u16 = 5000;
+
+/// Номер версии протокола: клиент и сервер с разными номерами не соединятся.
+pub const PROTOCOL_ID: u64 = 1;
+/// Ключ для netcode. Пока подключение по IP без авторизации, ключ общий.
+/// Steam и настоящая авторизация будут позже.
+pub const PRIVATE_KEY: [u8; 32] = [0; 32];
+
+/// Адрес выделенного сервера на этом же компьютере.
+pub fn local_server_addr(port: u16) -> SocketAddr {
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
+}
+
+/// Добавлять после `ClientPlugins` / `ServerPlugins` из lightyear.
 pub struct SharedPlugin;
 
 impl Plugin for SharedPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(FixedUpdate, simulate_players);
+        app.add_plugins(protocol::ProtocolPlugin)
+            .add_systems(FixedUpdate, simulate_players);
     }
 }

@@ -68,7 +68,9 @@ impl Plugin for GameCameraPlugin {
             .add_systems(Update, (switch_mode, grab_cursor, rotate_camera))
             .add_systems(
                 PostUpdate,
-                follow_player.before(TransformSystems::Propagate),
+                follow_player
+                    .after(crate::player::sync_transforms)
+                    .before(TransformSystems::Propagate),
             );
     }
 }

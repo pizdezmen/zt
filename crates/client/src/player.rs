@@ -1,9 +1,15 @@
-//! Появление персонажа игрока.
+//! Персонажи игроков на экране: свой и чужие.
+//!
+//! Персонажей создаёт сервер. Когда персонаж появляется у клиента, ему
+//! добавляется модель. Свой персонаж помечается [`LocalPlayer`]: за ним следит
+//! камера, и в него идёт ввод с клавиатуры.
 
 use std::f32::consts::PI;
 
 use bevy::prelude::*;
-use shared::{Facing, Player, PreviousSim, SimPosition, facing_rotation, to_xz};
+use lightyear::prelude::input::native::InputMarker;
+use lightyear::prelude::*;
+use shared::{Facing, Player, PlayerInput, PreviousSim, SimPosition};
 
 pub const PLAYER_MODEL: &str = "characters/player.glb";
 
@@ -15,14 +21,17 @@ pub struct PlayerPlugin;
 
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn_player).add_systems(
-            RunFixedMainLoop,
-            interpolate_transforms.in_set(RunFixedMainLoopSystems::AfterFixedMainLoop),
-        );
+        app.add_systems(Startup, check_model)
+            .add_observer(add_model)
+            .add_observer(mark_local_player)
+            .add_systems(
+                PostUpdate,
+                sync_transforms.before(TransformSystems::Propagate),
+            );
     }
 }
 
-fn spawn_player(mut commands: Commands, asset_server: Res<AssetServer>) {
+fn check_model() {
     let base = std::env::var_os("CARGO_MANIFEST_DIR")
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::current_exe().ok()?.parent().map(Into::into))
@@ -34,15 +43,13 @@ fn spawn_player(mut commands: Commands, asset_server: Res<AssetServer>) {
             model_path.display()
         );
     }
+}
 
+/// Любой персонаж (свой или чужой) получает модель.
+fn add_model(trigger: On<Add<Player>>, mut commands: Commands, asset_server: Res<AssetServer>) {
     commands
-        .spawn((
-            Name::new("Player"),
-            Player,
-            LocalPlayer,
-            Transform::from_xyz(0.0, 0.0, 0.0),
-            Visibility::default(),
-        ))
+        .entity(trigger.entity)
+        .insert((Transform::default(), Visibility::default()))
         .with_children(|parent| {
             // Модель Mixamo смотрит в +Z, а «вперёд» в Bevy это -Z: разворачиваем.
             parent.spawn((
@@ -55,16 +62,57 @@ fn spawn_player(mut commands: Commands, asset_server: Res<AssetServer>) {
         });
 }
 
-/// Симуляция идёт тиками (64 в секунду), а кадров больше: рисуем персонажа
-/// между прошлым и текущим тиком, чтобы движение было плавным.
-fn interpolate_transforms(
+/// Сервер отдал нам управление персонажем: это мы.
+fn mark_local_player(
+    trigger: On<Add<(Player, Controlled)>>,
+    mut commands: Commands,
+    new_local: Query<(), (With<Player>, With<Controlled>, Without<LocalPlayer>)>,
+) {
+    if new_local.contains(trigger.entity) {
+        info!("Свой персонаж: {:?}", trigger.entity);
+        commands
+            .entity(trigger.entity)
+            .insert((LocalPlayer, InputMarker::<PlayerInput>::default()));
+    }
+}
+
+/// Симуляция идёт тиками (64 в секунду), а кадров больше. Своего персонажа
+/// рисуем между прошлым и текущим тиком, чтобы движение было плавным.
+/// Чужих lightyear уже плавно ведёт между пакетами с сервера.
+pub fn sync_transforms(
     fixed_time: Res<Time<Fixed>>,
-    mut players: Query<(&mut Transform, &SimPosition, &PreviousSim, &Facing), With<Player>>,
+    mut players: Query<
+        (
+            &mut Transform,
+            &SimPosition,
+            &PreviousSim,
+            &Facing,
+            Has<Interpolated>,
+        ),
+        With<Player>,
+    >,
 ) {
     let alpha = fixed_time.overstep_fraction();
-    for (mut transform, position, previous, facing) in &mut players {
-        transform.translation = to_xz(previous.position.lerp(position.0, alpha));
-        transform.rotation =
-            facing_rotation(previous.facing).slerp(facing_rotation(facing.0), alpha);
+    for (mut transform, position, previous, facing, interpolated) in &mut players {
+        if interpolated {
+            transform.translation = to_xz(position.0);
+            transform.rotation = facing_rotation(facing.0);
+        } else {
+            transform.translation = to_xz(previous.position.lerp(position.0, alpha));
+            transform.rotation =
+                facing_rotation(previous.facing).slerp(facing_rotation(facing.0), alpha);
+        }
     }
+}
+
+/// (X, Z) -> Vec3 на земле.
+pub fn to_xz(v: Vec2) -> Vec3 {
+    Vec3::new(v.x, 0.0, v.y)
+}
+
+/// Поворот, при котором персонаж (взгляд в -Z) смотрит в `facing`.
+pub fn facing_rotation(facing: Vec2) -> Quat {
+    Transform::IDENTITY
+        .looking_to(to_xz(facing), Vec3::Y)
+        .rotation
 }

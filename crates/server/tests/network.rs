@@ -1,0 +1,239 @@
+//! Сервер и клиент по настоящему UDP на этом компьютере, без окна.
+//! Клиент подключается, получает своего персонажа, жмёт «вперёд» и прыжок,
+//! а сервер двигает персонажа и запускает прыжок ровно один раз.
+
+use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+use core::time::Duration;
+
+use bevy::{prelude::*, state::app::StatesPlugin};
+use lightyear::netcode::NetcodeClient;
+use lightyear::netcode::client_plugin::NetcodeConfig;
+use lightyear::prelude::client::*;
+use lightyear::prelude::input::client::InputSystems;
+use lightyear::prelude::input::native::{ActionState, InputMarker};
+use lightyear::prelude::server::ServerPlugins;
+use lightyear::prelude::*;
+use ::server::{GameServerPlugin, spawn_network_server, start_server};
+use shared::*;
+
+const PORT: u16 = 5917;
+
+fn server_app() -> App {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, StatesPlugin))
+        .add_plugins(ServerPlugins {
+            tick_duration: TICK_DURATION,
+        })
+        .add_plugins((SharedPlugin, GameServerPlugin))
+        .add_systems(Startup, start_server);
+    spawn_network_server(app.world_mut(), PORT);
+    app.finish();
+    app.cleanup();
+    app
+}
+
+#[derive(Resource, Default)]
+struct TestInput(PlayerInput);
+
+fn client_app() -> App {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, StatesPlugin))
+        .add_plugins(ClientPlugins {
+            tick_duration: TICK_DURATION,
+        })
+        .add_plugins(SharedPlugin)
+        .init_resource::<TestInput>()
+        .add_observer(
+            |trigger: On<Add<(Player, Controlled)>>,
+             q: Query<(), (With<Player>, With<Controlled>)>,
+             mut commands: Commands| {
+                if q.contains(trigger.entity) {
+                    commands
+                        .entity(trigger.entity)
+                        .insert(InputMarker::<PlayerInput>::default());
+                }
+            },
+        )
+        .add_systems(
+            FixedPreUpdate,
+            (|input: Res<TestInput>,
+              mut q: Query<&mut ActionState<PlayerInput>, With<InputMarker<PlayerInput>>>| {
+                for mut state in &mut q {
+                    state.0 = input.0.clone();
+                }
+            })
+            .in_set(InputSystems::WriteClientInputs),
+        )
+        .add_systems(
+            Startup,
+            |mut commands: Commands, client: Single<Entity, With<Client>>| {
+                commands.trigger(Connect {
+                    entity: client.into_inner(),
+                });
+            },
+        );
+
+    let server_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), PORT);
+    app.world_mut().insert_resource(PredictionManager::default());
+    let netcode = NetcodeClient::new(
+        Authentication::Manual {
+            server_addr,
+            client_id: 42,
+            private_key: PRIVATE_KEY,
+            protocol_id: PROTOCOL_ID,
+        },
+        NetcodeConfig {
+            client_timeout_secs: 3,
+            token_expire_secs: -1,
+            ..default()
+        },
+    )
+    .unwrap();
+    app.world_mut().spawn((
+        Client,
+        ReplicationReceiver,
+        Link::default(),
+        LocalAddr(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)),
+        PeerAddr(server_addr),
+        netcode,
+        UdpIo::default(),
+    ));
+    app.finish();
+    app.cleanup();
+    app
+}
+
+fn run_both(server: &mut App, client: &mut App, duration: Duration) {
+    let start = std::time::Instant::now();
+    while start.elapsed() < duration {
+        server.update();
+        client.update();
+        std::thread::sleep(Duration::from_millis(4));
+    }
+}
+
+#[test]
+fn client_moves_player_on_server() {
+    let mut server = server_app();
+    let mut client = client_app();
+
+    run_both(&mut server, &mut client, Duration::from_secs(2));
+
+    // У клиента появился свой предсказанный персонаж.
+    let predicted = client
+        .world_mut()
+        .query_filtered::<Entity, (With<Player>, With<Predicted>, With<Controlled>)>()
+        .iter(client.world())
+        .count();
+    assert_eq!(predicted, 1, "у клиента нет своего персонажа");
+
+    // Идём вперёд (-Z).
+    let mut input = PlayerInput {
+        move_dir: Vec2::new(0.0, -1.0),
+        aim: Some(Vec2::new(0.0, -1.0)),
+        ..default()
+    };
+    client.world_mut().resource_mut::<TestInput>().0 = input.clone();
+    run_both(&mut server, &mut client, Duration::from_millis(600));
+    let pos = *server
+        .world_mut()
+        .query_filtered::<&SimPosition, With<Player>>()
+        .single(server.world())
+        .unwrap();
+    assert!(pos.0.y < -0.3, "сервер не сдвинул персонажа: {pos:?}");
+
+    // Один раз жмём прыжок. Снимок ввода с этим нажатием повторяется много
+    // тиков подряд, но прыжок должен сработать один раз.
+    input.presses.press_action(Action::Jump);
+    client.world_mut().resource_mut::<TestInput>().0 = input;
+    run_both(&mut server, &mut client, Duration::from_millis(600));
+    let state = server
+        .world_mut()
+        .query_filtered::<&MotionState, With<Player>>()
+        .single(server.world())
+        .unwrap()
+        .clone();
+    assert_eq!(state.action_seq, 1, "прыжок должен сработать один раз");
+
+    // Предсказание клиента совпадает с сервером (с точностью до задержки).
+    run_both(&mut server, &mut client, Duration::from_millis(1500));
+    let client_seq = client
+        .world_mut()
+        .query_filtered::<&MotionState, (With<Player>, With<Predicted>)>()
+        .single(client.world())
+        .unwrap()
+        .action_seq;
+    assert_eq!(client_seq, 1);
+}
+
+/// Одиночная игра: сервер и игрок в одном процессе, без сети.
+#[test]
+fn local_game_moves_player() {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, StatesPlugin))
+        .add_plugins((
+            ServerPlugins {
+                tick_duration: TICK_DURATION,
+            },
+            ClientPlugins {
+                tick_duration: TICK_DURATION,
+            },
+        ))
+        .add_plugins((SharedPlugin, GameServerPlugin))
+        .insert_resource(TestInput(PlayerInput {
+            move_dir: Vec2::new(1.0, 0.0),
+            ..default()
+        }))
+        .add_observer(
+            |trigger: On<Add<(Player, Controlled)>>,
+             q: Query<(), (With<Player>, With<Controlled>)>,
+             mut commands: Commands| {
+                if q.contains(trigger.entity) {
+                    commands
+                        .entity(trigger.entity)
+                        .insert(InputMarker::<PlayerInput>::default());
+                }
+            },
+        )
+        .add_systems(
+            FixedPreUpdate,
+            (|input: Res<TestInput>,
+              mut q: Query<&mut ActionState<PlayerInput>, With<InputMarker<PlayerInput>>>| {
+                for mut state in &mut q {
+                    state.0 = input.0.clone();
+                }
+            })
+            .in_set(InputSystems::WriteClientInputs),
+        );
+    let server = ::server::spawn_local_server(app.world_mut());
+    app.world_mut()
+        .spawn((Client, LinkOf { endpoint: server }));
+    app.add_systems(
+        Startup,
+        (
+            start_server,
+            |mut commands: Commands, client: Single<Entity, With<Client>>| {
+                commands.trigger(Connect {
+                    entity: client.into_inner(),
+                });
+            },
+        )
+            .chain(),
+    );
+    app.finish();
+    app.cleanup();
+
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_secs(1) {
+        app.update();
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    let positions: Vec<_> = app
+        .world_mut()
+        .query_filtered::<&SimPosition, (With<Player>, With<Controlled>)>()
+        .iter(app.world())
+        .copied()
+        .collect();
+    assert_eq!(positions.len(), 1, "нет своего персонажа");
+    assert!(positions[0].0.x > 0.5, "персонаж не двигается: {positions:?}");
+}

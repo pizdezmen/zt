@@ -4,6 +4,11 @@
 //! Все скорости и длительности в одном месте, чтобы их было легко подкручивать.
 
 use bevy::prelude::*;
+use lightyear::prelude::Interpolated;
+use lightyear::prelude::input::native::ActionState;
+use serde::{Deserialize, Serialize};
+
+use crate::input::{HandledPresses, PlayerInput};
 
 /// Как быстро набирается и сбрасывается скорость (чем больше, тем резче).
 const ACCELERATION: f32 = 12.0;
@@ -12,7 +17,7 @@ const TURN_RATE: f32 = 12.0;
 const TURN_RATE_PRONE: f32 = 3.0;
 
 /// Поза персонажа.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Serialize, Deserialize)]
 pub enum Stance {
     #[default]
     Standing,
@@ -21,7 +26,7 @@ pub enum Stance {
 }
 
 /// Темп ходьбы.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Reflect)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Reflect, Serialize, Deserialize)]
 pub enum Gait {
     Walk,
     Run,
@@ -29,7 +34,7 @@ pub enum Gait {
 }
 
 /// Куда идёт персонаж относительно того, куда он смотрит.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Reflect)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Reflect, Serialize, Deserialize)]
 pub enum MoveDir {
     Forward,
     Backward,
@@ -38,7 +43,7 @@ pub enum MoveDir {
 }
 
 /// Разовые действия: прыжок, кувырок, удары, жесты.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Reflect)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Reflect, Serialize, Deserialize)]
 pub enum Action {
     Jump,
     RunningJump,
@@ -91,7 +96,7 @@ impl Action {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug, Reflect)]
+#[derive(Clone, Copy, PartialEq, Debug, Reflect, Serialize, Deserialize)]
 pub struct ActiveAction {
     pub action: Action,
     pub elapsed: f32,
@@ -100,23 +105,8 @@ pub struct ActiveAction {
     pub seq: u32,
 }
 
-/// Что нажал игрок. Это то, что потом пойдёт на сервер.
-#[derive(Component, Default, Debug, Clone, Reflect)]
-pub struct PlayerInput {
-    /// Направление движения в мире (X, Z), длина от 0 до 1.
-    pub move_dir: Vec2,
-    /// Куда смотрит игрок (точка под курсором минус позиция), в мире (X, Z).
-    pub aim: Option<Vec2>,
-    pub walk: bool,
-    pub sprint: bool,
-    /// Нажатия копятся, пока их не заберёт симуляция.
-    pub crouch_pressed: bool,
-    pub prone_pressed: bool,
-    pub action: Option<Action>,
-}
-
 /// Состояние движения, по нему клиент выбирает анимацию.
-#[derive(Component, Default, Debug, Clone, Reflect)]
+#[derive(Component, Default, Debug, Clone, PartialEq, Reflect, Serialize, Deserialize)]
 pub struct MotionState {
     pub stance: Stance,
     /// `None`, если стоит.
@@ -128,7 +118,7 @@ pub struct MotionState {
 }
 
 /// Куда смотрит персонаж, единичный вектор в мире (X, Z).
-#[derive(Component, Debug, Clone, Copy, Reflect)]
+#[derive(Component, Debug, Clone, Copy, PartialEq, Reflect, Serialize, Deserialize)]
 pub struct Facing(pub Vec2);
 
 impl Default for Facing {
@@ -137,31 +127,31 @@ impl Default for Facing {
     }
 }
 
-#[derive(Component, Default, Debug, Clone, Copy, Reflect)]
+#[derive(Component, Default, Debug, Clone, Copy, PartialEq, Reflect, Serialize, Deserialize)]
 pub struct Velocity(pub Vec2);
 
 /// Позиция в симуляции, мир (X, Z). `Transform` из неё выставляет клиент
 /// (с интерполяцией между тиками) или сервер.
-#[derive(Component, Default, Debug, Clone, Copy, Reflect)]
+#[derive(Component, Default, Debug, Clone, Copy, PartialEq, Reflect, Serialize, Deserialize)]
 pub struct SimPosition(pub Vec2);
 
 /// Позиция и взгляд на прошлом тике, для плавной интерполяции на клиенте.
+/// По сети не передаётся: каждый тик (и при откате тоже) пишется заново.
 #[derive(Component, Default, Debug, Clone, Copy, Reflect)]
 pub struct PreviousSim {
     pub position: Vec2,
     pub facing: Vec2,
 }
 
-/// Персонаж игрока.
-#[derive(Component, Default)]
+/// Персонаж игрока. Создаёт его сервер, клиентам он приходит по сети.
+#[derive(Component, Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[require(
-    PlayerInput,
     MotionState,
     Facing,
     Velocity,
     SimPosition,
     PreviousSim,
-    Transform
+    HandledPresses
 )]
 pub struct Player;
 
@@ -188,18 +178,6 @@ pub fn move_speed(stance: Stance, gait: Gait, dir: MoveDir) -> f32 {
         },
         (Stance::Standing, Gait::Sprint) => 6.0,
     }
-}
-
-/// (X, Z) -> Vec3 на земле.
-pub fn to_xz(v: Vec2) -> Vec3 {
-    Vec3::new(v.x, 0.0, v.y)
-}
-
-/// Поворот, при котором персонаж (взгляд в -Z) смотрит в `facing`.
-pub fn facing_rotation(facing: Vec2) -> Quat {
-    Transform::IDENTITY
-        .looking_to(to_xz(facing), Vec3::Y)
-        .rotation
 }
 
 /// Поворачивает единичный вектор `from` к `to` не больше чем на `max_angle`.
@@ -231,34 +209,44 @@ fn local_dir(facing: Vec2, move_dir: Vec2) -> MoveDir {
     }
 }
 
+/// Один тик симуляции для всех персонажей, которых считает этот процесс:
+/// на сервере для всех, на клиенте только для своего (предсказание).
+/// Чужих персонажей клиент не считает, они приходят с сервера (`Interpolated`).
+///
+/// Ввод только читается. При откате lightyear прогоняет тики заново с тем же
+/// вводом, и результат получается тот же.
 pub fn simulate_players(
     time: Res<Time>,
     mut players: Query<
         (
-            &mut PlayerInput,
+            &ActionState<PlayerInput>,
             &mut MotionState,
             &mut Facing,
             &mut Velocity,
             &mut SimPosition,
             &mut PreviousSim,
+            &mut HandledPresses,
         ),
-        With<Player>,
+        (With<Player>, Without<Interpolated>),
     >,
 ) {
     let dt = time.delta_secs();
-    for (mut input, mut state, mut facing, mut velocity, mut position, mut previous) in &mut players
+    for (input, mut state, mut facing, mut velocity, mut position, mut previous, mut handled) in
+        &mut players
     {
+        let input = &input.0;
         *previous = PreviousSim {
             position: position.0,
             facing: facing.0,
         };
+        let fresh = handled.take_new(input.presses);
         let move_dir = input.move_dir.clamp_length_max(1.0);
         let has_move = move_dir.length_squared() > 0.01;
         let sprinting =
             has_move && input.sprint && state.stance == Stance::Standing && state.action.is_none();
 
         // --- Позы ---
-        if std::mem::take(&mut input.crouch_pressed) && state.action.is_none() {
+        if fresh.crouch && state.action.is_none() {
             if sprinting {
                 start_action(&mut state, &mut facing, Action::Slide, move_dir);
             } else {
@@ -268,7 +256,7 @@ pub fn simulate_players(
                 };
             }
         }
-        if std::mem::take(&mut input.prone_pressed) && state.action.is_none() {
+        if fresh.prone && state.action.is_none() {
             state.stance = match state.stance {
                 Stance::Prone => Stance::Standing,
                 _ => Stance::Prone,
@@ -276,7 +264,7 @@ pub fn simulate_players(
         }
 
         // --- Разовые действия ---
-        if let Some(action) = input.action.take() {
+        if let Some(action) = fresh.action {
             let can_start = state.action.is_none_or(|a| a.action.cancel_on_move());
             if can_start {
                 let action = match action {
@@ -384,6 +372,7 @@ fn start_action(state: &mut MotionState, facing: &mut Facing, action: Action, mo
 mod tests {
     use super::*;
 
+
     #[test]
     fn local_dir_works() {
         let f = Vec2::new(0.0, -1.0); // смотрит в -Z
@@ -402,11 +391,11 @@ mod tests {
             .world_mut()
             .spawn((
                 Player,
-                PlayerInput {
+                ActionState(PlayerInput {
                     move_dir: Vec2::new(0.0, -1.0),
                     aim: Some(Vec2::new(0.0, -1.0)),
                     ..default()
-                },
+                }),
             ))
             .id();
         for _ in 0..50 {
@@ -417,5 +406,29 @@ mod tests {
         assert_eq!(state.moving, Some((Gait::Run, MoveDir::Forward)));
         let pos = app.world().get::<SimPosition>(e).unwrap();
         assert!(pos.0.y < 0.0);
+    }
+
+    /// Один и тот же снимок ввода на многих тиках запускает прыжок один раз.
+    #[test]
+    fn repeated_input_jumps_once() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_systems(Update, simulate_players);
+        let e = app
+            .world_mut()
+            .spawn((Player, ActionState(PlayerInput::default())))
+            .id();
+        app.update();
+
+        let mut input = PlayerInput::default();
+        input.presses.press_action(Action::Wave);
+        app.world_mut().get_mut::<ActionState<PlayerInput>>(e).unwrap().0 = input;
+        let mut seqs = Vec::new();
+        for _ in 0..20 {
+            app.update();
+            let state = app.world().get::<MotionState>(e).unwrap();
+            seqs.push(state.action.map(|a| a.seq));
+        }
+        assert!(seqs.iter().all(|s| *s == Some(1)), "{seqs:?}");
     }
 }
