@@ -17,6 +17,7 @@ pub mod perf;
 pub mod physics;
 pub mod protocol;
 pub mod terrain;
+pub mod vehicle;
 pub mod zombie;
 pub mod zombie_net;
 
@@ -50,12 +51,18 @@ impl Plugin for SharedPlugin {
             protocol::ProtocolPlugin,
             physics::WorldPhysicsPlugin,
             perf::PerfPlugin,
+            vehicle::VehiclePlugin,
         ))
             .init_resource::<terrain::TerrainDownload>()
             .add_systems(
                 PreUpdate,
                 terrain::receive_terrain.after(lightyear::prelude::MessageSystems::Receive),
             )
-            .add_systems(FixedUpdate, (simulate_characters, crowd::push_bodies).chain());
+            .add_systems(
+                FixedUpdate,
+                (simulate_characters, crowd::push_bodies)
+                    .chain()
+                    .after(vehicle::VehicleSystems::Drive),
+            );
     }
 }

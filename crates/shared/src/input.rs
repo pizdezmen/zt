@@ -24,6 +24,11 @@ pub struct PlayerInput {
     pub aim: Option<Vec2>,
     pub walk: bool,
     pub sprint: bool,
+    /// В машине: руль (X, -1 влево .. 1 вправо) и газ (Y, 1 вперёд, -1 тормоз
+    /// и задний ход). Не зависит от камеры.
+    pub drive: Vec2,
+    /// В машине: ручной тормоз.
+    pub handbrake: bool,
     pub presses: Presses,
 }
 
@@ -37,6 +42,8 @@ pub struct Presses {
     pub crouch: u8,
     pub prone: u8,
     pub action: u8,
+    /// Сесть в машину или выйти из неё (решает сервер, см. `vehicle`).
+    pub use_vehicle: u8,
     /// Какое действие нажато последним.
     pub last_action: Option<Action>,
 }
@@ -48,6 +55,10 @@ impl Presses {
 
     pub fn press_prone(&mut self) {
         self.prone = self.prone.wrapping_add(1);
+    }
+
+    pub fn press_use_vehicle(&mut self) {
+        self.use_vehicle = self.use_vehicle.wrapping_add(1);
     }
 
     pub fn press_action(&mut self, action: Action) {

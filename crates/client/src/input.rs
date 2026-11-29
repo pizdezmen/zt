@@ -5,11 +5,13 @@
 //! (`FixedPreUpdate`) кладём этот снимок в `ActionState<PlayerInput>` своего
 //! персонажа. Дальше lightyear сам запоминает его под номером тика и шлёт на сервер.
 //! Клавиши берутся из настроек ([`Settings::bindings`]). Пока открыто меню,
-//! персонаж стоит: зажатые клавиши не считаются.
+//! персонаж стоит: зажатые клавиши не считаются. В машине те же клавиши
+//! ходьбы это руль и газ, а прыжок это ручной тормоз.
 
 use bevy::prelude::*;
 use lightyear::prelude::input::client::InputSystems;
 use lightyear::prelude::input::native::{ActionState, InputMarker};
+use shared::vehicle::Seated;
 use shared::{Action, PlayerInput};
 
 use crate::{
@@ -53,11 +55,12 @@ fn read_input(
     window: Single<&Window>,
     mode: Res<CameraMode>,
     camera: Single<(&Camera, &GlobalTransform, &GameCamera)>,
-    player: Single<&GlobalTransform, With<LocalPlayer>>,
+    player: Single<(&GlobalTransform, Has<Seated>), With<LocalPlayer>>,
     mut local: ResMut<LocalInput>,
 ) {
     let input = &mut local.0;
     let (camera, camera_tf, game_camera) = *camera;
+    let (player, seated) = *player;
 
     // Меню открыто или только что закрыто кликом (этот клик не удар).
     if *screen != Screen::None || screen.is_changed() {
@@ -65,6 +68,8 @@ fn read_input(
         input.move_dir = Vec2::ZERO;
         input.sprint = false;
         input.walk = false;
+        input.drive = Vec2::ZERO;
+        input.handbrake = false;
         return;
     }
     let b = &settings.bindings;
@@ -86,6 +91,26 @@ fn read_input(
         dir.x += 1.0;
     }
     let dir = dir.normalize_or_zero();
+
+    if just(Control::UseVehicle) {
+        input.presses.press_use_vehicle();
+    }
+    // В машине: те же клавиши это руль и газ, прыжок это ручник.
+    // Ходьбы и действий нет.
+    if seated {
+        input.move_dir = Vec2::ZERO;
+        input.sprint = false;
+        input.walk = false;
+        input.drive = Vec2::new(
+            pressed(Control::Right) as i32 as f32 - pressed(Control::Left) as i32 as f32,
+            pressed(Control::Forward) as i32 as f32 - pressed(Control::Back) as i32 as f32,
+        );
+        input.handbrake = pressed(Control::Jump);
+        input.aim = Some(game_camera.forward_xz());
+        return;
+    }
+    input.drive = Vec2::ZERO;
+    input.handbrake = false;
     input.move_dir = match *mode {
         CameraMode::ThirdPerson => {
             game_camera.forward_xz() * dir.y + game_camera.right_xz() * dir.x

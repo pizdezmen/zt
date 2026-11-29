@@ -13,6 +13,8 @@
 //! игроков там, где они нарисованы ([`Obstacle`]), но сдвинуть их не может:
 //! их двигает сервер, а сервер толкает всех по-настоящему и при расхождении
 //! поправляет.
+//!
+//! Сидящие в машине ([`Seated`]) в толкании не участвуют.
 
 use avian3d::prelude::*;
 use bevy::platform::collections::HashMap;
@@ -23,6 +25,7 @@ use crate::movement::{
     BODY_RADIUS, CROUCHING_HEIGHT, Character, Facing, MotionState, Rest, STANDING_HEIGHT,
     SimPosition, Stance, Velocity, body_filter, body_shape,
 };
+use crate::vehicle::Seated;
 use crate::zombie::{Zombie, ZombieBody};
 
 /// Нарисованное у клиента тело, в которое свой персонаж упирается (зомби с
@@ -68,9 +71,12 @@ pub fn push_bodies(
     move_and_slide: MoveAndSlide,
     mut characters: Query<
         (&mut SimPosition, &MotionState, &Facing, &mut Velocity, Option<&mut Rest>),
-        (With<Character>, Without<Interpolated>),
+        (With<Character>, Without<Interpolated>, Without<Seated>),
     >,
-    interpolated: Query<(&SimPosition, &MotionState), (With<Character>, With<Interpolated>)>,
+    interpolated: Query<
+        (&SimPosition, &MotionState),
+        (With<Character>, With<Interpolated>, Without<Seated>),
+    >,
     obstacles: Query<(&Transform, Has<Zombie>), (With<Obstacle>, Without<Character>)>,
     zombie_bodies: Query<(), With<ZombieBody>>,
 ) {

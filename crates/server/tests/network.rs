@@ -362,3 +362,126 @@ fn zombies_reach_client() {
     run_both(&mut server, &mut client, Duration::from_secs(1));
     assert_eq!(client.world().resource::<GotZombies>().known.len(), 100);
 }
+
+const CAR_PORT: u16 = 5919;
+
+/// Как у настоящего клиента: сел за руль = машина предсказывается, вышел =
+/// интерполируется (в игре это `client::vehicle`).
+fn predict_own_car(
+    local: Query<Option<&vehicle::Seated>, (With<Player>, With<Controlled>)>,
+    cars: Query<(Entity, Has<Predicted>, Has<Interpolated>, Has<SwitchBlend>), With<vehicle::Vehicle>>,
+    mut commands: Commands,
+) {
+    let driving = local.iter().flatten().find(|s| s.is_driver()).map(|s| s.vehicle);
+    for (car, predicted, interpolated, blending) in &cars {
+        if blending {
+            continue;
+        }
+        if driving == Some(car) && interpolated {
+            commands.entity(car).insert(TimelineSwitch::to_predicted());
+        } else if driving != Some(car) && predicted {
+            commands.entity(car).insert(TimelineSwitch::to_interpolated());
+        }
+    }
+}
+
+fn car_state<F: bevy::ecs::query::QueryFilter>(app: &mut App) -> vehicle::VehicleState {
+    *app.world_mut()
+        .query_filtered::<&vehicle::VehicleState, (With<vehicle::Vehicle>, F)>()
+        .single(app.world())
+        .unwrap()
+}
+
+/// Машина по сети: клиент видит её, подходит, садится за руль, машина у него
+/// становится предсказанной и едет по его кнопкам вместе с сервером. Выходит:
+/// машина снова интерполируется, игрок стоит рядом с ней.
+#[test]
+fn client_drives_car() {
+    let mut server = server_app_on(CAR_PORT);
+    let mut client = client_app_on(CAR_PORT);
+    client.add_systems(Update, predict_own_car);
+    run_both(&mut server, &mut client, Duration::from_secs(2));
+
+    let start = car_state::<With<Interpolated>>(&mut client);
+
+    // Подходим к машине (она в 8 м впереди, в -Z) и жмём «сесть».
+    let mut input = PlayerInput {
+        move_dir: Vec2::new(0.0, -1.0),
+        aim: Some(Vec2::new(0.0, -1.0)),
+        ..default()
+    };
+    client.world_mut().resource_mut::<TestInput>().0 = input.clone();
+    run_both(&mut server, &mut client, Duration::from_millis(1500));
+    input.move_dir = Vec2::ZERO;
+    input.presses.press_use_vehicle();
+    client.world_mut().resource_mut::<TestInput>().0 = input.clone();
+    run_both(&mut server, &mut client, Duration::from_millis(1500));
+
+    let seated = server
+        .world_mut()
+        .query_filtered::<&vehicle::Seated, With<Player>>()
+        .single(server.world())
+        .copied()
+        .expect("сервер не посадил игрока");
+    assert!(seated.is_driver());
+    let mine = client
+        .world_mut()
+        .query_filtered::<&vehicle::Seated, (With<Player>, With<Controlled>)>()
+        .single(client.world())
+        .copied()
+        .expect("клиент не знает, что сидит");
+    let car = client
+        .world_mut()
+        .query_filtered::<Entity, With<vehicle::Vehicle>>()
+        .single(client.world())
+        .unwrap();
+    assert_eq!(mine.vehicle, car, "место указывает не на ту машину");
+    assert!(client.world().get::<Predicted>(car).is_some(), "машина не стала предсказанной");
+
+    // Газ: машина едет вперёд (у неё перёд в +X) и у клиента, и на сервере.
+    input.drive = Vec2::new(0.0, 1.0);
+    client.world_mut().resource_mut::<TestInput>().0 = input.clone();
+    run_both(&mut server, &mut client, Duration::from_millis(2500));
+    let on_server = car_state::<()>(&mut server);
+    let on_client = car_state::<With<Predicted>>(&mut client);
+    assert!(on_server.position.x - start.position.x > 5.0, "сервер: {}", on_server.position);
+    assert!(on_client.position.x - start.position.x > 5.0, "клиент: {}", on_client.position);
+    // Клиент впереди сервера на задержку сети, не больше.
+    let gap = on_client.position.distance(on_server.position);
+    assert!(gap < 3.0, "клиент и сервер разошлись на {gap} м");
+
+    // Тормозим, выходим.
+    input.drive = Vec2::new(0.0, -1.0);
+    client.world_mut().resource_mut::<TestInput>().0 = input.clone();
+    run_both(&mut server, &mut client, Duration::from_millis(2500));
+    input.drive = Vec2::ZERO;
+    input.presses.press_use_vehicle();
+    client.world_mut().resource_mut::<TestInput>().0 = input.clone();
+    run_both(&mut server, &mut client, Duration::from_millis(2000));
+    assert_eq!(
+        server
+            .world_mut()
+            .query_filtered::<(), (With<Player>, With<vehicle::Seated>)>()
+            .iter(server.world())
+            .count(),
+        0,
+        "сервер не высадил игрока"
+    );
+    assert!(client.world().get::<Interpolated>(car).is_some(), "машина не вернулась к интерполяции");
+    let car_now = car_state::<()>(&mut server);
+    let feet = server
+        .world_mut()
+        .query_filtered::<&SimPosition, With<Player>>()
+        .single(server.world())
+        .unwrap()
+        .0;
+    let d = feet.xz().distance(car_now.position.xz());
+    assert!(d > 1.0 && d < 4.0, "вышел в {d} м от центра машины");
+    let on_client = client
+        .world_mut()
+        .query_filtered::<&SimPosition, (With<Player>, With<Predicted>)>()
+        .single(client.world())
+        .unwrap()
+        .0;
+    assert!(on_client.distance(feet) < 0.5, "у клиента игрок не там: {on_client} / {feet}");
+}

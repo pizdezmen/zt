@@ -6,6 +6,7 @@
 use std::time::Duration;
 
 use bevy::{animation::RepeatAnimation, platform::collections::HashMap, prelude::*};
+use shared::vehicle::Seated;
 use shared::{Action, Gait, MotionState, MoveDir, Player, Stance, move_speed};
 
 use crate::player::PLAYER_MODEL;
@@ -111,7 +112,7 @@ fn attach_animator(
 
 fn drive_animations(
     animations: Res<PlayerAnimations>,
-    states: Query<&MotionState>,
+    states: Query<(&MotionState, Has<Seated>)>,
     mut animators: Query<(
         &mut Animator,
         &mut AnimationPlayer,
@@ -120,10 +121,21 @@ fn drive_animations(
     mut warned: Local<bevy::platform::collections::HashSet<&'static str>>,
 ) {
     for (mut animator, mut player, mut transitions) in &mut animators {
-        let Ok(state) = states.get(animator.owner) else {
+        let Ok((state, seated)) = states.get(animator.owner) else {
             continue;
         };
-        let choice = choose(state);
+        let choice = if seated {
+            // В машине сидит (и водитель, и пассажиры).
+            Choice {
+                clip: "driving",
+                looped: true,
+                nominal_speed: 0.0,
+                reversed: false,
+                seq: 0,
+            }
+        } else {
+            choose(state)
+        };
 
         let changed = animator.current.is_none_or(|current| {
             current.clip != choice.clip
