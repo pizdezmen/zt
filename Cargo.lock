@@ -2676,6 +2676,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 name = "client"
 version = "0.1.0"
 dependencies = [
+ "avian3d",
  "bevy",
  "lightyear",
  "ron",
@@ -6430,6 +6431,7 @@ dependencies = [
  "num-derive 0.5.1",
  "num-traits",
  "ordered-float",
+ "rayon",
  "rstar",
  "serde",
  "serde_arrays",
@@ -6460,6 +6462,7 @@ dependencies = [
  "num-derive 0.5.1",
  "num-traits",
  "ordered-float",
+ "rayon",
  "rstar",
  "serde",
  "serde_arrays",
@@ -7542,6 +7545,7 @@ dependencies = [
 name = "shared"
 version = "0.1.0"
 dependencies = [
+ "avian3d",
  "bevy",
  "lightyear",
  "miniz_oxide 0.8.9",

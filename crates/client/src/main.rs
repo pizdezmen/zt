@@ -12,6 +12,7 @@
 
 mod animation;
 mod camera;
+mod foot_ik;
 mod hud;
 mod input;
 mod net;
@@ -72,6 +73,7 @@ fn main() {
         player::PlayerPlugin,
         input::InputPlugin,
         animation::PlayerAnimationPlugin,
+        foot_ik::FootIkPlugin,
         camera::GameCameraPlugin,
         hud::HudPlugin,
     ));

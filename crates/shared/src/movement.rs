@@ -1,19 +1,47 @@
 //! Движение персонажа игрока.
 //!
-//! Позиция персонажа на карте двумерная (X, Z). Высота берётся из рельефа
-//! ([`Terrain::height`](crate::terrain::Terrain)), прыжок и кувырок «рисует» анимация.
+//! Позиция персонажа трёхмерная: [`SimPosition`] это точка между ступнями.
+//! По миру персонажа двигает Avian ([`MoveAndSlide`]): невидимый объём тела
+//! протаскивается по нужной скорости и скользит по всему, во что упирается
+//! (земля, позже стены, полы, лестницы). Прыжок настоящий: тело отрывается от
+//! земли и падает с ускорением [`GRAVITY`]. С обрыва персонаж тоже падает.
+//!
+//! Объём тела нужен только для шагов по миру. Что видно, это полная модель с
+//! анимациями у клиента, а попадания позже пойдут по хитбоксам на костях.
+//!
 //! Все скорости и длительности в одном месте, чтобы их было легко подкручивать.
 
+use avian3d::prelude::*;
 use bevy::prelude::*;
 use lightyear::prelude::Interpolated;
 use lightyear::prelude::input::native::ActionState;
 use serde::{Deserialize, Serialize};
 
 use crate::input::{HandledPresses, PlayerInput};
+use crate::physics::GameLayer;
 use crate::terrain::Terrain;
 
 /// Как быстро набирается и сбрасывается скорость (чем больше, тем резче).
 const ACCELERATION: f32 = 12.0;
+/// То же в воздухе: в прыжке направление почти не меняется.
+const AIR_ACCELERATION: f32 = 1.5;
+/// Ускорение свободного падения, м/с².
+pub const GRAVITY: f32 = 9.81;
+/// Самый крутой склон, на котором можно стоять. Круче = съезжает вниз.
+const MAX_SLOPE_DEGREES: f32 = 50.0;
+/// Насколько персонаж «прилипает» к земле, когда идёт вниз по склону или
+/// сходит с кочки, м. Без этого он бы подлетал на каждом спуске.
+const GROUND_SNAP: f32 = 0.4;
+/// Ниже этого над землёй персонаж уже стоит, м.
+const GROUND_PROBE: f32 = 0.05;
+
+/// Объём тела: радиус и высота стоя, присев и лёжа, м.
+pub const BODY_RADIUS: f32 = 0.3;
+pub const STANDING_HEIGHT: f32 = 1.8;
+pub const CROUCHING_HEIGHT: f32 = 1.2;
+/// Лёжа тело вытянуто вдоль взгляда.
+pub const PRONE_LENGTH: f32 = 1.7;
+const PRONE_RADIUS: f32 = 0.25;
 /// Скорость поворота корпуса, рад/с.
 const TURN_RATE: f32 = 12.0;
 const TURN_RATE_PRONE: f32 = 3.0;
@@ -89,6 +117,27 @@ impl Action {
         }
     }
 
+    /// Когда тело отрывается от земли (с начала действия, с) и с какой
+    /// скоростью вверх (м/с). Подобрано по клипам Mixamo: бёдра в анимации
+    /// поднимаются на ту же высоту и в то же время, что и тело в физике.
+    pub fn takeoff(self) -> Option<(f32, f32)> {
+        match self {
+            // Подъём бёдер 0,59 м, вершина на 0,83 с.
+            Action::Jump => Some((0.49, 3.4)),
+            // Подъём бёдер 0,44 м, вершина на 0,37 с.
+            Action::RunningJump => Some((0.07, 2.94)),
+            _ => None,
+        }
+    }
+
+    /// Высота объёма тела во время действия, если она не такая, как у позы.
+    fn body_height(self) -> Option<f32> {
+        match self {
+            Action::Roll | Action::Slide => Some(CROUCHING_HEIGHT),
+            _ => None,
+        }
+    }
+
     /// Жесты прерываются, если игрок пошёл.
     pub fn cancel_on_move(self) -> bool {
         matches!(
@@ -115,8 +164,12 @@ pub struct MotionState {
     pub moving: Option<(Gait, MoveDir)>,
     pub action: Option<ActiveAction>,
     pub action_seq: u32,
-    /// Текущая скорость, м/с.
+    /// Текущая скорость по горизонтали, м/с.
     pub speed: f32,
+    /// Сколько секунд ноги не на земле (прыжок, падение). 0 = стоит на земле.
+    pub air_time: f32,
+    /// Нормаль земли под ногами на прошлом тике (лёжа тело ложится вдоль неё).
+    pub ground_up: Vec3,
 }
 
 /// Куда смотрит персонаж, единичный вектор в мире (X, Z).
@@ -129,19 +182,20 @@ impl Default for Facing {
     }
 }
 
+/// Скорость, м/с. Y = вверх.
 #[derive(Component, Default, Debug, Clone, Copy, PartialEq, Reflect, Serialize, Deserialize)]
-pub struct Velocity(pub Vec2);
+pub struct Velocity(pub Vec3);
 
-/// Позиция в симуляции, мир (X, Z). `Transform` из неё выставляет клиент
-/// (с интерполяцией между тиками) или сервер.
+/// Позиция в симуляции: точка между ступнями, мир. `Transform` из неё
+/// выставляет клиент (с интерполяцией между тиками) или сервер.
 #[derive(Component, Default, Debug, Clone, Copy, PartialEq, Reflect, Serialize, Deserialize)]
-pub struct SimPosition(pub Vec2);
+pub struct SimPosition(pub Vec3);
 
 /// Позиция и взгляд на прошлом тике, для плавной интерполяции на клиенте.
 /// По сети не передаётся: каждый тик (и при откате тоже) пишется заново.
 #[derive(Component, Default, Debug, Clone, Copy, Reflect)]
 pub struct PreviousSim {
-    pub position: Vec2,
+    pub position: Vec3,
     pub facing: Vec2,
 }
 
@@ -211,6 +265,61 @@ fn local_dir(facing: Vec2, move_dir: Vec2) -> MoveDir {
     }
 }
 
+/// Объём тела для позы (или действия): форма, где её центр относительно
+/// ступней и как она повёрнута. Лёжа тело вытянуто вдоль взгляда и лежит
+/// вдоль земли (`ground_up` = нормаль земли под персонажем).
+pub fn body_shape(
+    stance: Stance,
+    action: Option<Action>,
+    facing: Vec2,
+    ground_up: Vec3,
+) -> (Collider, Vec3, Quat) {
+    let height = action.and_then(Action::body_height).unwrap_or(match stance {
+        Stance::Standing => STANDING_HEIGHT,
+        Stance::Crouching => CROUCHING_HEIGHT,
+        Stance::Prone => 0.0,
+    });
+    if height > 0.0 {
+        let shape = Collider::capsule(BODY_RADIUS, height - 2.0 * BODY_RADIUS);
+        (shape, Vec3::Y * (height / 2.0), Quat::IDENTITY)
+    } else {
+        let shape = Collider::capsule(PRONE_RADIUS, PRONE_LENGTH - 2.0 * PRONE_RADIUS);
+        let up = ground_up.normalize_or(Vec3::Y);
+        let flat = Vec3::new(facing.x, 0.0, facing.y);
+        let along = (flat - up * flat.dot(up)).normalize_or(Vec3::NEG_Z);
+        (shape, up * PRONE_RADIUS, Quat::from_rotation_arc(Vec3::Y, along))
+    }
+}
+
+/// С чем сталкивается тело персонажа. Других персонажей пока не учитываем:
+/// толкание тел друг о друга будет отдельным решателем (см. план физики).
+fn body_filter() -> SpatialQueryFilter {
+    SpatialQueryFilter::from_mask(GameLayer::World)
+}
+
+/// Земля под телом: нормаль, если тело стоит на чём-то не круче
+/// [`MAX_SLOPE_DEGREES`] ближе `max_distance`, и сколько до неё.
+fn find_ground(
+    move_and_slide: &MoveAndSlide,
+    shape: &Collider,
+    center: Vec3,
+    rotation: Quat,
+    max_distance: f32,
+    config: &MoveAndSlideConfig,
+    filter: &SpatialQueryFilter,
+) -> Option<(Dir3, f32)> {
+    let hit = move_and_slide.cast_move(
+        shape,
+        center,
+        rotation,
+        Vec3::NEG_Y * max_distance,
+        config.skin_width,
+        filter,
+    )?;
+    let normal = Dir3::new(hit.normal1).ok()?;
+    (normal.y >= MAX_SLOPE_DEGREES.to_radians().cos()).then_some((normal, hit.distance))
+}
+
 /// Один тик симуляции для всех персонажей, которых считает этот процесс:
 /// на сервере для всех, на клиенте только для своего (предсказание).
 /// Чужих персонажей клиент не считает, они приходят с сервера (`Interpolated`).
@@ -220,6 +329,7 @@ fn local_dir(facing: Vec2, move_dir: Vec2) -> MoveDir {
 pub fn simulate_players(
     time: Res<Time>,
     terrain: Option<Res<Terrain>>,
+    move_and_slide: MoveAndSlide,
     mut players: Query<
         (
             &ActionState<PlayerInput>,
@@ -234,6 +344,11 @@ pub fn simulate_players(
     >,
 ) {
     let dt = time.delta_secs();
+    if dt <= 0.0 {
+        return;
+    }
+    let config = MoveAndSlideConfig::default();
+    let filter = body_filter();
     for (input, mut state, mut facing, mut velocity, mut position, mut previous, mut handled) in
         &mut players
     {
@@ -242,32 +357,54 @@ pub fn simulate_players(
             position: position.0,
             facing: facing.0,
         };
+
+        // --- Стоим ли на земле ---
+        let (shape, offset, rotation) = body_shape(state.stance, state.action.map(|a| a.action), facing.0, state.ground_up);
+        let ground = find_ground(
+            &move_and_slide,
+            &shape,
+            position.0 + offset,
+            rotation,
+            GROUND_PROBE,
+            &config,
+            &filter,
+        )
+        .filter(|_| velocity.0.y <= 0.0);
+        let on_ground = ground.is_some();
+
         let fresh = handled.take_new(input.presses);
         let move_dir = input.move_dir.clamp_length_max(1.0);
         let has_move = move_dir.length_squared() > 0.01;
-        let sprinting =
-            has_move && input.sprint && state.stance == Stance::Standing && state.action.is_none();
+        let sprinting = has_move
+            && input.sprint
+            && state.stance == Stance::Standing
+            && state.action.is_none()
+            && on_ground;
 
         // --- Позы ---
-        if fresh.crouch && state.action.is_none() {
+        if fresh.crouch && state.action.is_none() && on_ground {
             if sprinting {
                 start_action(&mut state, &mut facing, Action::Slide, move_dir);
             } else {
-                state.stance = match state.stance {
+                let next = match state.stance {
                     Stance::Crouching => Stance::Standing,
                     _ => Stance::Crouching,
                 };
+                try_change_stance(&mut state, next, &move_and_slide, position.0, facing.0, &filter);
             }
         }
-        if fresh.prone && state.action.is_none() {
-            state.stance = match state.stance {
+        if fresh.prone && state.action.is_none() && on_ground {
+            let next = match state.stance {
                 Stance::Prone => Stance::Standing,
                 _ => Stance::Prone,
             };
+            try_change_stance(&mut state, next, &move_and_slide, position.0, facing.0, &filter);
         }
 
-        // --- Разовые действия ---
-        if let Some(action) = fresh.action {
+        // --- Разовые действия (только с земли) ---
+        if let Some(action) = fresh.action
+            && on_ground
+        {
             let can_start = state.action.is_none_or(|a| a.action.cancel_on_move());
             if can_start {
                 let action = match action {
@@ -288,15 +425,23 @@ pub fn simulate_players(
             }
         }
 
+        let mut takeoff = None;
         if let Some(active) = &mut state.action {
+            let before = active.elapsed;
             active.elapsed += dt;
+            if let Some((at, speed)) = active.action.takeoff()
+                && before < at
+                && active.elapsed >= at
+            {
+                takeoff = Some(speed);
+            }
             let cancelled = active.action.cancel_on_move() && has_move;
             if active.elapsed >= active.action.duration() || cancelled {
                 state.action = None;
             }
         }
 
-        // --- Движение ---
+        // --- Куда хочет идти (по горизонтали) ---
         let mut target_velocity = Vec2::ZERO;
         let mut moving = None;
         let mut facing_target = facing.0;
@@ -348,21 +493,125 @@ pub fn simulate_players(
         }
 
         facing.0 = turn_towards(facing.0, facing_target, turn_rate * dt).normalize_or(facing.0);
-        let blend = 1.0 - (-ACCELERATION * dt).exp();
-        velocity.0 = velocity.0.lerp(target_velocity, blend);
+        let accel = if on_ground { ACCELERATION } else { AIR_ACCELERATION };
+        let blend = 1.0 - (-accel * dt).exp();
+        let horizontal = velocity.0.xz().lerp(target_velocity, blend);
 
-        position.0 += velocity.0 * dt;
-        // За краем мира ничего нет: дальше края не пускаем.
+        // --- Вверх и вниз ---
+        // В воздухе за тик тело проходит путь со средней скоростью тика:
+        // так высота прыжка точно равна расчётной при любой частоте тиков.
+        let mut grounded = on_ground;
+        let (vertical, vertical_after) = if let Some(speed) = takeoff.filter(|_| on_ground) {
+            grounded = false;
+            (speed - GRAVITY * dt / 2.0, speed - GRAVITY * dt)
+        } else if on_ground {
+            (0.0, 0.0)
+        } else {
+            let v = velocity.0.y;
+            (v - GRAVITY * dt / 2.0, v - GRAVITY * dt)
+        };
+
+        // --- Протаскиваем тело по миру ---
+        let (shape, offset, rotation) = body_shape(state.stance, state.action.map(|a| a.action), facing.0, state.ground_up);
+        let mut move_config = config.clone();
+        if grounded && let Some((normal, _)) = ground {
+            // На земле идём вдоль склона, а не в него.
+            move_config.planes.push(normal);
+        }
+        let wanted = Vec3::new(horizontal.x, vertical, horizontal.y);
+        let out = move_and_slide.move_and_slide(
+            &shape,
+            position.0 + offset,
+            rotation,
+            wanted,
+            time.delta(),
+            &move_config,
+            &filter,
+            |_| MoveAndSlideHitResponse::Accept,
+        );
+        let mut feet = out.position - offset;
+        let mut new_velocity = out.projected_velocity;
+        if grounded {
+            new_velocity.y = 0.0;
+        } else if (new_velocity.y - vertical).abs() < 1e-4 {
+            // Ни во что не упёрлись по вертикали.
+            new_velocity.y = vertical_after;
+        }
+
+        // Идём вниз по склону или сошли с кочки: остаёмся на земле.
+        if grounded
+            && let Some((_, distance)) = find_ground(
+                &move_and_slide,
+                &shape,
+                feet + offset,
+                rotation,
+                GROUND_SNAP,
+                &config,
+                &filter,
+            )
+        {
+            feet.y -= distance;
+        }
+
+        // Страховка: под рельеф не проваливаемся, даже если кусок земли в
+        // физике ещё не успел появиться. Земля неизменяемая, дыр в ней нет.
         if let Some(terrain) = &terrain {
-            let clamped = terrain.clamp_to_map(position.0);
-            if clamped != position.0 {
-                position.0 = clamped;
-                velocity.0 = Vec2::ZERO;
+            let floor = terrain.height(feet.x, feet.z);
+            if feet.y < floor {
+                feet.y = floor;
+                new_velocity.y = new_velocity.y.max(0.0);
+            }
+            // За краем мира ничего нет: дальше края не пускаем.
+            let clamped = terrain.clamp_to_map(feet.xz());
+            if clamped != feet.xz() {
+                feet.x = clamped.x;
+                feet.z = clamped.y;
+                new_velocity.x = 0.0;
+                new_velocity.z = 0.0;
             }
         }
 
+        position.0 = feet;
+        velocity.0 = new_velocity;
+        let below = find_ground(
+            &move_and_slide,
+            &shape,
+            feet + offset,
+            rotation,
+            GROUND_PROBE,
+            &config,
+            &filter,
+        );
+        let on_terrain = terrain
+            .as_ref()
+            .is_some_and(|t| feet.y <= t.height(feet.x, feet.z) + 0.01);
+        let airborne = !((below.is_some() || on_terrain) && velocity.0.y <= 0.0);
+        state.air_time = if airborne { state.air_time + dt } else { 0.0 };
+        state.ground_up = below.map_or(Vec3::Y, |(normal, _)| *normal);
         state.moving = moving;
-        state.speed = velocity.0.length();
+        state.speed = velocity.0.xz().length();
+    }
+}
+
+/// Меняет позу, если тело в новой позе помещается (встать под низким
+/// потолком нельзя).
+fn try_change_stance(
+    state: &mut MotionState,
+    next: Stance,
+    move_and_slide: &MoveAndSlide,
+    feet: Vec3,
+    facing: Vec2,
+    filter: &SpatialQueryFilter,
+) {
+    let (shape, offset, rotation) = body_shape(next, None, facing, state.ground_up);
+    // Приподнимаем, чтобы не считать помехой землю под ногами (и на склоне тоже).
+    let center = feet + offset + Vec3::Y * 0.15;
+    let blocked = !move_and_slide
+        .spatial_query
+        .shape_intersections(&shape, center, rotation, filter)
+        .is_empty();
+    if !blocked {
+        state.stance = next;
     }
 }
 
@@ -393,44 +642,113 @@ mod tests {
         assert_eq!(local_dir(f, Vec2::new(-1.0, 0.0)), MoveDir::Left);
     }
 
-    #[test]
-    fn walks_forward() {
+    use crate::physics::WorldPhysicsPlugin;
+    use crate::terrain::{TerrainSettings, generate};
+    use bevy::time::TimeUpdateStrategy;
+
+    /// Приложение с физикой и рельефом, один `update` = один тик.
+    fn test_app() -> App {
         let mut app = App::new();
-        app.add_plugins(MinimalPlugins)
-            .add_systems(Update, simulate_players);
-        let e = app
-            .world_mut()
-            .spawn((
-                Player,
-                ActionState(PlayerInput {
-                    move_dir: Vec2::new(0.0, -1.0),
-                    aim: Some(Vec2::new(0.0, -1.0)),
-                    ..default()
-                }),
-            ))
-            .id();
-        for _ in 0..50 {
+        app.add_plugins((MinimalPlugins, WorldPhysicsPlugin))
+            .insert_resource(Time::<Fixed>::from_hz(crate::TICK_HZ))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(crate::TICK_DURATION))
+            .insert_resource(Terrain::new(generate(&TerrainSettings::new(31337, 512))))
+            .add_systems(FixedUpdate, simulate_players);
+        // Avian доделывает настройку в `finish`, без `run` его надо вызвать самим.
+        app.finish();
+        app.cleanup();
+        app
+    }
+
+    fn spawn(app: &mut App, x: f32, z: f32, lift: f32, input: PlayerInput) -> Entity {
+        let y = app.world().resource::<Terrain>().height(x, z) + lift;
+        app.world_mut()
+            .spawn((Player, SimPosition(Vec3::new(x, y, z)), ActionState(input)))
+            .id()
+    }
+
+    fn ground_under(app: &App, p: Vec3) -> f32 {
+        app.world().resource::<Terrain>().height(p.x, p.z)
+    }
+
+    fn pos(app: &App, e: Entity) -> Vec3 {
+        app.world().get::<SimPosition>(e).unwrap().0
+    }
+
+    /// Бежит по холмам и всё время стоит на земле.
+    #[test]
+    fn runs_on_the_ground() {
+        let mut app = test_app();
+        let input = PlayerInput {
+            move_dir: Vec2::new(0.0, -1.0),
+            aim: Some(Vec2::new(0.0, -1.0)),
+            ..default()
+        };
+        let e = spawn(&mut app, 10.0, 100.0, 0.0, input);
+        app.update();
+        let start = pos(&app, e);
+        for tick in 0..300 {
             app.update();
-            std::thread::sleep(std::time::Duration::from_millis(2));
+            let p = pos(&app, e);
+            let gap = p.y - ground_under(&app, p);
+            assert!(gap.abs() < 0.05, "тик {tick}: над землёй {gap} м в {p}");
         }
         let state = app.world().get::<MotionState>(e).unwrap();
         assert_eq!(state.moving, Some((Gait::Run, MoveDir::Forward)));
-        let pos = app.world().get::<SimPosition>(e).unwrap();
-        assert!(pos.0.y < 0.0);
+        assert_eq!(state.air_time, 0.0);
+        let p = pos(&app, e);
+        assert!(start.z - p.z > 25.0, "пробежал мало: {start} -> {p}");
     }
 
-    /// Один и тот же снимок ввода на многих тиках запускает прыжок один раз.
+    /// Прыжок отрывает тело от земли на высоту, как в анимации, и приземляет.
     #[test]
-    fn repeated_input_jumps_once() {
-        let mut app = App::new();
-        app.add_plugins(MinimalPlugins)
-            .add_systems(Update, simulate_players);
-        let e = app
-            .world_mut()
-            .spawn((Player, ActionState(PlayerInput::default())))
-            .id();
-        app.update();
+    fn jump_leaves_ground_and_lands() {
+        let mut app = test_app();
+        let e = spawn(&mut app, -20.0, 30.0, 0.0, PlayerInput::default());
+        for _ in 0..5 {
+            app.update();
+        }
+        let mut input = PlayerInput::default();
+        input.presses.press_action(Action::Jump);
+        app.world_mut().get_mut::<ActionState<PlayerInput>>(e).unwrap().0 = input;
+        let mut highest = 0.0f32;
+        for _ in 0..(2.5 * crate::TICK_HZ) as usize {
+            app.update();
+            let p = pos(&app, e);
+            highest = highest.max(p.y - ground_under(&app, p));
+        }
+        assert!((0.5..0.65).contains(&highest), "высота прыжка {highest}");
+        let p = pos(&app, e);
+        assert!((p.y - ground_under(&app, p)).abs() < 0.05, "не приземлился: {p}");
+        let state = app.world().get::<MotionState>(e).unwrap();
+        assert_eq!(state.air_time, 0.0);
+        assert!(state.action.is_none());
+    }
 
+    /// Поставленный над землёй падает и встаёт на землю.
+    #[test]
+    fn falls_to_the_ground() {
+        let mut app = test_app();
+        let e = spawn(&mut app, 50.0, -40.0, 3.0, PlayerInput::default());
+        let mut fell = false;
+        for _ in 0..60 {
+            app.update();
+            fell |= app.world().get::<MotionState>(e).unwrap().air_time > 0.3;
+        }
+        assert!(fell, "не было падения");
+        let p = pos(&app, e);
+        assert!((p.y - ground_under(&app, p)).abs() < 0.05, "не на земле: {p}");
+        assert_eq!(app.world().get::<MotionState>(e).unwrap().air_time, 0.0);
+    }
+
+    /// Один и тот же снимок ввода на многих тиках запускает действие один раз.
+    #[test]
+    fn repeated_input_acts_once() {
+        let mut app = test_app();
+        let e = spawn(&mut app, 0.0, 0.0, 0.0, PlayerInput::default());
+        for _ in 0..3 {
+            app.update();
+        }
         let mut input = PlayerInput::default();
         input.presses.press_action(Action::Wave);
         app.world_mut().get_mut::<ActionState<PlayerInput>>(e).unwrap().0 = input;
@@ -441,5 +759,30 @@ mod tests {
             seqs.push(state.action.map(|a| a.seq));
         }
         assert!(seqs.iter().all(|s| *s == Some(1)), "{seqs:?}");
+    }
+
+    /// Встать во весь рост и лечь можно на склоне.
+    #[test]
+    fn stance_changes_on_slope() {
+        let mut app = test_app();
+        let e = spawn(&mut app, 80.0, 80.0, 0.0, PlayerInput::default());
+        for _ in 0..3 {
+            app.update();
+        }
+        let mut input = PlayerInput::default();
+        for expected in [Stance::Crouching, Stance::Standing, Stance::Prone, Stance::Standing] {
+            match expected {
+                Stance::Prone => input.presses.press_prone(),
+                Stance::Standing if app.world().get::<MotionState>(e).unwrap().stance == Stance::Prone => {
+                    input.presses.press_prone()
+                }
+                _ => input.presses.press_crouch(),
+            }
+            app.world_mut().get_mut::<ActionState<PlayerInput>>(e).unwrap().0 = input.clone();
+            for _ in 0..5 {
+                app.update();
+            }
+            assert_eq!(app.world().get::<MotionState>(e).unwrap().stance, expected);
+        }
     }
 }

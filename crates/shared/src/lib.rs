@@ -12,6 +12,7 @@ use bevy::prelude::*;
 
 pub mod input;
 pub mod movement;
+pub mod physics;
 pub mod protocol;
 pub mod terrain;
 
@@ -41,7 +42,7 @@ pub struct SharedPlugin;
 
 impl Plugin for SharedPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(protocol::ProtocolPlugin)
+        app.add_plugins((protocol::ProtocolPlugin, physics::WorldPhysicsPlugin))
             .init_resource::<terrain::TerrainDownload>()
             .add_systems(
                 PreUpdate,

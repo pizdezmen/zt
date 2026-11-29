@@ -12,6 +12,8 @@ version = "0.1.0"
 bevy = { version = "0.20.1", default-features = false }
 lightyear = { version = "0.31.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
+# Физика: столкновения, запросы к миру (лучи, «протаскивание» тела), позже машины.
+avian3d = { version = "0.8.0", default-features = false, features = ["3d", "parry-f32", "parallel"] }
 
 # Быстрее собирать в debug: наш код без оптимизаций, зависимости с оптимизацией.
 [profile.dev]

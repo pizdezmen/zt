@@ -155,7 +155,7 @@ fn client_moves_player_on_server() {
         .query_filtered::<&SimPosition, With<Player>>()
         .single(server.world())
         .unwrap();
-    assert!(pos.0.y < -0.3, "сервер не сдвинул персонажа: {pos:?}");
+    assert!(pos.0.z < -0.3, "сервер не сдвинул персонажа: {pos:?}");
 
     // Один раз жмём прыжок. Снимок ввода с этим нажатием повторяется много
     // тиков подряд, но прыжок должен сработать один раз.
