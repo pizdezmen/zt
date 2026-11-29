@@ -1,0 +1,174 @@
+//! Рассылка зомби игрокам своим сжатым каналом (что и как шлётся, см.
+//! [`shared::zombie_net`]).
+//!
+//! Раз в [`ZOMBIE_SEND_INTERVAL`] сервер раскладывает всех зомби по клеткам
+//! сетки, и для каждого игрока берёт только клетки в пределах дальности
+//! видимости. Что этому игроку уже отправлено, помнит [`ZombieSync`] на его
+//! подключении.
+
+use bevy::platform::collections::{HashMap, HashSet};
+use bevy::prelude::*;
+use lightyear::prelude::server::*;
+use lightyear::prelude::*;
+use shared::zombie::ZombieBody;
+use shared::zombie_net::{
+    ENTRIES_PER_MESSAGE, ENTRY_BYTES, LEFT_PER_MESSAGE, REFRESH_SECS, REPEATS,
+    ZOMBIE_SEND_INTERVAL, ZOMBIE_VIEW_DISTANCE, ZombieState, ZombieUpdate, ZombieUpdateChannel,
+    quantize, write_entry,
+};
+use shared::{Facing, MotionState, Player, SimPosition};
+
+/// Сторона клетки сетки, по которой ищем зомби рядом с игроком, м.
+const CELL: f32 = 64.0;
+/// Сколько рассылок между обязательными повторами одного зомби.
+const REFRESH_SENDS: u32 = (REFRESH_SECS / (ZOMBIE_SEND_INTERVAL.as_millis() as f32 / 1000.0)) as u32;
+
+/// Что уже отправлено одному игроку.
+#[derive(Component, Default)]
+pub struct ZombieSync {
+    /// Зомби, которых игрок сейчас знает: последнее отправленное состояние
+    /// и сколько раз его ещё повторить.
+    sent: HashMap<u32, (ZombieState, u8)>,
+    /// Ушедшие зомби: номер и сколько раз ещё сообщить.
+    leaving: Vec<(u32, u8)>,
+}
+
+/// Номер рассылки и время до следующей.
+#[derive(Resource)]
+pub struct ZombieSendClock {
+    timer: Timer,
+    seq: u32,
+}
+
+impl Default for ZombieSendClock {
+    fn default() -> Self {
+        Self {
+            timer: Timer::new(ZOMBIE_SEND_INTERVAL, TimerMode::Repeating),
+            seq: 0,
+        }
+    }
+}
+
+fn cell_of(p: Vec3) -> IVec2 {
+    IVec2::new((p.x / CELL).floor() as i32, (p.z / CELL).floor() as i32)
+}
+
+pub fn send_zombies(
+    time: Res<Time>,
+    mut clock: ResMut<ZombieSendClock>,
+    bodies: Query<(&ZombieBody, &SimPosition, &Facing, &MotionState)>,
+    players: Query<(&SimPosition, &ControlledBy), With<Player>>,
+    mut clients: Query<(Entity, &mut ZombieSync, &mut MessageSender<ZombieUpdate>), With<ClientOf>>,
+) {
+    if !clock.timer.tick(time.delta()).just_finished() {
+        return;
+    }
+    clock.seq = clock.seq.wrapping_add(1);
+    let seq = clock.seq;
+
+    // Все зомби: номер, состояние, место; и сетка клеток.
+    let zombies: Vec<(u32, ZombieState, Vec3)> = bodies
+        .iter()
+        .map(|(body, position, facing, state)| {
+            (
+                body.id,
+                ZombieState::from_body(position.0, facing.0, state, body.variant),
+                position.0,
+            )
+        })
+        .collect();
+    let mut grid: HashMap<IVec2, Vec<usize>> = HashMap::default();
+    for (i, (_, _, p)) in zombies.iter().enumerate() {
+        grid.entry(cell_of(*p)).or_default().push(i);
+    }
+    let reach = (ZOMBIE_VIEW_DISTANCE / CELL).ceil() as i32;
+
+    for (client, mut sync, mut sender) in &mut clients {
+        let Some(center) = players
+            .iter()
+            .find(|(_, owner)| owner.owner == client)
+            .map(|(p, _)| p.0)
+        else {
+            continue;
+        };
+        let origin = quantize(center);
+        let home = cell_of(center);
+        let sync = &mut *sync;
+
+        let mut visible = HashSet::new();
+        let mut out: Vec<(u32, ZombieState)> = Vec::new();
+        for dz in -reach..=reach {
+            for dx in -reach..=reach {
+                let Some(cell) = grid.get(&(home + IVec2::new(dx, dz))) else {
+                    continue;
+                };
+                for &i in cell {
+                    let (id, state, p) = zombies[i];
+                    if p.xz().distance(center.xz()) > ZOMBIE_VIEW_DISTANCE {
+                        continue;
+                    }
+                    visible.insert(id);
+                    let send = match sync.sent.get_mut(&id) {
+                        None => {
+                            sync.sent.insert(id, (state, REPEATS));
+                            true
+                        }
+                        Some((last, repeats)) if *last != state => {
+                            *last = state;
+                            *repeats = REPEATS;
+                            true
+                        }
+                        Some((_, repeats)) if *repeats > 0 => {
+                            *repeats -= 1;
+                            true
+                        }
+                        // Не менялся: по очереди, раз в REFRESH_SECS.
+                        Some(_) => (id.wrapping_add(seq)) % REFRESH_SENDS == 0,
+                    };
+                    if send {
+                        out.push((id, state));
+                    }
+                }
+            }
+        }
+
+        // Кого больше не видно: сообщить несколько раз.
+        let gone: Vec<u32> = sync
+            .sent
+            .keys()
+            .copied()
+            .filter(|id| !visible.contains(id))
+            .collect();
+        for id in gone {
+            sync.sent.remove(&id);
+            sync.leaving.push((id, REPEATS + 1));
+        }
+        sync.leaving.retain(|(id, _)| !visible.contains(id));
+        let left: Vec<u32> = sync.leaving.iter().map(|(id, _)| *id).collect();
+        for (_, times) in &mut sync.leaving {
+            *times -= 1;
+        }
+        sync.leaving.retain(|(_, times)| *times > 0);
+
+        for chunk in out.chunks(ENTRIES_PER_MESSAGE) {
+            let mut entries = Vec::with_capacity(chunk.len() * ENTRY_BYTES);
+            for (id, state) in chunk {
+                write_entry(&mut entries, origin, *id, state);
+            }
+            sender.send::<ZombieUpdateChannel>(ZombieUpdate {
+                seq,
+                origin,
+                entries,
+                left: Vec::new(),
+            });
+        }
+        for chunk in left.chunks(LEFT_PER_MESSAGE) {
+            sender.send::<ZombieUpdateChannel>(ZombieUpdate {
+                seq,
+                origin,
+                entries: Vec::new(),
+                left: chunk.to_vec(),
+            });
+        }
+    }
+}

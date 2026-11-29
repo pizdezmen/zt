@@ -2,6 +2,7 @@
 //! Клиент подключается, получает своего персонажа, жмёт «вперёд» и прыжок,
 //! а сервер двигает персонажа и запускает прыжок ровно один раз.
 //! Рельеф с сервера доходит до клиента целиком. Замеры сервера доходят до клиента.
+//! Зомби доходят до клиента своим каналом.
 
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use core::time::Duration;
@@ -16,10 +17,13 @@ use lightyear::prelude::server::ServerPlugins;
 use lightyear::prelude::*;
 use ::server::{GameServerPlugin, insert_terrain, spawn_network_server, start_server};
 use shared::perf::{Part, PerfReport};
+use shared::zombie::{SpawnZombies, ZombieBody, ZombieChannel};
+use shared::zombie_net::{ZombieState, ZombieUpdate, read_entries};
 use shared::terrain::{Terrain, TerrainSettings, generate};
 use shared::*;
 
 const PORT: u16 = 5917;
+const ZOMBIE_PORT: u16 = 5918;
 
 /// Мир 2 км: файл рельефа больше одного куска.
 fn test_terrain() -> Terrain {
@@ -27,6 +31,10 @@ fn test_terrain() -> Terrain {
 }
 
 fn server_app() -> App {
+    server_app_on(PORT)
+}
+
+fn server_app_on(port: u16) -> App {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, StatesPlugin))
         .add_plugins(ServerPlugins {
@@ -35,7 +43,7 @@ fn server_app() -> App {
         .add_plugins((SharedPlugin, GameServerPlugin))
         .add_systems(Startup, start_server);
     insert_terrain(app.world_mut(), test_terrain());
-    spawn_network_server(app.world_mut(), PORT);
+    spawn_network_server(app.world_mut(), port);
     app.finish();
     app.cleanup();
     app
@@ -49,6 +57,10 @@ struct TestInput(PlayerInput);
 struct ServerPerf(Option<PerfReport>);
 
 fn client_app() -> App {
+    client_app_on(PORT)
+}
+
+fn client_app_on(port: u16) -> App {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, StatesPlugin))
         .add_plugins(ClientPlugins {
@@ -98,7 +110,7 @@ fn client_app() -> App {
             },
         );
 
-    let server_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), PORT);
+    let server_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
     app.world_mut().insert_resource(PredictionManager::default());
     let netcode = NetcodeClient::new(
         Authentication::Manual {
@@ -281,4 +293,72 @@ fn local_game_moves_player() {
         .collect();
     assert_eq!(positions.len(), 1, "нет своего персонажа");
     assert!(positions[0].0.x > 0.5, "персонаж не двигается: {positions:?}");
+}
+
+/// Что клиент узнал о зомби из своего канала.
+#[derive(Resource, Default)]
+struct GotZombies {
+    known: bevy::platform::collections::HashMap<u32, ZombieState>,
+    bytes: usize,
+}
+
+fn receive_zombies(mut q: Query<&mut MessageReceiver<ZombieUpdate>>, mut got: ResMut<GotZombies>) {
+    for mut receiver in &mut q {
+        for update in receiver.receive() {
+            got.bytes += update.entries.len() + update.left.len() * 4;
+            for (id, state) in read_entries(update.origin, &update.entries) {
+                got.known.insert(id, state);
+            }
+            for id in &update.left {
+                got.known.remove(id);
+            }
+        }
+    }
+}
+
+#[test]
+fn zombies_reach_client() {
+    let mut server = server_app_on(ZOMBIE_PORT);
+    let mut client = client_app_on(ZOMBIE_PORT);
+    client
+        .init_resource::<GotZombies>()
+        .add_systems(PreUpdate, receive_zombies.after(MessageSystems::Receive));
+    run_both(&mut server, &mut client, Duration::from_secs(2));
+
+    let ask = |client: &mut App, count: u32| {
+        client
+            .world_mut()
+            .query_filtered::<&mut MessageSender<SpawnZombies>, With<Client>>()
+            .single_mut(client.world_mut())
+            .unwrap()
+            .send::<ZombieChannel>(SpawnZombies { count });
+    };
+
+    ask(&mut client, 300);
+    run_both(&mut server, &mut client, Duration::from_secs(1));
+    let bodies: Vec<(u32, Vec3)> = server
+        .world_mut()
+        .query::<(&ZombieBody, &SimPosition)>()
+        .iter(server.world())
+        .map(|(b, p)| (b.id, p.0))
+        .collect();
+    assert_eq!(bodies.len(), 300);
+    let got = client.world().resource::<GotZombies>();
+    assert_eq!(got.known.len(), 300, "до клиента дошли не все зомби");
+    for (id, p) in &bodies {
+        let state = got.known.get(id).expect("нет зомби у клиента");
+        assert!(state.position().distance(*p) < 0.05, "{id}: {} против {p}", state.position());
+    }
+
+    // Стоящие зомби по сети почти ничего не стоят: за секунду меньше, чем
+    // по разу каждого.
+    let before = client.world().resource::<GotZombies>().bytes;
+    run_both(&mut server, &mut client, Duration::from_secs(1));
+    let per_sec = client.world().resource::<GotZombies>().bytes - before;
+    assert!(per_sec < 300 * 14, "стоящие зомби: {per_sec} байт за секунду");
+
+    // Лишних убрали: клиент узнаёт, что они ушли.
+    ask(&mut client, 100);
+    run_both(&mut server, &mut client, Duration::from_secs(1));
+    assert_eq!(client.world().resource::<GotZombies>().known.len(), 100);
 }

@@ -9,15 +9,15 @@
 //! высоты, стоит на склоне. Кнопки за него жмёт сервер ([`BotInput`]), пока
 //! никуда: поведения ещё нет, так что зомби стоит и спит ([`Rest`]).
 //!
-//! Клиентам зомби пока идёт отдельной сущностью с [`Zombie`] (где стоит, куда
-//! смотрит, какая модель), её передаёт lightyear. Сервер обновляет её, когда
-//! тело сдвинулось ([`ZombieBody::view`]). Своим каналом зомби пойдут потом.
+//! Клиентам зомби идут своим сжатым каналом (см. [`crate::zombie_net`]), у
+//! клиента каждый зомби это сущность с [`Zombie`]: где стоит, куда смотрит,
+//! какая модель и что делает.
 
 use bevy::prelude::*;
 use lightyear::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::movement::{BotInput, Character, Facing, Gait, MotionState, Rest, SimPosition};
+use crate::movement::{BotInput, Character, Gait, Rest};
 
 /// Сколько зомби можно поставить клавишами.
 pub const SPAWN_COUNTS: [u32; 4] = [1_000, 5_000, 10_000, 50_000];
@@ -25,9 +25,9 @@ pub const SPAWN_COUNTS: [u32; 4] = [1_000, 5_000, 10_000, 50_000];
 /// Плотность толпы: зомби на квадратный метр. Чем больше зомби, тем шире круг.
 pub const ZOMBIES_PER_SQUARE_METER: f32 = 0.5;
 
-/// Зомби: где стоит, куда смотрит, какая у него модель (номер в `zombies.glb`)
-/// и что делает (по этому клиент выбирает анимацию).
-#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// Зомби у клиента: где стоит, куда смотрит, какая у него модель (номер в
+/// `zombies.glb`) и что делает (по этому клиент выбирает анимацию).
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct Zombie {
     pub position: Vec3,
     pub yaw: f32,
@@ -54,12 +54,14 @@ impl Zombie {
     }
 }
 
-/// Тело зомби на сервере: персонаж, которого двигает сервер.
-/// `view` это сущность с [`Zombie`], которую видят клиенты.
+/// Зомби на сервере: персонаж, которого двигает сервер.
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 #[require(Character, BotInput, Rest)]
 pub struct ZombieBody {
-    pub view: Entity,
+    /// Номер зомби: по нему клиент узнаёт, какой это зомби.
+    pub id: u32,
+    /// Модель (номер в `zombies.glb`).
+    pub variant: u8,
 }
 
 /// Куда смотрит зомби (угол поворота модели) по взгляду персонажа.
@@ -70,48 +72,6 @@ pub fn yaw_of(facing: Vec2) -> f32 {
 /// Взгляд персонажа по углу поворота модели.
 pub fn facing_of(yaw: f32) -> Vec2 {
     Vec2::new(yaw.sin(), yaw.cos())
-}
-
-/// Насколько должно сдвинуться тело, чтобы клиентам ушло новое место, м.
-const VIEW_MOVE_EPS: f32 = 0.001;
-/// То же для поворота, рад.
-const VIEW_TURN_EPS: f32 = 0.001;
-
-/// С какого времени в воздухе зомби считается падающим, с. Короткие подлёты
-/// на кочках не считаем, как и у игрока.
-const AIRBORNE_AFTER: f32 = 0.25;
-/// Насколько должна поменяться скорость, чтобы клиентам ушла новая, м/с.
-const VIEW_SPEED_EPS: f32 = 0.05;
-
-/// Переносит место, взгляд и движение тела в [`Zombie`], который видят
-/// клиенты. Пишет только когда что-то заметно поменялось: стоящий зомби по
-/// сети не идёт.
-pub fn sync_zombie_views(
-    bodies: Query<(&ZombieBody, &SimPosition, &Facing, &MotionState), Changed<SimPosition>>,
-    mut views: Query<&mut Zombie>,
-) {
-    for (body, position, facing, state) in &bodies {
-        let Ok(mut view) = views.get_mut(body.view) else {
-            continue;
-        };
-        let yaw = yaw_of(facing.0);
-        let turn = (yaw - view.yaw + core::f32::consts::PI).rem_euclid(core::f32::consts::TAU)
-            - core::f32::consts::PI;
-        let gait = state.moving.map(|(gait, _)| gait);
-        let airborne = state.air_time > AIRBORNE_AFTER;
-        if view.position.distance(position.0) > VIEW_MOVE_EPS
-            || turn.abs() > VIEW_TURN_EPS
-            || view.gait != gait
-            || view.airborne != airborne
-            || (view.speed - state.speed).abs() > VIEW_SPEED_EPS
-        {
-            view.position = position.0;
-            view.yaw = yaw;
-            view.gait = gait;
-            view.airborne = airborne;
-            view.speed = state.speed;
-        }
-    }
 }
 
 /// Просьба клиента: пусть зомби на карте станет ровно `count`.
@@ -130,7 +90,7 @@ pub fn register(app: &mut App) {
     .add_direction(NetworkDirection::ClientToServer);
     app.register_message::<SpawnZombies>()
         .add_direction(NetworkDirection::ClientToServer);
-    app.component::<Zombie>().replicate();
+    crate::zombie_net::register(app);
 }
 
 /// Радиус круга, в котором стоят `count` зомби.

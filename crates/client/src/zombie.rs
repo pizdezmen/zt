@@ -23,6 +23,7 @@ use std::time::Duration;
 use bevy::prelude::*;
 use bevy::world_serialization::WorldInstanceReady;
 use lightyear::prelude::{Client, MessageSender};
+use shared::crowd::Obstacle;
 use shared::terrain::Terrain;
 use shared::{Gait, MoveDir, Stance, move_speed};
 use shared::zombie::{SPAWN_COUNTS, SpawnZombies, Zombie, ZombieChannel};
@@ -55,7 +56,6 @@ impl Plugin for ZombiePlugin {
                     attach_animations.run_if(resource_exists::<ZombieAssets>),
                     cycle_test_clips.run_if(resource_exists::<ZombieAssets>),
                     drive_animations.run_if(resource_exists::<ZombieAssets>),
-                    follow_server,
                     request_zombies.run_if(in_state(GameState::InGame)),
                 ),
             )
@@ -179,6 +179,7 @@ fn spawn_test_zombie(
             timer: Timer::from_seconds(TEST_CLIP_SECS, TimerMode::Repeating),
         },
         Transform::from_xyz(TEST_POSITION.x, y, TEST_POSITION.y),
+        Obstacle,
     ));
 }
 
@@ -233,13 +234,6 @@ fn add_models(
 /// Где и как повёрнут зомби (модель смотрит в +Z).
 fn view_transform(z: &Zombie) -> Transform {
     Transform::from_translation(z.position).with_rotation(Quat::from_rotation_y(z.yaw))
-}
-
-/// Сервер сдвинул зомби: ставим модель туда же.
-fn follow_server(mut zombies: Query<(&Zombie, &mut Transform), (Changed<Zombie>, With<HasModel>)>) {
-    for (zombie, mut transform) in &mut zombies {
-        *transform = view_transform(zombie);
-    }
 }
 
 /// Пробному зомби помечаем `AnimationPlayer`, чтобы переключать его клипы.

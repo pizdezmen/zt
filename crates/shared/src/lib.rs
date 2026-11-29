@@ -10,6 +10,7 @@ use core::time::Duration;
 
 use bevy::prelude::*;
 
+pub mod crowd;
 pub mod input;
 pub mod movement;
 pub mod perf;
@@ -17,6 +18,7 @@ pub mod physics;
 pub mod protocol;
 pub mod terrain;
 pub mod zombie;
+pub mod zombie_net;
 
 pub use input::*;
 pub use movement::*;
@@ -54,6 +56,6 @@ impl Plugin for SharedPlugin {
                 PreUpdate,
                 terrain::receive_terrain.after(lightyear::prelude::MessageSystems::Receive),
             )
-            .add_systems(FixedUpdate, simulate_characters);
+            .add_systems(FixedUpdate, (simulate_characters, crowd::push_bodies).chain());
     }
 }

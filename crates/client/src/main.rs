@@ -23,6 +23,7 @@ mod terrain;
 mod ui;
 mod world;
 mod zombie;
+mod zombie_net;
 
 use bevy::{
     prelude::*,
@@ -80,6 +81,7 @@ fn main() {
         hud::HudPlugin,
         perf_overlay::PerfOverlayPlugin,
         zombie::ZombiePlugin,
+        zombie_net::ZombieNetPlugin,
     ));
 
     if let Some(mode) = start {

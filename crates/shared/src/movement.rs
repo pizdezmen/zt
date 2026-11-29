@@ -229,6 +229,9 @@ pub struct BotInput(pub PlayerInput);
 #[derive(Component, Default, Debug, Clone, Copy, PartialEq)]
 pub struct Rest {
     pub asleep: bool,
+    /// Уснул только что, на этом тике: толкание тел ([`crate::crowd`]) ещё
+    /// проверяет, не стоит ли он в ком-то.
+    pub fresh: bool,
 }
 
 impl BotInput {
@@ -318,9 +321,9 @@ pub fn body_shape(
     }
 }
 
-/// С чем сталкивается тело персонажа. Других персонажей пока не учитываем:
-/// толкание тел друг о друга будет отдельным решателем (см. план физики).
-fn body_filter() -> SpatialQueryFilter {
+/// С чем сталкивается тело персонажа при движении: неподвижный мир. Тела
+/// персонажей друг о друга толкает отдельный шаг, [`crate::crowd`].
+pub fn body_filter() -> SpatialQueryFilter {
     SpatialQueryFilter::from_mask(GameLayer::World)
 }
 
@@ -662,6 +665,7 @@ pub fn simulate_characters(
             velocity.0 = Vec3::ZERO;
             state.speed = 0.0;
             rest.asleep = true;
+            rest.fresh = true;
         }
     }
 }
@@ -863,7 +867,7 @@ mod tests {
         let y = app.world().resource::<Terrain>().height(x, z) + lift;
         app.world_mut()
             .spawn((
-                crate::zombie::ZombieBody { view: Entity::PLACEHOLDER },
+                crate::zombie::ZombieBody { id: 0, variant: 0 },
                 SimPosition(Vec3::new(x, y, z)),
             ))
             .id()
@@ -950,19 +954,22 @@ mod tests {
         assert!(start.z - pos(&app, e).z > 4.0, "прошёл мало");
     }
 
-    /// Пока зомби бежит, клиенты видят, что он бежит и с какой скоростью;
-    /// встал, видят, что стоит.
+    /// Пока зомби бежит, по сети уходит, что он бежит и с какой скоростью;
+    /// встал, уходит, что стоит.
     #[test]
-    fn zombie_view_follows_body() {
-        use crate::zombie::{Zombie, ZombieBody, sync_zombie_views};
+    fn zombie_state_follows_body() {
+        use crate::zombie_net::ZombieState;
         let mut app = test_app();
-        app.add_systems(FixedPostUpdate, sync_zombie_views);
-        let p = Vec3::new(10.0, app.world().resource::<Terrain>().height(10.0, 100.0), 100.0);
-        let view = app.world_mut().spawn(Zombie::standing(p, 0.0, 3)).id();
-        let e = app
-            .world_mut()
-            .spawn((ZombieBody { view }, SimPosition(p)))
-            .id();
+        let e = spawn_zombie(&mut app, 10.0, 100.0, 0.0);
+        let state_of = |app: &App| {
+            let w = app.world();
+            ZombieState::from_body(
+                w.get::<SimPosition>(e).unwrap().0,
+                w.get::<Facing>(e).unwrap().0,
+                w.get::<MotionState>(e).unwrap(),
+                3,
+            )
+        };
         for _ in 0..5 {
             app.update();
         }
@@ -974,19 +981,18 @@ mod tests {
         for _ in 0..30 {
             app.update();
         }
-        let z = *app.world().get::<Zombie>(view).unwrap();
-        assert_eq!(z.gait, Some(Gait::Run));
-        assert!(!z.airborne);
-        assert!((z.speed - 3.6).abs() < 0.2, "скорость {}", z.speed);
-        assert!(z.position.distance(pos(&app, e)) < 0.01);
-        assert_eq!(z.variant, 3);
+        let z = state_of(&app);
+        assert_eq!(z.gait(), Some(Gait::Run));
+        assert!(!z.airborne());
+        assert!((z.speed() - 3.6).abs() < 0.2, "скорость {}", z.speed());
+        assert!(z.position().distance(pos(&app, e)) < 0.03);
 
         app.world_mut().get_mut::<BotInput>(e).unwrap().0 = PlayerInput::default();
         for _ in 0..30 {
             app.update();
         }
-        let z = *app.world().get::<Zombie>(view).unwrap();
-        assert_eq!(z.gait, None);
-        assert!(z.speed < 0.1, "скорость {}", z.speed);
+        let z = state_of(&app);
+        assert_eq!(z.gait(), None);
+        assert!(z.speed() < 0.1, "скорость {}", z.speed());
     }
 }
