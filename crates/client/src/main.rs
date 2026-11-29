@@ -21,6 +21,7 @@ mod player;
 mod settings;
 mod terrain;
 mod ui;
+mod vehicle;
 mod world;
 mod zombie;
 mod zombie_net;
@@ -82,6 +83,7 @@ fn main() {
         perf_overlay::PerfOverlayPlugin,
         zombie::ZombiePlugin,
         zombie_net::ZombieNetPlugin,
+        vehicle::VehiclePlugin,
     ));
 
     if let Some(mode) = start {

@@ -1,4 +1,4 @@
-//! Что ходит по сети: ввод игрока, компоненты персонажа, рельеф, зомби и замеры сервера.
+//! Что ходит по сети: ввод игрока, компоненты персонажа, машины, рельеф, зомби и замеры сервера.
 //!
 //! Ввод идёт с клиента на сервер. Компоненты идут с сервера на клиенты:
 //! свой персонаж у клиента предсказывается (считается сразу и сверяется с
@@ -11,6 +11,7 @@ use lightyear::prelude::*;
 
 use crate::perf::{PerfChannel, PerfReport};
 use crate::terrain::{TerrainChannel, TerrainPiece};
+use crate::vehicle::{Seated, Vehicle, VehicleState};
 use crate::{Facing, HandledPresses, MotionState, Player, PlayerInput, SimPosition, Velocity};
 
 pub struct ProtocolPlugin;
@@ -41,6 +42,14 @@ impl Plugin for ProtocolPlugin {
         crate::zombie::register(app);
 
         app.component::<Player>().replicate();
+        // Машины (см. `vehicle`): у водителя предсказываются, у остальных
+        // интерполируются. Кто где сидит, решает сервер.
+        app.component::<Vehicle>().replicate();
+        app.component::<VehicleState>()
+            .replicate()
+            .predict()
+            .add_linear_interpolation();
+        app.component::<Seated>().replicate();
         app.component::<SimPosition>()
             .replicate()
             .predict()

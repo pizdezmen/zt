@@ -9,6 +9,7 @@ use std::f32::consts::PI;
 use bevy::prelude::*;
 use lightyear::prelude::input::native::InputMarker;
 use lightyear::prelude::*;
+use shared::vehicle::Seated;
 use shared::{Facing, Player, PlayerInput, PreviousSim, SimPosition};
 
 use crate::foot_ik::{FootIkRig, Skeleton};
@@ -99,7 +100,8 @@ pub fn sync_transforms(
             &Facing,
             Has<Interpolated>,
         ),
-        With<Player>,
+        // Сидящих в машине ставит на место `vehicle`.
+        (With<Player>, Without<Seated>),
     >,
 ) {
     let alpha = fixed_time.overstep_fraction();

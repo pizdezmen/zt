@@ -20,6 +20,7 @@ use lightyear::prelude::server::{ClientOf, ServerPlugins, Start, Stop};
 use lightyear::prelude::*;
 use ::server::{GameServerPlugin, TerrainFile, insert_terrain, spawn_local_server, world};
 use shared::terrain::{Terrain, TerrainDownload};
+use shared::vehicle::Vehicle;
 use shared::{DEFAULT_PORT, PRIVATE_KEY, PROTOCOL_ID, Player, TICK_DURATION};
 
 use crate::player::LocalPlayer;
@@ -246,9 +247,9 @@ fn leave(world: &mut World) {
             world.trigger(Stop { entity: server });
         }
         world.flush();
-        // Персонажи и подключённые к нашему серверу клиенты.
+        // Персонажи, машины и подключённые к нашему серверу клиенты.
         let mut doomed: Vec<Entity> = world
-            .query_filtered::<Entity, Or<(With<Player>, With<ClientOf>)>>()
+            .query_filtered::<Entity, Or<(With<Player>, With<Vehicle>, With<ClientOf>)>>()
             .iter(world)
             .collect();
         doomed.push(session.client);

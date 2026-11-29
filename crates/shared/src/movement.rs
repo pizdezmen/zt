@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::input::{HandledPresses, PlayerInput};
 use crate::physics::GameLayer;
 use crate::terrain::Terrain;
+use crate::vehicle::Seated;
 
 /// Как быстро набирается и сбрасывается скорость (чем больше, тем резче).
 const ACCELERATION: f32 = 12.0;
@@ -373,7 +374,8 @@ pub fn simulate_characters(
             &mut PreviousSim,
             &mut HandledPresses,
         ),
-        (With<Character>, Without<Interpolated>),
+        // Сидящий в машине не ходит (см. `vehicle`).
+        (With<Character>, Without<Interpolated>, Without<Seated>),
     >,
 ) {
     let dt = time.delta_secs();

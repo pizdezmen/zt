@@ -3,8 +3,8 @@
 //! - отдельной программой `dedicated` для сетевой игры.
 //!
 //! Сервер создаёт или загружает мир ([`world`]), отдаёт рельеф каждому
-//! подключившемуся, создаёт ему персонажа, считает движение по вводу от
-//! клиентов и рассылает результат всем.
+//! подключившемуся, создаёт ему персонажа, ставит машину, сажает в неё и
+//! высаживает, считает движение по вводу от клиентов и рассылает результат всем.
 
 pub mod world;
 pub mod zombie_net;
@@ -21,6 +21,7 @@ use lightyear::prelude::server::*;
 use lightyear::prelude::*;
 use shared::perf::{Part, PerfChannel, PerfReport};
 use shared::terrain::{PIECE_SIZE, Terrain, TerrainChannel, TerrainPiece};
+use shared::vehicle::{self, HandledUse, Seated, Vehicle, VehicleState};
 use shared::zombie::{self, SpawnZombies, ZombieBody};
 use shared::{Facing, PRIVATE_KEY, PROTOCOL_ID, Player, SimPosition};
 
@@ -36,7 +37,11 @@ impl Plugin for GameServerPlugin {
         app.insert_resource(ReplicationMetadata::new(SEND_INTERVAL))
             .add_observer(on_new_link)
             .add_observer(on_connected)
-            .add_systems(Update, (upload_terrain, spawn_zombies))
+            .add_systems(Update, (upload_terrain, spawn_zombies, spawn_car))
+            .add_systems(
+                FixedUpdate,
+                vehicle::seat_requests.in_set(vehicle::VehicleSystems::Seats),
+            )
             .init_resource::<zombie_net::ZombieSendClock>()
             .add_systems(Update, zombie_net::send_zombies.after(spawn_zombies))
             .add_systems(Update, send_perf.run_if(resource_changed::<PerfReport>));
@@ -203,6 +208,7 @@ fn on_connected(
             Name::new("Player"),
             Player,
             SimPosition(position),
+            HandledUse::default(),
             Replicate::to_clients(NetworkTarget::All),
             PredictionTarget::to_clients(NetworkTarget::Single(client_id)),
             InterpolationTarget::to_clients(NetworkTarget::AllExceptSingle(client_id)),
@@ -220,7 +226,8 @@ fn on_connected(
 /// больше зомби (см. [`zombie::crowd_radius`]). Лишние удаляются.
 fn spawn_zombies(
     mut receivers: Query<(Entity, &mut MessageReceiver<SpawnZombies>), With<ClientOf>>,
-    players: Query<(&SimPosition, &ControlledBy), With<Player>>,
+    players: Query<(&SimPosition, Option<&Seated>, &ControlledBy), With<Player>>,
+    vehicles: Query<&VehicleState, With<Vehicle>>,
     zombies: Query<(Entity, &ZombieBody)>,
     terrain: Option<Res<Terrain>>,
     mut seed: Local<u64>,
@@ -240,8 +247,10 @@ fn spawn_zombies(
             }
             let center = players
                 .iter()
-                .find(|(_, owner)| owner.owner == client)
-                .map_or(Vec2::ZERO, |(position, _)| position.0.xz());
+                .find(|(_, _, owner)| owner.owner == client)
+                .map_or(Vec2::ZERO, |(position, seated, _)| {
+                    vehicle::occupant_place(position, seated, &vehicles).xz()
+                });
             let radius = zombie::crowd_radius(request.count);
             *seed += 1;
             let mut rng = zombie::Rng(*seed);
@@ -272,4 +281,41 @@ fn spawn_zombies(
             info!("Зомби: поставлено {new}, всего {wanted}, круг радиусом {radius:.0} м");
         }
     }
+}
+
+/// Где стоит первая машина: перед местом появления игроков, боком к ним.
+const CAR_SPOT: Vec2 = Vec2::new(0.0, -8.0);
+
+/// Первая машина. Ставится, когда подключился первый игрок (в одиночной игре
+/// свой игрок подключён к серверу напрямую и получает её как есть, без сети).
+fn spawn_car(
+    vehicles: Query<(), With<Vehicle>>,
+    clients: Query<(&RemoteId, Has<HostClient>), (With<ClientOf>, With<Connected>)>,
+    terrain: Option<Res<Terrain>>,
+    mut commands: Commands,
+) {
+    if !vehicles.is_empty() || clients.is_empty() {
+        return;
+    }
+    let Some(terrain) = terrain else { return };
+    // Своему игроку в одиночной игре интерполяция не нужна: он видит машину
+    // сервера напрямую.
+    let interpolate = match clients.iter().find(|(_, host)| *host) {
+        Some((host, _)) => NetworkTarget::AllExceptSingle(host.0),
+        None => NetworkTarget::All,
+    };
+    let spot = terrain.clamp_to_map(CAR_SPOT);
+    let position = Vec3::new(spot.x, terrain.height(spot.x, spot.y) + 1.0, spot.y);
+    // Перёд машины смотрит в +X.
+    let rotation = Quat::from_rotation_y(-core::f32::consts::FRAC_PI_2);
+    let entity = commands
+        .spawn((
+            Name::new("Vehicle"),
+            Vehicle,
+            VehicleState::parked(position, rotation),
+            Replicate::to_clients(NetworkTarget::All),
+            InterpolationTarget::to_clients(interpolate),
+        ))
+        .id();
+    info!("Машина {entity:?} стоит в {position}");
 }

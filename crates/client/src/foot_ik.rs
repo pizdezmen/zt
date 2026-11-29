@@ -20,6 +20,7 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 use shared::physics::GameLayer;
 use shared::terrain::Terrain;
+use shared::vehicle::Seated;
 use shared::zombie::Zombie;
 use shared::{Action, MotionState, Stance};
 
@@ -178,14 +179,16 @@ fn solve_feet(
     time: Res<Time>,
     terrain: Option<Res<Terrain>>,
     spatial: SpatialQuery,
-    mut rigs: Query<(&Transform, Option<&MotionState>, Option<&Zombie>, &mut FootIk)>,
+    mut rigs: Query<(&Transform, Option<&MotionState>, Option<&Zombie>, Has<Seated>, &mut FootIk)>,
     mut transforms: Query<(&mut Transform, &mut GlobalTransform), Without<FootIk>>,
     parents: Query<&ChildOf>,
     children: Query<&Children>,
 ) {
     let dt = time.delta_secs();
-    for (root_tf, state, zombie, mut ik) in &mut rigs {
+    for (root_tf, state, zombie, seated, mut ik) in &mut rigs {
         let wanted = match (state, zombie) {
+            // В машине ноги не на земле.
+            _ if seated => false,
             (Some(state), _) => wants_ik(state),
             (None, Some(zombie)) => !zombie.airborne,
             // Пробный зомби у клиента всегда стоит на земле.
@@ -193,6 +196,9 @@ fn solve_feet(
         };
         let target_weight = if wanted { 1.0 } else { 0.0 };
         ik.weight += (target_weight - ik.weight) * (1.0 - (-WEIGHT_SPEED * dt).exp());
+        if seated {
+            ik.weight = 0.0;
+        }
         let root_y = root_tf.translation.y;
         // Модель смотрит в свою +Z, значит её «вправо» это -X.
         let Ok((_, model_global)) = transforms.get(ik.model) else {

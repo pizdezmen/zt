@@ -142,12 +142,13 @@ pub enum Control {
     ThumbsUp,
     Point,
     Drink,
+    UseVehicle,
     SwitchCamera,
     PerfOverlay,
 }
 
 impl Control {
-    pub const ALL: [Control; 19] = [
+    pub const ALL: [Control; 20] = [
         Control::Forward,
         Control::Back,
         Control::Left,
@@ -165,21 +166,22 @@ impl Control {
         Control::ThumbsUp,
         Control::Point,
         Control::Drink,
+        Control::UseVehicle,
         Control::SwitchCamera,
         Control::PerfOverlay,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
-            Control::Forward => "Вперёд",
-            Control::Back => "Назад",
+            Control::Forward => "Вперёд (в машине газ)",
+            Control::Back => "Назад (в машине тормоз и задний ход)",
             Control::Left => "Влево",
             Control::Right => "Вправо",
             Control::Sprint => "Спринт",
             Control::Walk => "Шагом",
             Control::Crouch => "Присесть (на спринте подкат)",
             Control::Prone => "Лечь / ползти",
-            Control::Jump => "Прыжок",
+            Control::Jump => "Прыжок (в машине ручной тормоз)",
             Control::Roll => "Кувырок",
             Control::Punch => "Удар рукой",
             Control::Kick => "Удар ногой",
@@ -188,6 +190,7 @@ impl Control {
             Control::ThumbsUp => "Палец вверх",
             Control::Point => "Показать",
             Control::Drink => "Попить",
+            Control::UseVehicle => "Сесть в машину / выйти",
             Control::SwitchCamera => "Вид из-за спины / сверху",
             Control::PerfOverlay => "Замеры производительности",
         }
@@ -245,6 +248,7 @@ impl Default for Bindings {
                     Control::ThumbsUp => [key(KeyCode::Digit2), None],
                     Control::Point => [key(KeyCode::Digit3), None],
                     Control::Drink => [key(KeyCode::Digit4), None],
+                    Control::UseVehicle => [key(KeyCode::KeyE), None],
                     Control::SwitchCamera => [key(KeyCode::F5), None],
                     Control::PerfOverlay => [key(KeyCode::F3), None],
                 };

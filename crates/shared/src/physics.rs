@@ -1,9 +1,10 @@
 //! Физика мира на Avian.
 //!
-//! Сейчас в мире Avian только земля: рельеф кусками ([`CHUNK_SIZE`]) как
-//! неподвижные коллайдеры-heightfield. Куски подгружаются вокруг персонажей,
-//! которых считает этот процесс (на сервере вокруг всех игроков и зомби, у
-//! клиента вокруг своего), и убираются, когда рядом никого нет.
+//! В мире Avian земля и машины. Земля это рельеф кусками ([`CHUNK_SIZE`]) как
+//! неподвижные коллайдеры-heightfield. Куски подгружаются вокруг персонажей
+//! и машин, которых считает этот процесс (на сервере вокруг всех игроков,
+//! зомби и машин, у клиента вокруг своего персонажа и машины, которой он
+//! рулит), и убираются, когда рядом никого нет.
 //!
 //! Поверхность куска совпадает с [`TerrainData::height`] до миллиметра: те же
 //! точки поверхности через [`SURFACE_STEP`] и та же диагональ в каждой клетке.
@@ -19,6 +20,7 @@ use lightyear::prelude::Interpolated;
 
 use crate::movement::{Character, SimPosition};
 use crate::terrain::{SURFACE_STEP, Terrain, TerrainData};
+use crate::vehicle::{Vehicle, VehicleState};
 
 /// Сторона куска земли в физике, м.
 pub const CHUNK_SIZE: f32 = 32.0;
@@ -34,7 +36,7 @@ const UNLOAD_RADIUS: f32 = 112.0;
 /// Слои столкновений.
 #[derive(PhysicsLayer, Clone, Copy, Debug, Default)]
 pub enum GameLayer {
-    /// Неподвижный мир: земля, позже постройки, руды.
+    /// Мир, в который упираются тела: земля, машины, позже постройки, руды.
     #[default]
     World,
     /// Тела персонажей.
@@ -115,6 +117,7 @@ pub fn chunk_collider(terrain: &TerrainData, chunk: IVec2) -> (Collider, Vec3) {
 fn stream_terrain_chunks(
     terrain: Option<Res<Terrain>>,
     characters: Query<&SimPosition, (With<Character>, Without<Interpolated>)>,
+    vehicles: Query<&VehicleState, (With<Vehicle>, Without<Interpolated>)>,
     mut chunks: ResMut<TerrainChunks>,
     mut commands: Commands,
 ) {
@@ -138,6 +141,7 @@ fn stream_terrain_chunks(
     let positions: Vec<Vec3> = characters
         .iter()
         .map(|p| p.0)
+        .chain(vehicles.iter().map(|v| v.position))
         .filter(|p| seen.insert(((p.x * 2.0).floor() as i32, (p.z * 2.0).floor() as i32)))
         .collect();
 
