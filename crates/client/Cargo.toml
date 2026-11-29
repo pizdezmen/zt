@@ -12,7 +12,7 @@ shared = { path = "../shared" }
 # Сервер внутри игры: одиночная игра = сервер локально.
 server = { path = "../server" }
 bevy = { workspace = true, features = ["default"] }
-lightyear = { workspace = true, features = ["std", "client", "server", "netcode", "udp"] }
+lightyear = { workspace = true, features = ["std", "client", "server", "netcode", "udp", "steam"] }
 serde = { workspace = true }
 avian3d = { workspace = true }
 ron = "0.12"
