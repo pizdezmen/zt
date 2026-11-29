@@ -5,7 +5,7 @@ version.workspace = true
 
 # Только логика, без графики: этот крейт собирается и в выделенный сервер.
 [dependencies]
-bevy = { workspace = true, features = ["std", "multi_threaded", "bevy_log", "serialize", "bevy_curve"] }
+bevy = { workspace = true, features = ["std", "multi_threaded", "bevy_log", "serialize", "bevy_curve", "sysinfo_plugin"] }
 lightyear = { workspace = true, features = [
     "std",
     "replication",

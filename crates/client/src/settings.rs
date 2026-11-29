@@ -143,10 +143,11 @@ pub enum Control {
     Point,
     Drink,
     SwitchCamera,
+    PerfOverlay,
 }
 
 impl Control {
-    pub const ALL: [Control; 18] = [
+    pub const ALL: [Control; 19] = [
         Control::Forward,
         Control::Back,
         Control::Left,
@@ -165,6 +166,7 @@ impl Control {
         Control::Point,
         Control::Drink,
         Control::SwitchCamera,
+        Control::PerfOverlay,
     ];
 
     pub fn label(self) -> &'static str {
@@ -187,6 +189,7 @@ impl Control {
             Control::Point => "Показать",
             Control::Drink => "Попить",
             Control::SwitchCamera => "Вид из-за спины / сверху",
+            Control::PerfOverlay => "Замеры производительности",
         }
     }
 }
@@ -243,6 +246,7 @@ impl Default for Bindings {
                     Control::Point => [key(KeyCode::Digit3), None],
                     Control::Drink => [key(KeyCode::Digit4), None],
                     Control::SwitchCamera => [key(KeyCode::F5), None],
+                    Control::PerfOverlay => [key(KeyCode::F3), None],
                 };
                 (control, slots)
             })
@@ -252,6 +256,24 @@ impl Default for Bindings {
 }
 
 impl Bindings {
+    /// Действия, которых нет в старом файле настроек, получают клавиши по
+    /// умолчанию (если эти клавиши ещё ни на что не назначены).
+    pub fn fill_missing(&mut self) {
+        let defaults = Bindings::default();
+        for control in Control::ALL {
+            if self.0.contains_key(&control) {
+                continue;
+            }
+            let mut slots = defaults.get(control);
+            for slot in slots.iter_mut() {
+                if slot.is_some_and(|b| self.0.values().flatten().any(|s| *s == Some(b))) {
+                    *slot = None;
+                }
+            }
+            self.0.insert(control, slots);
+        }
+    }
+
     pub fn get(&self, control: Control) -> [Option<Binding>; 2] {
         self.0.get(&control).copied().unwrap_or([None, None])
     }
@@ -363,10 +385,16 @@ impl Plugin for SettingsPlugin {
 
 pub fn load() -> Settings {
     match std::fs::read_to_string(SETTINGS_FILE) {
-        Ok(text) => ron::from_str(&text).unwrap_or_else(|e| {
-            warn!("{SETTINGS_FILE} не прочитан ({e}), беру настройки по умолчанию");
-            Settings::default()
-        }),
+        Ok(text) => match ron::from_str::<Settings>(&text) {
+            Ok(mut settings) => {
+                settings.bindings.fill_missing();
+                settings
+            }
+            Err(e) => {
+                warn!("{SETTINGS_FILE} не прочитан ({e}), беру настройки по умолчанию");
+                Settings::default()
+            }
+        },
         Err(_) => Settings::default(),
     }
 }
@@ -485,5 +513,24 @@ mod tests {
         // Пустой файл = всё по умолчанию.
         let empty: Settings = ron::from_str("()").unwrap();
         assert_eq!(empty, Settings::default());
+    }
+
+    /// В старом файле нет нового действия: оно получает свою клавишу,
+    /// если её не заняли.
+    #[test]
+    fn new_controls_get_default_keys() {
+        let mut s = Settings::default();
+        s.bindings.0.remove(&Control::PerfOverlay);
+        s.bindings.fill_missing();
+        assert_eq!(
+            s.bindings.get(Control::PerfOverlay),
+            [Some(Binding::Key(KeyCode::F3)), None]
+        );
+
+        let mut s = Settings::default();
+        s.bindings.0.remove(&Control::PerfOverlay);
+        s.bindings.set(Control::Jump, 1, Some(Binding::Key(KeyCode::F3)));
+        s.bindings.fill_missing();
+        assert_eq!(s.bindings.get(Control::PerfOverlay), [None, None]);
     }
 }
