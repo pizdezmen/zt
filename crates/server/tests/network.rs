@@ -1,7 +1,7 @@
 //! Сервер и клиент по настоящему UDP на этом компьютере, без окна.
 //! Клиент подключается, получает своего персонажа, жмёт «вперёд» и прыжок,
 //! а сервер двигает персонажа и запускает прыжок ровно один раз.
-//! Рельеф с сервера доходит до клиента целиком.
+//! Рельеф с сервера доходит до клиента целиком. Замеры сервера доходят до клиента.
 
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use core::time::Duration;
@@ -15,6 +15,7 @@ use lightyear::prelude::input::native::{ActionState, InputMarker};
 use lightyear::prelude::server::ServerPlugins;
 use lightyear::prelude::*;
 use ::server::{GameServerPlugin, insert_terrain, spawn_network_server, start_server};
+use shared::perf::{Part, PerfReport};
 use shared::terrain::{Terrain, TerrainSettings, generate};
 use shared::*;
 
@@ -43,6 +44,10 @@ fn server_app() -> App {
 #[derive(Resource, Default)]
 struct TestInput(PlayerInput);
 
+/// Последние замеры, присланные сервером.
+#[derive(Resource, Default)]
+struct ServerPerf(Option<PerfReport>);
+
 fn client_app() -> App {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, StatesPlugin))
@@ -51,6 +56,18 @@ fn client_app() -> App {
         })
         .add_plugins(SharedPlugin)
         .init_resource::<TestInput>()
+        .init_resource::<ServerPerf>()
+        .add_systems(
+            PreUpdate,
+            (|mut q: Query<&mut MessageReceiver<PerfReport>>, mut got: ResMut<ServerPerf>| {
+                for mut receiver in &mut q {
+                    for report in receiver.receive() {
+                        got.0 = Some(report);
+                    }
+                }
+            })
+            .after(MessageSystems::Receive),
+        )
         .add_observer(
             |trigger: On<Add<(Player, Controlled)>>,
              q: Query<(), (With<Player>, With<Controlled>)>,
@@ -179,6 +196,18 @@ fn client_moves_player_on_server() {
         .unwrap()
         .action_seq;
     assert_eq!(client_seq, 1);
+
+    // Замеры: сервер считал тики, движение и сеть и прислал их клиенту.
+    let report = server.world().resource::<PerfReport>().clone();
+    assert_eq!(report.players, 1);
+    assert!(report.ticks_per_sec > 10.0, "{report:?}");
+    assert!(report.sent_bytes_per_sec > 0.0, "{report:?}");
+    assert!(report.received_bytes_per_sec > 0.0, "{report:?}");
+    assert!(report.part(Part::Movement).avg_ms > 0.0, "{report:?}");
+    assert!(report.part(Part::Physics).avg_ms > 0.0, "{report:?}");
+    let got = client.world().resource::<ServerPerf>().0.clone();
+    let got = got.expect("замеры сервера не дошли до клиента");
+    assert_eq!(got.players, 1);
 }
 
 /// Одиночная игра: сервер и игрок в одном процессе, без сети.
