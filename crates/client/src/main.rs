@@ -16,6 +16,7 @@ mod foot_ik;
 mod hud;
 mod input;
 mod net;
+mod perf_overlay;
 mod player;
 mod settings;
 mod terrain;
@@ -76,6 +77,7 @@ fn main() {
         foot_ik::FootIkPlugin,
         camera::GameCameraPlugin,
         hud::HudPlugin,
+        perf_overlay::PerfOverlayPlugin,
     ));
 
     if let Some(mode) = start {

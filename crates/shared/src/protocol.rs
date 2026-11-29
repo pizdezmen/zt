@@ -1,4 +1,4 @@
-//! Что ходит по сети: ввод игрока и компоненты персонажа.
+//! Что ходит по сети: ввод игрока, компоненты персонажа, рельеф и замеры сервера.
 //!
 //! Ввод идёт с клиента на сервер. Компоненты идут с сервера на клиенты:
 //! свой персонаж у клиента предсказывается (считается сразу и сверяется с
@@ -9,6 +9,7 @@ use bevy::prelude::*;
 use lightyear::prelude::input::native::InputPlugin;
 use lightyear::prelude::*;
 
+use crate::perf::{PerfChannel, PerfReport};
 use crate::terrain::{TerrainChannel, TerrainPiece};
 use crate::{Facing, HandledPresses, MotionState, Player, PlayerInput, SimPosition, Velocity};
 
@@ -25,6 +26,15 @@ impl Plugin for ProtocolPlugin {
         })
         .add_direction(NetworkDirection::ServerToClient);
         app.register_message::<TerrainPiece>()
+            .add_direction(NetworkDirection::ServerToClient);
+
+        // Замеры сервера: раз в секунду всем игрокам (см. `perf`).
+        app.add_channel::<PerfChannel>(ChannelSettings {
+            mode: ChannelMode::UnorderedUnreliable,
+            ..default()
+        })
+        .add_direction(NetworkDirection::ServerToClient);
+        app.register_message::<PerfReport>()
             .add_direction(NetworkDirection::ServerToClient);
 
         app.component::<Player>().replicate();

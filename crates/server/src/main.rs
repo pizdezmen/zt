@@ -6,7 +6,7 @@
 
 use bevy::{app::ScheduleRunnerPlugin, log::LogPlugin, prelude::*, state::app::StatesPlugin};
 use lightyear::prelude::server::ServerPlugins;
-use server::{GameServerPlugin, insert_terrain, spawn_network_server, start_server, world};
+use server::{GameServerPlugin, insert_terrain, log_perf, spawn_network_server, start_server, world};
 use shared::{DEFAULT_PORT, SharedPlugin, TICK_DURATION};
 
 fn main() {
@@ -22,7 +22,11 @@ fn main() {
         tick_duration: TICK_DURATION,
     })
     .add_plugins((SharedPlugin, GameServerPlugin))
-    .add_systems(Startup, start_server);
+    .add_systems(Startup, start_server)
+    .add_systems(
+        Update,
+        log_perf.run_if(resource_changed::<shared::perf::PerfReport>),
+    );
 
     let terrain = world::load_or_create(&world::WorldArgs::from_env());
     insert_terrain(app.world_mut(), terrain);
