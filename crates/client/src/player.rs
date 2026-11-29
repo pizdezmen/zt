@@ -9,7 +9,7 @@ use std::f32::consts::PI;
 use bevy::prelude::*;
 use lightyear::prelude::input::native::InputMarker;
 use lightyear::prelude::*;
-use shared::vehicle::Seated;
+use shared::seat::Seated;
 use shared::{Facing, Player, PlayerInput, PreviousSim, SimPosition};
 
 use crate::foot_ik::{FootIkRig, Skeleton};

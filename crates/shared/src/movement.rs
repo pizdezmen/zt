@@ -17,10 +17,10 @@ use lightyear::prelude::Interpolated;
 use lightyear::prelude::input::native::ActionState;
 use serde::{Deserialize, Serialize};
 
-use crate::input::{HandledPresses, PlayerInput};
+use crate::input::{HandledPresses, NewPresses, PlayerInput};
 use crate::physics::GameLayer;
 use crate::terrain::Terrain;
-use crate::vehicle::Seated;
+use crate::seat::Seated;
 
 /// Как быстро набирается и сбрасывается скорость (чем больше, тем резче).
 const ACCELERATION: f32 = 12.0;
@@ -358,6 +358,10 @@ fn find_ground(
 ///
 /// Ввод только читается. При откате lightyear прогоняет тики заново с тем же
 /// вводом, и результат получается тот же.
+///
+/// Тик одного персонажа идёт по шагам, каждый шаг своя функция ниже:
+/// сон, стоим ли на земле, позы и действия, куда хочет идти, вверх и вниз,
+/// протащить тело по миру, не провалиться под рельеф, итог тика, уснуть.
 pub fn simulate_characters(
     time: Res<Time>,
     terrain: Option<Res<Terrain>>,
@@ -374,7 +378,7 @@ pub fn simulate_characters(
             &mut PreviousSim,
             &mut HandledPresses,
         ),
-        // Сидящий в машине не ходит (см. `vehicle`).
+        // Сидящий в машине не ходит (см. `seat`).
         (With<Character>, Without<Interpolated>, Without<Seated>),
     >,
 ) {
@@ -382,8 +386,12 @@ pub fn simulate_characters(
     if dt <= 0.0 {
         return;
     }
-    let config = MoveAndSlideConfig::default();
-    let filter = body_filter();
+    let world = BodyWorld {
+        move_and_slide: &move_and_slide,
+        config: MoveAndSlideConfig::default(),
+        filter: body_filter(),
+    };
+    let terrain = terrain.as_deref();
     for (
         player_input,
         bot_input,
@@ -403,39 +411,20 @@ pub fn simulate_characters(
             (None, None) => continue,
         };
         let idle = bot_input.is_some_and(BotInput::is_idle);
-        if let Some(rest) = &mut rest {
-            if rest.asleep && idle {
-                // Спит: стоит, где стоял. `PreviousSim` = нынешнее, чтобы
-                // картинка не дёргалась.
-                if previous.position != position.0 || previous.facing != facing.0 {
-                    *previous = PreviousSim {
-                        position: position.0,
-                        facing: facing.0,
-                    };
-                }
-                continue;
-            }
-            if rest.asleep {
-                rest.asleep = false;
-            }
+        if stays_asleep(rest.as_mut(), idle, &mut previous, position.0, facing.0) {
+            continue;
         }
         *previous = PreviousSim {
             position: position.0,
             facing: facing.0,
         };
+        let state = &mut *state;
+        let facing = &mut *facing;
 
         // --- Стоим ли на земле ---
-        let (shape, offset, rotation) = body_shape(state.stance, state.action.map(|a| a.action), facing.0, state.ground_up);
-        let ground = find_ground(
-            &move_and_slide,
-            &shape,
-            position.0 + offset,
-            rotation,
-            GROUND_PROBE,
-            &config,
-            &filter,
-        )
-        .filter(|_| velocity.0.y <= 0.0);
+        let ground = world
+            .find_ground(state, facing.0, position.0, GROUND_PROBE)
+            .filter(|_| velocity.0.y <= 0.0);
         let on_ground = ground.is_some();
 
         let fresh = handled.take_new(input.presses);
@@ -447,228 +436,385 @@ pub fn simulate_characters(
             && state.action.is_none()
             && on_ground;
 
-        // --- Позы ---
-        if fresh.crouch && state.action.is_none() && on_ground {
-            if sprinting {
-                start_action(&mut state, &mut facing, Action::Slide, move_dir);
-            } else {
-                let next = match state.stance {
-                    Stance::Crouching => Stance::Standing,
-                    _ => Stance::Crouching,
-                };
-                try_change_stance(&mut state, next, &move_and_slide, position.0, facing.0, &filter);
-            }
+        // --- Позы и разовые действия ---
+        if on_ground {
+            change_stance(&world, state, facing, &fresh, sprinting, move_dir, position.0);
+            start_requested_action(state, facing, &fresh, move_dir);
         }
-        if fresh.prone && state.action.is_none() && on_ground {
-            let next = match state.stance {
-                Stance::Prone => Stance::Standing,
-                _ => Stance::Prone,
-            };
-            try_change_stance(&mut state, next, &move_and_slide, position.0, facing.0, &filter);
-        }
-
-        // --- Разовые действия (только с земли) ---
-        if let Some(action) = fresh.action
-            && on_ground
-        {
-            let can_start = state.action.is_none_or(|a| a.action.cancel_on_move());
-            if can_start {
-                let action = match action {
-                    Action::Jump if state.speed > 2.0 => Action::RunningJump,
-                    other => other,
-                };
-                match action {
-                    // Кувырок можно из любой позы, он ставит на ноги.
-                    Action::Roll => {
-                        state.stance = Stance::Standing;
-                        start_action(&mut state, &mut facing, action, move_dir);
-                    }
-                    _ if state.stance == Stance::Standing => {
-                        start_action(&mut state, &mut facing, action, move_dir);
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        let mut takeoff = None;
-        if let Some(active) = &mut state.action {
-            let before = active.elapsed;
-            active.elapsed += dt;
-            if let Some((at, speed)) = active.action.takeoff()
-                && before < at
-                && active.elapsed >= at
-            {
-                takeoff = Some(speed);
-            }
-            let cancelled = active.action.cancel_on_move() && has_move;
-            if active.elapsed >= active.action.duration() || cancelled {
-                state.action = None;
-            }
-        }
+        let takeoff = advance_action(state, dt, has_move);
 
         // --- Куда хочет идти (по горизонтали) ---
-        let mut target_velocity = Vec2::ZERO;
-        let mut moving = None;
-        let mut facing_target = facing.0;
-        let mut turn_rate = TURN_RATE;
-
-        match state.action {
-            Some(active) => {
-                target_velocity = facing.0 * active.action.forward_speed();
-            }
-            None => {
-                let gait = if sprinting {
-                    Gait::Sprint
-                } else if input.walk {
-                    Gait::Walk
-                } else {
-                    Gait::Run
-                };
-
-                // Спринт и ползком: смотрим туда, куда идём. Иначе на курсор.
-                let face_move = sprinting || state.stance == Stance::Prone;
-                if face_move && has_move {
-                    facing_target = move_dir.normalize();
-                } else if let Some(aim) = input.aim.filter(|a| a.length_squared() > 0.01) {
-                    facing_target = aim.normalize();
-                } else if has_move {
-                    facing_target = move_dir.normalize();
-                }
-                if state.stance == Stance::Prone {
-                    turn_rate = TURN_RATE_PRONE;
-                }
-
-                if has_move {
-                    let dir = if face_move {
-                        MoveDir::Forward
-                    } else {
-                        local_dir(facing_target, move_dir.normalize())
-                    };
-                    let speed = move_speed(state.stance, gait, dir);
-                    // Ползком двигаемся только туда, куда уже развернулись.
-                    let along = if state.stance == Stance::Prone {
-                        facing.0 * move_dir.length() * facing.0.dot(move_dir.normalize()).max(0.0)
-                    } else {
-                        move_dir
-                    };
-                    target_velocity = along * speed;
-                    moving = Some((gait, dir));
-                }
-            }
-        }
-
-        facing.0 = turn_towards(facing.0, facing_target, turn_rate * dt).normalize_or(facing.0);
+        let intent = wanted_motion(state, facing.0, input, sprinting, move_dir, has_move);
+        facing.0 = turn_towards(facing.0, intent.facing, intent.turn_rate * dt).normalize_or(facing.0);
         let accel = if on_ground { ACCELERATION } else { AIR_ACCELERATION };
         let blend = 1.0 - (-accel * dt).exp();
-        let horizontal = velocity.0.xz().lerp(target_velocity, blend);
+        let horizontal = velocity.0.xz().lerp(intent.velocity, blend);
 
         // --- Вверх и вниз ---
-        // В воздухе за тик тело проходит путь со средней скоростью тика:
-        // так высота прыжка точно равна расчётной при любой частоте тиков.
-        let mut grounded = on_ground;
-        let (vertical, vertical_after) = if let Some(speed) = takeoff.filter(|_| on_ground) {
-            grounded = false;
-            (speed - GRAVITY * dt / 2.0, speed - GRAVITY * dt)
-        } else if on_ground {
-            (0.0, 0.0)
-        } else {
-            let v = velocity.0.y;
-            (v - GRAVITY * dt / 2.0, v - GRAVITY * dt)
-        };
+        let vertical = vertical_motion(takeoff, on_ground, velocity.0.y, dt);
 
         // --- Протаскиваем тело по миру ---
-        let (shape, offset, rotation) = body_shape(state.stance, state.action.map(|a| a.action), facing.0, state.ground_up);
-        let mut move_config = config.clone();
-        if grounded && let Some((normal, _)) = ground {
-            // На земле идём вдоль склона, а не в него.
-            move_config.planes.push(normal);
+        let body = body_shape(state.stance, state.action.map(|a| a.action), facing.0, state.ground_up);
+        let (mut feet, mut new_velocity) =
+            world.slide(&body, position.0, ground, horizontal, vertical, time.delta());
+        if let Some(terrain) = terrain {
+            stay_on_terrain(terrain, &mut feet, &mut new_velocity);
         }
-        let wanted = Vec3::new(horizontal.x, vertical, horizontal.y);
-        let out = move_and_slide.move_and_slide(
-            &shape,
-            position.0 + offset,
-            rotation,
-            wanted,
-            time.delta(),
-            &move_config,
-            &filter,
-            |_| MoveAndSlideHitResponse::Accept,
-        );
-        let mut feet = out.position - offset;
-        let mut new_velocity = out.projected_velocity;
-        if grounded {
-            new_velocity.y = 0.0;
-        } else if (new_velocity.y - vertical).abs() < 1e-4 {
-            // Ни во что не упёрлись по вертикали.
-            new_velocity.y = vertical_after;
-        }
-
-        // Идём вниз по склону или сошли с кочки: остаёмся на земле.
-        if grounded
-            && let Some((_, distance)) = find_ground(
-                &move_and_slide,
-                &shape,
-                feet + offset,
-                rotation,
-                GROUND_SNAP,
-                &config,
-                &filter,
-            )
-        {
-            feet.y -= distance;
-        }
-
-        // Страховка: под рельеф не проваливаемся, даже если кусок земли в
-        // физике ещё не успел появиться. Земля неизменяемая, дыр в ней нет.
-        if let Some(terrain) = &terrain {
-            let floor = terrain.height(feet.x, feet.z);
-            if feet.y < floor {
-                feet.y = floor;
-                new_velocity.y = new_velocity.y.max(0.0);
-            }
-            // За краем мира ничего нет: дальше края не пускаем.
-            let clamped = terrain.clamp_to_map(feet.xz());
-            if clamped != feet.xz() {
-                feet.x = clamped.x;
-                feet.z = clamped.y;
-                new_velocity.x = 0.0;
-                new_velocity.z = 0.0;
-            }
-        }
-
         position.0 = feet;
         velocity.0 = new_velocity;
-        let below = find_ground(
-            &move_and_slide,
-            &shape,
-            feet + offset,
-            rotation,
-            GROUND_PROBE,
-            &config,
-            &filter,
-        );
-        let on_terrain = terrain
-            .as_ref()
-            .is_some_and(|t| feet.y <= t.height(feet.x, feet.z) + 0.01);
-        let airborne = !((below.is_some() || on_terrain) && velocity.0.y <= 0.0);
-        state.air_time = if airborne { state.air_time + dt } else { 0.0 };
-        state.ground_up = below.map_or(Vec3::Y, |(normal, _)| *normal);
-        state.moving = moving;
-        state.speed = velocity.0.xz().length();
 
-        // Встал на землю и замер: засыпает до следующего ввода.
+        // --- Итог тика и сон ---
+        let airborne = world.settle(&body, terrain, state, feet, velocity.0, dt);
+        state.moving = intent.moving;
         if let Some(rest) = &mut rest
             && idle
             && !airborne
             && state.action.is_none()
             && velocity.0.length_squared() < 1e-6
         {
+            // Встал на землю и замер: засыпает до следующего ввода.
             velocity.0 = Vec3::ZERO;
             state.speed = 0.0;
             rest.asleep = true;
             rest.fresh = true;
         }
+    }
+}
+
+/// Мир, по которому ходят тела: запросы к физике и их настройки.
+struct BodyWorld<'a, 'w, 's> {
+    move_and_slide: &'a MoveAndSlide<'w, 's>,
+    config: MoveAndSlideConfig,
+    filter: SpatialQueryFilter,
+}
+
+/// Объём тела в нынешней позе: форма, её центр относительно ступней, поворот.
+type BodyShape = (Collider, Vec3, Quat);
+
+/// Вертикаль на этот тик: стоит ли на земле после тика, скорость вверх
+/// в среднем за тик и в конце тика.
+struct Vertical {
+    grounded: bool,
+    during: f32,
+    after: f32,
+}
+
+/// Куда персонаж хочет идти и смотреть на этом тике.
+struct Intent {
+    /// Скорость по горизонтали (X, Z), м/с.
+    velocity: Vec2,
+    moving: Option<(Gait, MoveDir)>,
+    facing: Vec2,
+    turn_rate: f32,
+}
+
+impl BodyWorld<'_, '_, '_> {
+    /// Земля под телом в нынешней позе ближе `max_distance`.
+    fn find_ground(
+        &self,
+        state: &MotionState,
+        facing: Vec2,
+        feet: Vec3,
+        max_distance: f32,
+    ) -> Option<(Dir3, f32)> {
+        let (shape, offset, rotation) = body_shape(state.stance, state.action.map(|a| a.action), facing, state.ground_up);
+        find_ground(
+            self.move_and_slide,
+            &shape,
+            feet + offset,
+            rotation,
+            max_distance,
+            &self.config,
+            &self.filter,
+        )
+    }
+
+    /// Протаскивает тело по миру с нужной скоростью. Возвращает, где теперь
+    /// ступни и какая стала скорость.
+    fn slide(
+        &self,
+        (shape, offset, rotation): &BodyShape,
+        feet: Vec3,
+        ground: Option<(Dir3, f32)>,
+        horizontal: Vec2,
+        vertical: Vertical,
+        delta: core::time::Duration,
+    ) -> (Vec3, Vec3) {
+        let mut move_config = self.config.clone();
+        if vertical.grounded && let Some((normal, _)) = ground {
+            // На земле идём вдоль склона, а не в него.
+            move_config.planes.push(normal);
+        }
+        let wanted = Vec3::new(horizontal.x, vertical.during, horizontal.y);
+        let out = self.move_and_slide.move_and_slide(
+            shape,
+            feet + *offset,
+            *rotation,
+            wanted,
+            delta,
+            &move_config,
+            &self.filter,
+            |_| MoveAndSlideHitResponse::Accept,
+        );
+        let mut feet = out.position - *offset;
+        let mut velocity = out.projected_velocity;
+        if vertical.grounded {
+            velocity.y = 0.0;
+        } else if (velocity.y - vertical.during).abs() < 1e-4 {
+            // Ни во что не упёрлись по вертикали.
+            velocity.y = vertical.after;
+        }
+
+        // Идём вниз по склону или сошли с кочки: остаёмся на земле.
+        if vertical.grounded
+            && let Some((_, distance)) = find_ground(
+                self.move_and_slide,
+                shape,
+                feet + *offset,
+                *rotation,
+                GROUND_SNAP,
+                &self.config,
+                &self.filter,
+            )
+        {
+            feet.y -= distance;
+        }
+        (feet, velocity)
+    }
+
+    /// Итог тика: в воздухе ли персонаж, сколько уже, нормаль земли под ним,
+    /// скорость. Возвращает, в воздухе ли он.
+    fn settle(
+        &self,
+        (shape, offset, rotation): &BodyShape,
+        terrain: Option<&Terrain>,
+        state: &mut MotionState,
+        feet: Vec3,
+        velocity: Vec3,
+        dt: f32,
+    ) -> bool {
+        let below = find_ground(
+            self.move_and_slide,
+            shape,
+            feet + *offset,
+            *rotation,
+            GROUND_PROBE,
+            &self.config,
+            &self.filter,
+        );
+        let on_terrain = terrain.is_some_and(|t| feet.y <= t.height(feet.x, feet.z) + 0.01);
+        let airborne = !((below.is_some() || on_terrain) && velocity.y <= 0.0);
+        state.air_time = if airborne { state.air_time + dt } else { 0.0 };
+        state.ground_up = below.map_or(Vec3::Y, |(normal, _)| *normal);
+        state.speed = velocity.xz().length();
+        airborne
+    }
+}
+
+/// Сон: спящий, которому не дали ввод, стоит, где стоял, и не считается
+/// (тогда `true`). Иначе просыпается.
+fn stays_asleep(
+    rest: Option<&mut Mut<Rest>>,
+    idle: bool,
+    previous: &mut Mut<PreviousSim>,
+    position: Vec3,
+    facing: Vec2,
+) -> bool {
+    let Some(rest) = rest else { return false };
+    if rest.asleep && idle {
+        // `PreviousSim` = нынешнее, чтобы картинка не дёргалась.
+        if previous.position != position || previous.facing != facing {
+            **previous = PreviousSim { position, facing };
+        }
+        return true;
+    }
+    if rest.asleep {
+        rest.asleep = false;
+    }
+    false
+}
+
+/// Присесть, лечь, встать (только с земли и не во время действия). Присесть
+/// на спринте значит подкат.
+fn change_stance(
+    world: &BodyWorld,
+    state: &mut MotionState,
+    facing: &mut Facing,
+    fresh: &NewPresses,
+    sprinting: bool,
+    move_dir: Vec2,
+    feet: Vec3,
+) {
+    if fresh.crouch && state.action.is_none() {
+        if sprinting {
+            start_action(state, facing, Action::Slide, move_dir);
+        } else {
+            let next = match state.stance {
+                Stance::Crouching => Stance::Standing,
+                _ => Stance::Crouching,
+            };
+            try_change_stance(state, next, world.move_and_slide, feet, facing.0, &world.filter);
+        }
+    }
+    if fresh.prone && state.action.is_none() {
+        let next = match state.stance {
+            Stance::Prone => Stance::Standing,
+            _ => Stance::Prone,
+        };
+        try_change_stance(state, next, world.move_and_slide, feet, facing.0, &world.filter);
+    }
+}
+
+/// Разовое действие по кнопке (только с земли). Прыжок на бегу становится
+/// прыжком с разбега.
+fn start_requested_action(
+    state: &mut MotionState,
+    facing: &mut Facing,
+    fresh: &NewPresses,
+    move_dir: Vec2,
+) {
+    let Some(action) = fresh.action else { return };
+    let can_start = state.action.is_none_or(|a| a.action.cancel_on_move());
+    if !can_start {
+        return;
+    }
+    let action = match action {
+        Action::Jump if state.speed > 2.0 => Action::RunningJump,
+        other => other,
+    };
+    match action {
+        // Кувырок можно из любой позы, он ставит на ноги.
+        Action::Roll => {
+            state.stance = Stance::Standing;
+            start_action(state, facing, action, move_dir);
+        }
+        _ if state.stance == Stance::Standing => {
+            start_action(state, facing, action, move_dir);
+        }
+        _ => {}
+    }
+}
+
+/// Время идёт для текущего действия: кончилось ли оно, не прервал ли его
+/// игрок. Возвращает скорость вверх, если на этом тике тело отрывается от земли.
+fn advance_action(state: &mut MotionState, dt: f32, has_move: bool) -> Option<f32> {
+    let active = state.action.as_mut()?;
+    let mut takeoff = None;
+    let before = active.elapsed;
+    active.elapsed += dt;
+    if let Some((at, speed)) = active.action.takeoff()
+        && before < at
+        && active.elapsed >= at
+    {
+        takeoff = Some(speed);
+    }
+    let cancelled = active.action.cancel_on_move() && has_move;
+    if active.elapsed >= active.action.duration() || cancelled {
+        state.action = None;
+    }
+    takeoff
+}
+
+/// Куда персонаж хочет идти, с какой скоростью и куда повернуться.
+fn wanted_motion(
+    state: &MotionState,
+    facing: Vec2,
+    input: &PlayerInput,
+    sprinting: bool,
+    move_dir: Vec2,
+    has_move: bool,
+) -> Intent {
+    let mut intent = Intent {
+        velocity: Vec2::ZERO,
+        moving: None,
+        facing,
+        turn_rate: TURN_RATE,
+    };
+    if let Some(active) = state.action {
+        intent.velocity = facing * active.action.forward_speed();
+        return intent;
+    }
+    let gait = if sprinting {
+        Gait::Sprint
+    } else if input.walk {
+        Gait::Walk
+    } else {
+        Gait::Run
+    };
+
+    // Спринт и ползком: смотрим туда, куда идём. Иначе на курсор.
+    let face_move = sprinting || state.stance == Stance::Prone;
+    if face_move && has_move {
+        intent.facing = move_dir.normalize();
+    } else if let Some(aim) = input.aim.filter(|a| a.length_squared() > 0.01) {
+        intent.facing = aim.normalize();
+    } else if has_move {
+        intent.facing = move_dir.normalize();
+    }
+    if state.stance == Stance::Prone {
+        intent.turn_rate = TURN_RATE_PRONE;
+    }
+
+    if has_move {
+        let dir = if face_move {
+            MoveDir::Forward
+        } else {
+            local_dir(intent.facing, move_dir.normalize())
+        };
+        let speed = move_speed(state.stance, gait, dir);
+        // Ползком двигаемся только туда, куда уже развернулись.
+        let along = if state.stance == Stance::Prone {
+            facing * move_dir.length() * facing.dot(move_dir.normalize()).max(0.0)
+        } else {
+            move_dir
+        };
+        intent.velocity = along * speed;
+        intent.moving = Some((gait, dir));
+    }
+    intent
+}
+
+/// Скорость вверх на этот тик: прыжок, стоим или падаем.
+///
+/// В воздухе за тик тело проходит путь со средней скоростью тика:
+/// так высота прыжка точно равна расчётной при любой частоте тиков.
+fn vertical_motion(takeoff: Option<f32>, on_ground: bool, vy: f32, dt: f32) -> Vertical {
+    if let Some(speed) = takeoff.filter(|_| on_ground) {
+        Vertical {
+            grounded: false,
+            during: speed - GRAVITY * dt / 2.0,
+            after: speed - GRAVITY * dt,
+        }
+    } else if on_ground {
+        Vertical {
+            grounded: true,
+            during: 0.0,
+            after: 0.0,
+        }
+    } else {
+        Vertical {
+            grounded: false,
+            during: vy - GRAVITY * dt / 2.0,
+            after: vy - GRAVITY * dt,
+        }
+    }
+}
+
+/// Страховка: под рельеф не проваливаемся, даже если кусок земли в
+/// физике ещё не успел появиться. Земля неизменяемая, дыр в ней нет.
+/// И за край мира не выходим: там ничего нет.
+fn stay_on_terrain(terrain: &Terrain, feet: &mut Vec3, velocity: &mut Vec3) {
+    let floor = terrain.height(feet.x, feet.z);
+    if feet.y < floor {
+        feet.y = floor;
+        velocity.y = velocity.y.max(0.0);
+    }
+    let clamped = terrain.clamp_to_map(feet.xz());
+    if clamped != feet.xz() {
+        feet.x = clamped.x;
+        feet.z = clamped.y;
+        velocity.x = 0.0;
+        velocity.z = 0.0;
     }
 }
 

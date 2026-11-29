@@ -12,11 +12,13 @@ use std::path::PathBuf;
 use bevy::prelude::*;
 
 pub mod crowd;
+pub mod ground;
 pub mod input;
 pub mod movement;
 pub mod perf;
 pub mod physics;
 pub mod protocol;
+pub mod seat;
 pub mod terrain;
 pub mod vehicle;
 pub mod zombie;

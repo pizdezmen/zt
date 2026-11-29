@@ -16,7 +16,8 @@ use shared::zombie_net::{
     ZOMBIE_SEND_INTERVAL, ZOMBIE_VIEW_DISTANCE, ZombieState, ZombieUpdate, ZombieUpdateChannel,
     quantize, write_entry,
 };
-use shared::vehicle::{Seated, Vehicle, VehicleState, occupant_place};
+use shared::seat::Seated;
+use shared::vehicle::{Vehicle, VehicleState, occupant_place};
 use shared::{Facing, MotionState, Player, SimPosition};
 
 /// Сторона клетки сетки, по которой ищем зомби рядом с игроком, м.
