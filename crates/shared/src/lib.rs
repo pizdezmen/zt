@@ -16,6 +16,7 @@ pub mod perf;
 pub mod physics;
 pub mod protocol;
 pub mod terrain;
+pub mod zombie;
 
 pub use input::*;
 pub use movement::*;

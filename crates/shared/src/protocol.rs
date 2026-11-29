@@ -1,4 +1,4 @@
-//! Что ходит по сети: ввод игрока, компоненты персонажа, рельеф и замеры сервера.
+//! Что ходит по сети: ввод игрока, компоненты персонажа, рельеф, зомби и замеры сервера.
 //!
 //! Ввод идёт с клиента на сервер. Компоненты идут с сервера на клиенты:
 //! свой персонаж у клиента предсказывается (считается сразу и сверяется с
@@ -36,6 +36,9 @@ impl Plugin for ProtocolPlugin {
         .add_direction(NetworkDirection::ServerToClient);
         app.register_message::<PerfReport>()
             .add_direction(NetworkDirection::ServerToClient);
+
+        // Зомби для нагрузочной проверки (см. `zombie`).
+        crate::zombie::register(app);
 
         app.component::<Player>().replicate();
         app.component::<SimPosition>()
