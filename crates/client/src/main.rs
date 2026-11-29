@@ -22,6 +22,7 @@ mod settings;
 mod terrain;
 mod ui;
 mod world;
+mod zombie;
 
 use bevy::{
     prelude::*,
@@ -78,6 +79,7 @@ fn main() {
         camera::GameCameraPlugin,
         hud::HudPlugin,
         perf_overlay::PerfOverlayPlugin,
+        zombie::ZombiePlugin,
     ));
 
     if let Some(mode) = start {
