@@ -104,6 +104,8 @@ pub struct PerfReport {
     pub tick_max_ms: f32,
     /// Персонажей игроков в этом процессе.
     pub players: u32,
+    /// Зомби в этом процессе.
+    pub zombies: u32,
     /// Всех сущностей в этом процессе.
     pub entities: u32,
     /// Сеть этого процесса по UDP, байт в секунду.
@@ -358,6 +360,7 @@ fn frame_end(world: &mut World) {
             tick_avg_ms: ms(clock.tick_sum) / ticks,
             tick_max_ms: ms(clock.tick_max),
             players: 0,
+            zombies: 0,
             entities: 0,
             sent_bytes_per_sec: clock.sent_bytes as f32 / secs,
             received_bytes_per_sec: clock.received_bytes as f32 / secs,
@@ -376,6 +379,10 @@ fn frame_end(world: &mut World) {
     };
 
     let players = world.query_filtered::<(), With<Player>>().iter(world).count();
+    let zombies = world
+        .query_filtered::<(), With<crate::zombie::Zombie>>()
+        .iter(world)
+        .count();
     let entities = world.query::<()>().iter(world).count();
     let diagnostics = world.resource::<DiagnosticsStore>();
     let value = |path: DiagnosticPath| diagnostics.get(&path).and_then(|d| d.value());
@@ -385,6 +392,7 @@ fn frame_end(world: &mut World) {
         value(SystemInformationDiagnosticsPlugin::PROCESS_CPU_USAGE).map(|p| p as f32);
     world.insert_resource(PerfReport {
         players: players as u32,
+        zombies: zombies as u32,
         entities: entities as u32,
         memory_mb,
         cpu_percent,

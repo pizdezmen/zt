@@ -20,6 +20,7 @@ use lightyear::prelude::server::*;
 use lightyear::prelude::*;
 use shared::perf::{Part, PerfChannel, PerfReport};
 use shared::terrain::{PIECE_SIZE, Terrain, TerrainChannel, TerrainPiece};
+use shared::zombie::{self, SpawnZombies, Zombie};
 use shared::{PRIVATE_KEY, PROTOCOL_ID, Player, SimPosition};
 
 /// Как часто сервер рассылает состояние мира клиентам.
@@ -34,7 +35,7 @@ impl Plugin for GameServerPlugin {
         app.insert_resource(ReplicationMetadata::new(SEND_INTERVAL))
             .add_observer(on_new_link)
             .add_observer(on_connected)
-            .add_systems(Update, upload_terrain)
+            .add_systems(Update, (upload_terrain, spawn_zombies))
             .add_systems(Update, send_perf.run_if(resource_changed::<PerfReport>));
     }
 }
@@ -112,13 +113,14 @@ pub fn log_perf(report: Res<PerfReport>, mut count: Local<u32>, mut worst: Local
     let memory = report.memory_mb.map_or("?".into(), |m| format!("{m:.0} МБ"));
     let cpu = report.cpu_percent.map_or("?".into(), |c| format!("{c:.0}%"));
     info!(
-        "Замеры: тик {:.2} мс (макс {:.2}) из {budget:.1}, нагрузка {:.0}%, тиков {:.1}/с | мс: {} | игроков {}, сущностей {} | сеть: отправлено {:.1} КБ/с, принято {:.1} КБ/с | память {memory}, процессор {cpu}",
+        "Замеры: тик {:.2} мс (макс {:.2}) из {budget:.1}, нагрузка {:.0}%, тиков {:.1}/с | мс: {} | игроков {}, зомби {}, сущностей {} | сеть: отправлено {:.1} КБ/с, принято {:.1} КБ/с | память {memory}, процессор {cpu}",
         report.work.avg_ms,
         *worst,
         report.work.avg_ms / budget * 100.0,
         report.ticks_per_sec,
         parts.join(", "),
         report.players,
+        report.zombies,
         report.entities,
         report.sent_bytes_per_sec / 1024.0,
         report.received_bytes_per_sec / 1024.0,
@@ -207,4 +209,62 @@ fn on_connected(
         ))
         .id();
     info!("Игрок {client_id:?} подключился, персонаж {entity:?}");
+}
+
+/// Клиент попросил поставить зомби: доводим их число до запрошенного.
+/// Новые встают в круг вокруг персонажа этого клиента, круг тем шире, чем
+/// больше зомби (см. [`zombie::crowd_radius`]). Лишние удаляются.
+fn spawn_zombies(
+    mut receivers: Query<(Entity, &mut MessageReceiver<SpawnZombies>), With<ClientOf>>,
+    players: Query<(&SimPosition, &ControlledBy), With<Player>>,
+    zombies: Query<Entity, With<Zombie>>,
+    terrain: Option<Res<Terrain>>,
+    mut seed: Local<u64>,
+    mut commands: Commands,
+) {
+    for (client, mut receiver) in &mut receivers {
+        for request in receiver.receive() {
+            let wanted = request.count as usize;
+            let existing: Vec<Entity> = zombies.iter().collect();
+            if existing.len() >= wanted {
+                for entity in &existing[wanted..] {
+                    commands.entity(*entity).despawn();
+                }
+                info!("Зомби: убрано {}, осталось {wanted}", existing.len() - wanted);
+                continue;
+            }
+            let center = players
+                .iter()
+                .find(|(_, owner)| owner.owner == client)
+                .map_or(Vec2::ZERO, |(position, _)| position.0.xz());
+            let radius = zombie::crowd_radius(request.count);
+            *seed += 1;
+            let mut rng = zombie::Rng(*seed);
+            let new = wanted - existing.len();
+            let batch: Vec<_> = (0..new)
+                .map(|_| {
+                    let mut p = zombie::random_in_circle(&mut rng, center, radius);
+                    // Не вплотную к игроку.
+                    if p.distance(center) < 3.0 {
+                        p = center + (p - center).normalize_or(Vec2::X) * 3.0;
+                    }
+                    if let Some(t) = &terrain {
+                        p = t.clamp_to_map(p);
+                    }
+                    let y = terrain.as_ref().map_or(0.0, |t| t.height(p.x, p.y));
+                    (
+                        Name::new("Zombie"),
+                        Zombie {
+                            position: Vec3::new(p.x, y, p.y),
+                            yaw: rng.unit() * core::f32::consts::TAU,
+                            variant: (rng.next_u64() % 256) as u8,
+                        },
+                        Replicate::to_clients(NetworkTarget::All),
+                    )
+                })
+                .collect();
+            commands.spawn_batch(batch);
+            info!("Зомби: поставлено {new}, всего {wanted}, круг радиусом {radius:.0} м");
+        }
+    }
 }

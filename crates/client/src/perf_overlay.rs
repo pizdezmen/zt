@@ -239,8 +239,9 @@ fn machine_line(report: &PerfReport) -> String {
         .cpu_percent
         .map_or("…".into(), |c| format!("{c:.0}%"));
     format!(
-        "Игроков {}, сущностей {}\nСеть: отправлено {} ({:.0} пак./с), принято {} ({:.0} пак./с)\nПамять {memory}, процессор {cpu}",
+        "Игроков {}, зомби {}, сущностей {}\nСеть: отправлено {} ({:.0} пак./с), принято {} ({:.0} пак./с)\nПамять {memory}, процессор {cpu}",
         report.players,
+        report.zombies,
         report.entities,
         kb(report.sent_bytes_per_sec),
         report.sent_packets_per_sec,
