@@ -387,8 +387,13 @@ impl Plugin for SettingsPlugin {
     }
 }
 
+/// `settings.ron`: рядом с exe у собранной игры, см. [`shared::data_dir`].
+fn settings_path() -> std::path::PathBuf {
+    shared::data_dir().join(SETTINGS_FILE)
+}
+
 pub fn load() -> Settings {
-    match std::fs::read_to_string(SETTINGS_FILE) {
+    match std::fs::read_to_string(settings_path()) {
         Ok(text) => match ron::from_str::<Settings>(&text) {
             Ok(mut settings) => {
                 settings.bindings.fill_missing();
@@ -416,9 +421,10 @@ fn save_on_change(settings: Res<Settings>, mut first: Local<bool>) {
             return;
         }
     };
-    let tmp = format!("{SETTINGS_FILE}.tmp");
-    if let Err(e) = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, SETTINGS_FILE)) {
-        error!("Настройки не сохранены в {SETTINGS_FILE}: {e}");
+    let path = settings_path();
+    let tmp = path.with_extension("ron.tmp");
+    if let Err(e) = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &path)) {
+        error!("Настройки не сохранены в {}: {e}", path.display());
     }
 }
 

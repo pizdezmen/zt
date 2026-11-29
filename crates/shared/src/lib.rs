@@ -7,6 +7,7 @@
 
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use core::time::Duration;
+use std::path::PathBuf;
 
 use bevy::prelude::*;
 
@@ -23,6 +24,21 @@ pub mod zombie_net;
 
 pub use input::*;
 pub use movement::*;
+
+/// Папка, где игра хранит миры (`saves/`) и настройки (`settings.ron`).
+///
+/// При `cargo run` это текущая папка (корень проекта). У собранной игры
+/// это папка с exe, поэтому папку с игрой можно переносить на другой
+/// компьютер целиком, вместе с мирами и настройками.
+pub fn data_dir() -> PathBuf {
+    if std::env::var_os("CARGO_MANIFEST_DIR").is_some() {
+        return PathBuf::new();
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Into::into))
+        .unwrap_or_default()
+}
 
 /// Тиков симуляции в секунду.
 pub const TICK_HZ: f64 = 30.0;
