@@ -25,7 +25,7 @@ use crate::movement::{
     BODY_RADIUS, CROUCHING_HEIGHT, Character, Facing, MotionState, Rest, STANDING_HEIGHT,
     SimPosition, Stance, Velocity, body_filter, body_shape,
 };
-use crate::vehicle::Seated;
+use crate::seat::Seated;
 use crate::zombie::{Zombie, ZombieBody};
 
 /// Нарисованное у клиента тело, в которое свой персонаж упирается (зомби с

@@ -11,7 +11,8 @@ use lightyear::prelude::*;
 
 use crate::perf::{PerfChannel, PerfReport};
 use crate::terrain::{TerrainChannel, TerrainPiece};
-use crate::vehicle::{Seated, Vehicle, VehicleState};
+use crate::seat::Seated;
+use crate::vehicle::{Vehicle, VehicleState};
 use crate::{Facing, HandledPresses, MotionState, Player, PlayerInput, SimPosition, Velocity};
 
 pub struct ProtocolPlugin;

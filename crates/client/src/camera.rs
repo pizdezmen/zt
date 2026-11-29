@@ -17,7 +17,8 @@ use shared::terrain::Terrain;
 
 use crate::net::GameState;
 use crate::player::LocalPlayer;
-use shared::vehicle::{Seated, Vehicle, VehicleState};
+use shared::seat::Seated;
+use shared::vehicle::{Vehicle, VehicleState};
 use crate::settings::{Control, Settings};
 use crate::ui::Screen;
 

@@ -12,8 +12,9 @@ use std::f32::consts::FRAC_PI_2;
 use bevy::prelude::*;
 use lightyear::prelude::*;
 use shared::Player;
+use shared::seat::Seated;
 use shared::vehicle::{
-    BODY_SIZE, PreviousVehicle, Seated, Vehicle, VehicleState, WHEEL_RADIUS, WHEEL_WIDTH,
+    BODY_SIZE, PreviousVehicle, Vehicle, VehicleState, WHEEL_RADIUS, WHEEL_WIDTH,
     WHEELS, is_front, seat_offset, wheel_anchor,
 };
 
