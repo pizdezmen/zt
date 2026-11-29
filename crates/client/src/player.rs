@@ -11,6 +11,8 @@ use lightyear::prelude::input::native::InputMarker;
 use lightyear::prelude::*;
 use shared::{Facing, Player, PlayerInput, PreviousSim, SimPosition};
 
+use crate::foot_ik::{FootIkRig, Skeleton};
+
 pub const PLAYER_MODEL: &str = "characters/player.glb";
 
 /// Персонаж, которым управляет этот клиент.
@@ -49,7 +51,14 @@ fn check_model() {
 fn add_model(trigger: On<Add<Player>>, mut commands: Commands, asset_server: Res<AssetServer>) {
     commands
         .entity(trigger.entity)
-        .insert((Transform::default(), Visibility::default()))
+        .insert((
+            Transform::default(),
+            Visibility::default(),
+            FootIkRig {
+                model: "PlayerModel",
+                skeleton: Skeleton::Mixamo,
+            },
+        ))
         .with_children(|parent| {
             // Модель Mixamo смотрит в +Z, а «вперёд» в Bevy это -Z: разворачиваем.
             parent.spawn((

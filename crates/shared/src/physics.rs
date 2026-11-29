@@ -2,8 +2,8 @@
 //!
 //! Сейчас в мире Avian только земля: рельеф кусками ([`CHUNK_SIZE`]) как
 //! неподвижные коллайдеры-heightfield. Куски подгружаются вокруг персонажей,
-//! которых считает этот процесс (на сервере вокруг всех, у клиента вокруг
-//! своего), и убираются, когда рядом никого нет.
+//! которых считает этот процесс (на сервере вокруг всех игроков и зомби, у
+//! клиента вокруг своего), и убираются, когда рядом никого нет.
 //!
 //! Поверхность куска совпадает с [`TerrainData::height`] до миллиметра: те же
 //! точки поверхности через [`SURFACE_STEP`] и та же диагональ в каждой клетке.
@@ -17,7 +17,7 @@ use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use lightyear::prelude::Interpolated;
 
-use crate::movement::{Player, SimPosition};
+use crate::movement::{Character, SimPosition};
 use crate::terrain::{SURFACE_STEP, Terrain, TerrainData};
 
 /// Сторона куска земли в физике, м.
@@ -114,7 +114,7 @@ pub fn chunk_collider(terrain: &TerrainData, chunk: IVec2) -> (Collider, Vec3) {
 /// Подгружает куски земли вокруг персонажей и убирает лишние.
 fn stream_terrain_chunks(
     terrain: Option<Res<Terrain>>,
-    players: Query<&SimPosition, (With<Player>, Without<Interpolated>)>,
+    characters: Query<&SimPosition, (With<Character>, Without<Interpolated>)>,
     mut chunks: ResMut<TerrainChunks>,
     mut commands: Commands,
 ) {
@@ -131,7 +131,15 @@ fn stream_terrain_chunks(
     }
     let Some(terrain) = terrain else { return };
 
-    let positions: Vec<Vec3> = players.iter().map(|p| p.0).collect();
+    // Толпа стоит плотно: от каждых 0,5 м берём одну точку, иначе на тысячах
+    // зомби одни и те же куски проверялись бы тысячи раз. Земля грузится с
+    // запасом (`LOAD_RADIUS`), полметра на это не влияют.
+    let mut seen = bevy::platform::collections::HashSet::new();
+    let positions: Vec<Vec3> = characters
+        .iter()
+        .map(|p| p.0)
+        .filter(|p| seen.insert(((p.x * 2.0).floor() as i32, (p.z * 2.0).floor() as i32)))
+        .collect();
 
     chunks.loaded.retain(|&chunk, entity| {
         let keep = positions

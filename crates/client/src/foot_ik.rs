@@ -12,12 +12,16 @@
 //!
 //! В прыжке, в падении, в кувырке, в подкате и ползком IK плавно выключается:
 //! там ноги ведёт анимация.
+//!
+//! Работает для любого персонажа с [`FootIkRig`]: и для игрока (скелет
+//! Mixamo), и для зомби (скелет Synty).
 
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use shared::physics::GameLayer;
 use shared::terrain::Terrain;
-use shared::{Action, MotionState, Player, Stance};
+use shared::zombie::Zombie;
+use shared::{Action, MotionState, Stance};
 
 pub struct FootIkPlugin;
 
@@ -62,17 +66,58 @@ pub struct FootIk {
     pelvis: f32,
 }
 
+/// Скелет модели: по нему ищем кости ног.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skeleton {
+    /// Игрок (Mixamo).
+    Mixamo,
+    /// Зомби (Synty).
+    Synty,
+}
+
+impl Skeleton {
+    /// Имена костей бедра, голени и стопы.
+    fn leg_bones(self, left: bool) -> [String; 3] {
+        match self {
+            Skeleton::Mixamo => {
+                let side = if left { "Left" } else { "Right" };
+                [
+                    format!("mixamorig:{side}UpLeg"),
+                    format!("mixamorig:{side}Leg"),
+                    format!("mixamorig:{side}Foot"),
+                ]
+            }
+            Skeleton::Synty => {
+                let side = if left { "L" } else { "R" };
+                [
+                    format!("UpperLeg_{side}"),
+                    format!("LowerLeg_{side}"),
+                    format!("Ankle_{side}"),
+                ]
+            }
+        }
+    }
+}
+
+/// Персонажу нужен IK ног. `model` = имя дочерней сущности с моделью
+/// (её сдвигаем вниз вместе с тазом), модель смотрит в свою +Z.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct FootIkRig {
+    pub model: &'static str,
+    pub skeleton: Skeleton,
+}
+
 /// Когда модель персонажа загрузилась, находим кости ног.
 fn find_leg_bones(
     mut commands: Commands,
-    players: Query<(Entity, &Children), (With<Player>, Without<FootIk>)>,
+    rigs: Query<(Entity, &Children, &FootIkRig), Without<FootIk>>,
     descendants: Query<&Children>,
     names: Query<&Name>,
 ) {
-    for (player, children) in &players {
+    for (owner, children, rig) in &rigs {
         let Some(model) = children
             .iter()
-            .find(|c| names.get(*c).is_ok_and(|n| n.as_str() == "PlayerModel"))
+            .find(|c| names.get(*c).is_ok_and(|n| n.as_str() == rig.model))
         else {
             continue;
         };
@@ -81,17 +126,18 @@ fn find_leg_bones(
                 .iter_descendants(model)
                 .find(|e| names.get(*e).is_ok_and(|n| n.as_str() == bone))
         };
-        let leg = |side: &str| {
+        let leg = |left: bool| {
+            let [thigh, shin, foot] = rig.skeleton.leg_bones(left);
             Some(Leg {
-                thigh: find(&format!("mixamorig:{side}UpLeg"))?,
-                shin: find(&format!("mixamorig:{side}Leg"))?,
-                foot: find(&format!("mixamorig:{side}Foot"))?,
+                thigh: find(&thigh)?,
+                shin: find(&shin)?,
+                foot: find(&foot)?,
             })
         };
-        let (Some(left), Some(right)) = (leg("Left"), leg("Right")) else {
+        let (Some(left), Some(right)) = (leg(true), leg(false)) else {
             continue;
         };
-        commands.entity(player).insert(FootIk {
+        commands.entity(owner).insert(FootIk {
             model,
             legs: [left, right],
             weight: 0.0,
@@ -132,17 +178,27 @@ fn solve_feet(
     time: Res<Time>,
     terrain: Option<Res<Terrain>>,
     spatial: SpatialQuery,
-    mut players: Query<(&Transform, &MotionState, &mut FootIk), With<Player>>,
-    mut transforms: Query<(&mut Transform, &mut GlobalTransform), Without<Player>>,
+    mut rigs: Query<(&Transform, Option<&MotionState>, Option<&Zombie>, &mut FootIk)>,
+    mut transforms: Query<(&mut Transform, &mut GlobalTransform), Without<FootIk>>,
     parents: Query<&ChildOf>,
     children: Query<&Children>,
 ) {
     let dt = time.delta_secs();
-    for (player_tf, state, mut ik) in &mut players {
-        let target_weight = if wants_ik(state) { 1.0 } else { 0.0 };
+    for (root_tf, state, zombie, mut ik) in &mut rigs {
+        let wanted = match (state, zombie) {
+            (Some(state), _) => wants_ik(state),
+            (None, Some(zombie)) => !zombie.airborne,
+            // Пробный зомби у клиента всегда стоит на земле.
+            (None, None) => true,
+        };
+        let target_weight = if wanted { 1.0 } else { 0.0 };
         ik.weight += (target_weight - ik.weight) * (1.0 - (-WEIGHT_SPEED * dt).exp());
-        let root_y = player_tf.translation.y;
-        let right = player_tf.rotation * Vec3::X;
+        let root_y = root_tf.translation.y;
+        // Модель смотрит в свою +Z, значит её «вправо» это -X.
+        let Ok((_, model_global)) = transforms.get(ik.model) else {
+            continue;
+        };
+        let right = model_global.to_scale_rotation_translation().1 * Vec3::NEG_X;
 
         // Где ступни по анимации и где под ними земля.
         let mut plans = Vec::with_capacity(2);
@@ -204,7 +260,7 @@ fn solve_feet(
 /// стопу дополнительно на `foot_extra`, и пересчитывает мировые позиции
 /// костей ноги и всего, что ниже них.
 fn set_leg(
-    transforms: &mut Query<(&mut Transform, &mut GlobalTransform), Without<Player>>,
+    transforms: &mut Query<(&mut Transform, &mut GlobalTransform), Without<FootIk>>,
     parents: &Query<&ChildOf>,
     children: &Query<&Children>,
     leg: Leg,
@@ -212,7 +268,7 @@ fn set_leg(
     knee: Quat,
     foot_extra: Quat,
 ) {
-    let world_rot = |q: &Query<(&mut Transform, &mut GlobalTransform), Without<Player>>, e: Entity| {
+    let world_rot = |q: &Query<(&mut Transform, &mut GlobalTransform), Without<FootIk>>, e: Entity| {
         q.get(e).map(|(_, g)| g.to_scale_rotation_translation().1).unwrap_or_default()
     };
     let thigh_rot = world_rot(transforms, leg.thigh);
@@ -246,7 +302,7 @@ fn set_leg(
 }
 
 fn recompute(
-    transforms: &mut Query<(&mut Transform, &mut GlobalTransform), Without<Player>>,
+    transforms: &mut Query<(&mut Transform, &mut GlobalTransform), Without<FootIk>>,
     children: &Query<&Children>,
     entity: Entity,
     parent: GlobalTransform,

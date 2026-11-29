@@ -2,12 +2,22 @@
 //!
 //! Игрок нажимает клавишу (см. клиент, `zombie.rs`), клиент шлёт серверу
 //! [`SpawnZombies`] с нужным числом. Сервер ставит зомби вокруг этого игрока
-//! (или убирает лишних), каждый зомби это сущность с [`Zombie`], её lightyear
-//! передаёт всем клиентам. Пока зомби стоят на месте: поведения ещё нет.
+//! (или убирает лишних).
+//!
+//! Зомби на сервере это персонаж ([`Character`]) с телом, как игрок: его
+//! двигает тот же [`crate::simulate_characters`], он стоит на земле, падает с
+//! высоты, стоит на склоне. Кнопки за него жмёт сервер ([`BotInput`]), пока
+//! никуда: поведения ещё нет, так что зомби стоит и спит ([`Rest`]).
+//!
+//! Клиентам зомби идут своим сжатым каналом (см. [`crate::zombie_net`]), у
+//! клиента каждый зомби это сущность с [`Zombie`]: где стоит, куда смотрит,
+//! какая модель и что делает.
 
 use bevy::prelude::*;
 use lightyear::prelude::*;
 use serde::{Deserialize, Serialize};
+
+use crate::movement::{BotInput, Character, Gait, Rest};
 
 /// Сколько зомби можно поставить клавишами.
 pub const SPAWN_COUNTS: [u32; 4] = [1_000, 5_000, 10_000, 50_000];
@@ -15,12 +25,53 @@ pub const SPAWN_COUNTS: [u32; 4] = [1_000, 5_000, 10_000, 50_000];
 /// Плотность толпы: зомби на квадратный метр. Чем больше зомби, тем шире круг.
 pub const ZOMBIES_PER_SQUARE_METER: f32 = 0.5;
 
-/// Зомби: где стоит, куда смотрит и какая у него модель (номер в `zombies.glb`).
-#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// Зомби у клиента: где стоит, куда смотрит, какая у него модель (номер в
+/// `zombies.glb`) и что делает (по этому клиент выбирает анимацию).
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct Zombie {
     pub position: Vec3,
     pub yaw: f32,
     pub variant: u8,
+    /// Идёт или бежит. `None` = стоит.
+    pub gait: Option<Gait>,
+    /// Ноги не на земле (падает).
+    pub airborne: bool,
+    /// Скорость по горизонтали, м/с.
+    pub speed: f32,
+}
+
+impl Zombie {
+    /// Новый зомби, который стоит.
+    pub fn standing(position: Vec3, yaw: f32, variant: u8) -> Self {
+        Self {
+            position,
+            yaw,
+            variant,
+            gait: None,
+            airborne: false,
+            speed: 0.0,
+        }
+    }
+}
+
+/// Зомби на сервере: персонаж, которого двигает сервер.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+#[require(Character, BotInput, Rest)]
+pub struct ZombieBody {
+    /// Номер зомби: по нему клиент узнаёт, какой это зомби.
+    pub id: u32,
+    /// Модель (номер в `zombies.glb`).
+    pub variant: u8,
+}
+
+/// Куда смотрит зомби (угол поворота модели) по взгляду персонажа.
+pub fn yaw_of(facing: Vec2) -> f32 {
+    facing.x.atan2(facing.y)
+}
+
+/// Взгляд персонажа по углу поворота модели.
+pub fn facing_of(yaw: f32) -> Vec2 {
+    Vec2::new(yaw.sin(), yaw.cos())
 }
 
 /// Просьба клиента: пусть зомби на карте станет ровно `count`.
@@ -39,7 +90,7 @@ pub fn register(app: &mut App) {
     .add_direction(NetworkDirection::ClientToServer);
     app.register_message::<SpawnZombies>()
         .add_direction(NetworkDirection::ClientToServer);
-    app.component::<Zombie>().replicate();
+    crate::zombie_net::register(app);
 }
 
 /// Радиус круга, в котором стоят `count` зомби.
@@ -75,6 +126,14 @@ pub fn random_in_circle(rng: &mut Rng, center: Vec2, radius: f32) -> Vec2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn yaw_and_facing_agree() {
+        for yaw in [0.0f32, 0.5, 1.7, -2.9, 3.1] {
+            let back = yaw_of(facing_of(yaw));
+            assert!((back - yaw).abs() < 1e-5, "{yaw} -> {back}");
+        }
+    }
 
     #[test]
     fn points_stay_in_circle() {

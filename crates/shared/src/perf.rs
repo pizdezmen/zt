@@ -9,7 +9,7 @@
 //!
 //! Части ([`Part`]):
 //! - приём: lightyear принимает пакеты и ввод, клиент принимает рельеф;
-//! - движение игроков: [`crate::simulate_players`] в `FixedUpdate`;
+//! - движение персонажей: [`crate::simulate_characters`] в `FixedUpdate`;
 //! - физика: шаг Avian в `FixedPostUpdate`;
 //! - откаты: клиент пересчитывает свои тики после ответа сервера
 //!   (предсказание lightyear), это движение и физика, выполненные повторно;
@@ -379,10 +379,20 @@ fn frame_end(world: &mut World) {
     };
 
     let players = world.query_filtered::<(), With<Player>>().iter(world).count();
-    let zombies = world
-        .query_filtered::<(), With<crate::zombie::Zombie>>()
+    // На сервере (и в одиночной игре) считаем тела зомби, у клиента то, что
+    // он показывает.
+    let bodies = world
+        .query_filtered::<(), With<crate::zombie::ZombieBody>>()
         .iter(world)
         .count();
+    let zombies = if bodies > 0 {
+        bodies
+    } else {
+        world
+            .query_filtered::<(), With<crate::zombie::Zombie>>()
+            .iter(world)
+            .count()
+    };
     let entities = world.query::<()>().iter(world).count();
     let diagnostics = world.resource::<DiagnosticsStore>();
     let value = |path: DiagnosticPath| diagnostics.get(&path).and_then(|d| d.value());
