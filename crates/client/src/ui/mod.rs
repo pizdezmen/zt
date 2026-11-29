@@ -24,6 +24,8 @@ use ::server::world::{self, WorldArgs, WorldSummary, check_name, list_worlds, wo
 use shared::terrain::{MAX_SIZE, MIN_SIZE};
 
 use crate::net::{GameState, LeaveGame, Mode, Session, SessionError, StartGame, parse_addr};
+use crate::steam::{self, Steam, SteamFriend};
+use lightyear::prelude::SteamworksSockets;
 use crate::settings::{
     Binding, Control, FPS_LIMITS, MAX_SENSITIVITY, MIN_SENSITIVITY, Quality, RESOLUTIONS, Settings,
 };
@@ -38,6 +40,8 @@ pub enum Screen {
     NewWorld,
     Multiplayer,
     Pause,
+    /// Пауза: пригласить друга из Steam.
+    Invite,
     Settings,
     None,
 }
@@ -198,6 +202,9 @@ pub enum Act {
     Connect,
     Resume,
     MainMenu,
+    OpenInvite,
+    /// Пригласить друга с этим Steam ID.
+    Invite(u64),
     Tab(Tab),
     Toggle(Toggle),
     Step(Choice, i32),
@@ -219,6 +226,10 @@ pub struct MenuForm {
     /// Ждём клавишу для этого действия и места (основная / дополнительная).
     pub rebinding: Option<(Control, usize)>,
     pub worlds: Vec<WorldSummary>,
+    /// Друзья из Steam (экран приглашения).
+    pub friends: Vec<SteamFriend>,
+    /// Подсказка на экране, например «Приглашение отправлено».
+    pub notice: Option<String>,
 }
 
 impl MenuForm {
@@ -316,7 +327,7 @@ fn enter_menu(mut screen: ResMut<Screen>, error: Res<SessionError>, mut form: Re
 /// сетевой игры.
 fn enter_game(mut screen: ResMut<Screen>, session: Option<Res<Session>>) {
     *screen = match session.map(|s| s.mode.clone()) {
-        Some(Mode::Connect(_)) => Screen::Multiplayer,
+        Some(Mode::Connect(_) | Mode::Steam(_)) => Screen::Multiplayer,
         _ => Screen::None,
     };
 }
@@ -385,8 +396,10 @@ fn go_back(
 ) {
     form.error = None;
     form.focus = None;
+    form.notice = None;
     error.0 = None;
     *screen = match *screen {
+        Screen::Invite => Screen::Pause,
         Screen::NewWorld => {
             form.worlds = list_worlds();
             Screen::Worlds
@@ -480,10 +493,17 @@ fn submit(
             Ok(args) => commands.queue(StartGame(Mode::Local(args))),
             Err(e) => form.error = Some(e),
         },
-        Screen::Multiplayer if !has_session => match parse_addr(&form.address) {
-            Ok(addr) => commands.queue(StartGame(Mode::Connect(addr))),
-            Err(e) => form.error = Some(e),
-        },
+        Screen::Multiplayer if !has_session => {
+            // 17 цифр = Steam ID друга, остальное = адрес сервера.
+            if let Some(id) = steam::parse_steam_id(&form.address) {
+                commands.queue(StartGame(Mode::Steam(id)));
+            } else {
+                match parse_addr(&form.address) {
+                    Ok(addr) => commands.queue(StartGame(Mode::Connect(addr))),
+                    Err(e) => form.error = Some(e),
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -534,6 +554,8 @@ fn press_buttons(
     mut error: ResMut<SessionError>,
     mut scroll: ResMut<MenuScroll>,
     session: Option<Res<Session>>,
+    steam: Option<Res<Steam>>,
+    sockets: Option<Res<SteamworksSockets>>,
     mut exit: MessageWriter<AppExit>,
     mut commands: Commands,
 ) {
@@ -607,6 +629,23 @@ fn press_buttons(
             submit(*screen, &mut form, &settings, session.is_some(), &mut commands);
         }
         Act::Resume => *screen = Screen::None,
+        Act::OpenInvite => {
+            form.friends = sockets.as_deref().map(steam::friends).unwrap_or_default();
+            form.notice = None;
+            open(&mut screen, &mut form, &mut error, Screen::Invite);
+        }
+        Act::Invite(friend) => {
+            if let (Some(steam), Some(sockets)) = (steam.as_deref(), sockets.as_deref()) {
+                steam::invite(sockets, steam.my_id, friend);
+                let name = form
+                    .friends
+                    .iter()
+                    .find(|f| f.id == friend)
+                    .map_or(friend.to_string(), |f| f.name.clone());
+                info!("Приглашение Steam отправлено: {name}");
+                form.notice = Some(format!("Приглашение отправлено: {name}"));
+            }
+        }
         Act::MainMenu => {
             commands.queue(LeaveGame);
         }

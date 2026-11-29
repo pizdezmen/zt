@@ -2,11 +2,13 @@
 //!
 //! «Всегда сервер»: одиночная игра запускает сервер внутри игры (в сеть он не
 //! выходит), сетевая подключается к выделенному серверу
-//! (`cargo run --release -p server`) по IP. И то и другое выбирается в главном
+//! (`cargo run --release -p server`) по IP или к другу через Steam
+//! (см. [`steam`]). И то и другое выбирается в главном
 //! меню (см. [`ui`]), миры лежат в папке `saves/` (см. `server::world`).
 //!
 //! Флаги запуска, чтобы сразу попасть в игру без меню:
 //! - `--connect 192.168.1.10:5000` — подключиться к серверу;
+//! - `--connect-steam 76561198000000000` — подключиться к другу через Steam;
 //! - `--new-world имя --size 4096 --seed 123` — создать мир и играть;
 //! - `--world имя` — играть в готовый мир.
 
@@ -19,6 +21,7 @@ mod net;
 mod perf_overlay;
 mod player;
 mod settings;
+mod steam;
 mod terrain;
 mod ui;
 mod vehicle;
@@ -65,6 +68,8 @@ fn main() {
     .insert_resource(ClearColor(Color::srgb(0.55, 0.65, 0.72)))
     .insert_resource(settings);
 
+    // Steam (если открыт) подключается раньше сети.
+    steam::init(&mut app);
     // Сеть: плагины lightyear должны стоять раньше SharedPlugin.
     app.add_plugins(net::NetPlugin);
     app.add_plugins(SharedPlugin);
