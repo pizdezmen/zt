@@ -259,11 +259,7 @@ fn spawn_zombies(
                 let view = commands
                     .spawn((
                         Name::new("Zombie"),
-                        Zombie {
-                            position,
-                            yaw,
-                            variant: (rng.next_u64() % 256) as u8,
-                        },
+                        Zombie::standing(position, yaw, (rng.next_u64() % 256) as u8),
                         Replicate::to_clients(NetworkTarget::All),
                     ))
                     .id();

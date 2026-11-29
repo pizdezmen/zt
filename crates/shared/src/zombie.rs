@@ -17,7 +17,7 @@ use bevy::prelude::*;
 use lightyear::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::movement::{BotInput, Character, Facing, Rest, SimPosition};
+use crate::movement::{BotInput, Character, Facing, Gait, MotionState, Rest, SimPosition};
 
 /// Сколько зомби можно поставить клавишами.
 pub const SPAWN_COUNTS: [u32; 4] = [1_000, 5_000, 10_000, 50_000];
@@ -25,12 +25,33 @@ pub const SPAWN_COUNTS: [u32; 4] = [1_000, 5_000, 10_000, 50_000];
 /// Плотность толпы: зомби на квадратный метр. Чем больше зомби, тем шире круг.
 pub const ZOMBIES_PER_SQUARE_METER: f32 = 0.5;
 
-/// Зомби: где стоит, куда смотрит и какая у него модель (номер в `zombies.glb`).
+/// Зомби: где стоит, куда смотрит, какая у него модель (номер в `zombies.glb`)
+/// и что делает (по этому клиент выбирает анимацию).
 #[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Zombie {
     pub position: Vec3,
     pub yaw: f32,
     pub variant: u8,
+    /// Идёт или бежит. `None` = стоит.
+    pub gait: Option<Gait>,
+    /// Ноги не на земле (падает).
+    pub airborne: bool,
+    /// Скорость по горизонтали, м/с.
+    pub speed: f32,
+}
+
+impl Zombie {
+    /// Новый зомби, который стоит.
+    pub fn standing(position: Vec3, yaw: f32, variant: u8) -> Self {
+        Self {
+            position,
+            yaw,
+            variant,
+            gait: None,
+            airborne: false,
+            speed: 0.0,
+        }
+    }
 }
 
 /// Тело зомби на сервере: персонаж, которого двигает сервер.
@@ -56,22 +77,39 @@ const VIEW_MOVE_EPS: f32 = 0.001;
 /// То же для поворота, рад.
 const VIEW_TURN_EPS: f32 = 0.001;
 
-/// Переносит место и взгляд тела в [`Zombie`], который видят клиенты.
-/// Пишет только когда что-то заметно поменялось: стоящий зомби по сети не идёт.
+/// С какого времени в воздухе зомби считается падающим, с. Короткие подлёты
+/// на кочках не считаем, как и у игрока.
+const AIRBORNE_AFTER: f32 = 0.25;
+/// Насколько должна поменяться скорость, чтобы клиентам ушла новая, м/с.
+const VIEW_SPEED_EPS: f32 = 0.05;
+
+/// Переносит место, взгляд и движение тела в [`Zombie`], который видят
+/// клиенты. Пишет только когда что-то заметно поменялось: стоящий зомби по
+/// сети не идёт.
 pub fn sync_zombie_views(
-    bodies: Query<(&ZombieBody, &SimPosition, &Facing), Changed<SimPosition>>,
+    bodies: Query<(&ZombieBody, &SimPosition, &Facing, &MotionState), Changed<SimPosition>>,
     mut views: Query<&mut Zombie>,
 ) {
-    for (body, position, facing) in &bodies {
+    for (body, position, facing, state) in &bodies {
         let Ok(mut view) = views.get_mut(body.view) else {
             continue;
         };
         let yaw = yaw_of(facing.0);
         let turn = (yaw - view.yaw + core::f32::consts::PI).rem_euclid(core::f32::consts::TAU)
             - core::f32::consts::PI;
-        if view.position.distance(position.0) > VIEW_MOVE_EPS || turn.abs() > VIEW_TURN_EPS {
+        let gait = state.moving.map(|(gait, _)| gait);
+        let airborne = state.air_time > AIRBORNE_AFTER;
+        if view.position.distance(position.0) > VIEW_MOVE_EPS
+            || turn.abs() > VIEW_TURN_EPS
+            || view.gait != gait
+            || view.airborne != airborne
+            || (view.speed - state.speed).abs() > VIEW_SPEED_EPS
+        {
             view.position = position.0;
             view.yaw = yaw;
+            view.gait = gait;
+            view.airborne = airborne;
+            view.speed = state.speed;
         }
     }
 }

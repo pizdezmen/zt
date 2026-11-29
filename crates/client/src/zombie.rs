@@ -12,6 +12,11 @@
 //!
 //! Ещё один пробный зомби стоит в 5 м от места появления и по очереди
 //! показывает клипы: стоит, идёт, бежит. Он только у этого клиента.
+//!
+//! Зомби с сервера берут клип по тому, что делают (стоит, идёт, бежит,
+//! см. [`Zombie`]), скорость клипа подстраивается под скорость тела, как у
+//! игрока. Ноги встают на землю IK (см. `foot_ik.rs`), у всех зомби, и у
+//! пробного тоже. Падающий зомби показывает `idle`: клипа падения у зомби нет.
 
 use std::time::Duration;
 
@@ -19,8 +24,10 @@ use bevy::prelude::*;
 use bevy::world_serialization::WorldInstanceReady;
 use lightyear::prelude::{Client, MessageSender};
 use shared::terrain::Terrain;
+use shared::{Gait, MoveDir, Stance, move_speed};
 use shared::zombie::{SPAWN_COUNTS, SpawnZombies, Zombie, ZombieChannel};
 
+use crate::foot_ik::{FootIkRig, Skeleton};
 use crate::net::GameState;
 
 pub const ZOMBIE_MODEL: &str = "characters/zombies.glb";
@@ -47,6 +54,8 @@ impl Plugin for ZombiePlugin {
                         .run_if(resource_exists::<ZombieAssets>),
                     attach_animations.run_if(resource_exists::<ZombieAssets>),
                     cycle_test_clips.run_if(resource_exists::<ZombieAssets>),
+                    drive_animations.run_if(resource_exists::<ZombieAssets>),
+                    follow_server,
                     request_zombies.run_if(in_state(GameState::InGame)),
                 ),
             )
@@ -62,8 +71,27 @@ struct ZombieGltf(Handle<Gltf>);
 struct ZombieAssets {
     scenes: Vec<(String, Handle<WorldAsset>)>,
     graph: Handle<AnimationGraph>,
-    /// Узлы графа в порядке [`CLIPS`].
+    /// Узлы графа, какие нашлись, в порядке [`CLIPS`].
     clips: Vec<AnimationNodeIndex>,
+    /// Узел каждого клипа из [`CLIPS`] по его номеру (`None` = клипа нет).
+    by_clip: [Option<AnimationNodeIndex>; CLIPS.len()],
+}
+
+/// Номера клипов в [`CLIPS`].
+const IDLE: usize = 0;
+const WALK: usize = 1;
+const RUN: usize = 2;
+
+/// Имя дочерней сущности с моделью зомби.
+const MODEL_NAME: &str = "ZombieModel";
+
+/// Висит на `AnimationPlayer` модели зомби с сервера.
+#[derive(Component)]
+struct ZombieAnimator {
+    /// Сущность с [`Zombie`].
+    owner: Entity,
+    /// Какой клип играет (номер в [`CLIPS`]).
+    clip: usize,
 }
 
 /// Пробный зомби этого клиента.
@@ -113,10 +141,15 @@ fn prepare_assets(
         .collect();
     scenes.sort_by(|a, b| a.0.cmp(&b.0));
     let mut clips = Vec::new();
+    let mut by_clip = [None; CLIPS.len()];
     let mut graph = AnimationGraph::new();
-    for name in CLIPS {
-        match gltf.named_animations.get(name) {
-            Some(clip) => clips.push(graph.add_clip(clip.clone(), 1.0, graph.root)),
+    for (i, name) in CLIPS.iter().enumerate() {
+        match gltf.named_animations.get(*name) {
+            Some(clip) => {
+                let node = graph.add_clip(clip.clone(), 1.0, graph.root);
+                clips.push(node);
+                by_clip[i] = Some(node);
+            }
             None => warn!("В {ZOMBIE_MODEL} нет клипа {name}"),
         }
     }
@@ -125,6 +158,7 @@ fn prepare_assets(
         scenes,
         graph: graphs.add(graph),
         clips,
+        by_clip,
     });
 }
 
@@ -148,7 +182,8 @@ fn spawn_test_zombie(
     ));
 }
 
-/// Новым зомби (с сервера и пробному) добавляем модель.
+/// Новым зомби (с сервера и пробному) добавляем модель: дочернюю сущность,
+/// чтобы IK мог опускать её вместе с тазом.
 fn add_models(
     mut commands: Commands,
     assets: Res<ZombieAssets>,
@@ -158,32 +193,52 @@ fn add_models(
         return;
     }
     for (entity, zombie) in &zombies {
-        let (scene, transform) = match zombie {
-            Some(z) => (
-                &assets.scenes[z.variant as usize % assets.scenes.len()].1,
-                Some(
-                    Transform::from_translation(z.position)
-                        .with_rotation(Quat::from_rotation_y(z.yaw)),
-                ),
-            ),
-            None => (
+        let scene = match zombie {
+            Some(z) => &assets.scenes[z.variant as usize % assets.scenes.len()].1,
+            None => {
                 &assets
                     .scenes
                     .iter()
                     .find(|(name, _)| name == TEST_VARIANT)
                     .unwrap_or(&assets.scenes[0])
-                    .1,
-                None,
-            ),
+                    .1
+            }
         };
         let mut e = commands.entity(entity);
-        e.insert((HasModel, WorldAssetRoot(scene.clone())));
-        if let Some(t) = transform {
-            e.insert(t);
+        e.insert((
+            HasModel,
+            Visibility::default(),
+            FootIkRig {
+                model: MODEL_NAME,
+                skeleton: Skeleton::Synty,
+            },
+        ));
+        if let Some(z) = zombie {
+            e.insert(view_transform(z));
         }
-        if zombie.is_none() {
-            e.observe(mark_test_animator);
-        }
+        let test = zombie.is_none();
+        e.with_children(|parent| {
+            let mut model = parent.spawn((
+                Name::new(MODEL_NAME),
+                WorldAssetRoot(scene.clone()),
+                Transform::default(),
+            ));
+            if test {
+                model.observe(mark_test_animator);
+            }
+        });
+    }
+}
+
+/// Где и как повёрнут зомби (модель смотрит в +Z).
+fn view_transform(z: &Zombie) -> Transform {
+    Transform::from_translation(z.position).with_rotation(Quat::from_rotation_y(z.yaw))
+}
+
+/// Сервер сдвинул зомби: ставим модель туда же.
+fn follow_server(mut zombies: Query<(&Zombie, &mut Transform), (Changed<Zombie>, With<HasModel>)>) {
+    for (zombie, mut transform) in &mut zombies {
+        *transform = view_transform(zombie);
     }
 }
 
@@ -208,21 +263,68 @@ fn attach_animations(
     assets: Res<ZombieAssets>,
     mut players: Query<(Entity, &mut AnimationPlayer), Added<AnimationPlayer>>,
     parents: Query<&ChildOf>,
-    zombies: Query<(), Or<(With<Zombie>, With<TestZombie>)>>,
+    zombies: Query<Has<Zombie>, Or<(With<Zombie>, With<TestZombie>)>>,
 ) {
     let Some(&idle) = assets.clips.first() else {
         return;
     };
     for (entity, mut player) in &mut players {
-        if !parents.iter_ancestors(entity).any(|a| zombies.contains(a)) {
+        let Some((owner, from_server)) = parents
+            .iter_ancestors(entity)
+            .find_map(|a| zombies.get(a).ok().map(|s| (a, s)))
+        else {
             continue;
-        }
+        };
         let offset = (entity.index_u32() % 97) as f32 * 0.1;
-        player.play(idle).repeat().seek_to(offset);
-        commands.entity(entity).insert((
-            AnimationGraphHandle(assets.graph.clone()),
-            AnimationTransitions::new(),
-        ));
+        let mut transitions = AnimationTransitions::new();
+        transitions.play(&mut player, idle, Duration::ZERO).repeat().seek_to(offset);
+        let mut e = commands.entity(entity);
+        e.insert((AnimationGraphHandle(assets.graph.clone()), transitions));
+        if from_server {
+            e.insert(ZombieAnimator { owner, clip: IDLE });
+        }
+    }
+}
+
+/// Зомби с сервера: клип по тому, что он делает, скорость клипа по скорости
+/// тела, чтобы ноги не скользили.
+fn drive_animations(
+    assets: Res<ZombieAssets>,
+    zombies: Query<&Zombie>,
+    mut animators: Query<(&mut ZombieAnimator, &mut AnimationPlayer, &mut AnimationTransitions)>,
+) {
+    for (mut animator, mut player, mut transitions) in &mut animators {
+        let Ok(zombie) = zombies.get(animator.owner) else {
+            continue;
+        };
+        let gait = zombie.gait.filter(|_| !zombie.airborne);
+        let clip = match gait {
+            None => IDLE,
+            Some(Gait::Walk) => WALK,
+            Some(Gait::Run | Gait::Sprint) => RUN,
+        };
+        let Some(node) = assets.by_clip[clip] else {
+            continue;
+        };
+        if clip != animator.clip {
+            transitions
+                .play(&mut player, node, Duration::from_millis(250))
+                .repeat();
+            animator.clip = clip;
+        }
+        // Клипы зомби перенесены с клипов игрока, скорость шага у них та же.
+        let rate = match gait {
+            Some(gait) => {
+                // Бег и спринт на одном клипе бега.
+                let gait = if gait == Gait::Sprint { Gait::Run } else { gait };
+                let nominal = move_speed(Stance::Standing, gait, MoveDir::Forward);
+                (zombie.speed / nominal).clamp(0.5, 1.4)
+            }
+            None => 1.0,
+        };
+        if let Some(active) = player.animation_mut(node) {
+            active.set_speed(rate);
+        }
     }
 }
 

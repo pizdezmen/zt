@@ -949,4 +949,44 @@ mod tests {
         assert_eq!(state.moving, Some((Gait::Run, MoveDir::Forward)));
         assert!(start.z - pos(&app, e).z > 4.0, "прошёл мало");
     }
+
+    /// Пока зомби бежит, клиенты видят, что он бежит и с какой скоростью;
+    /// встал, видят, что стоит.
+    #[test]
+    fn zombie_view_follows_body() {
+        use crate::zombie::{Zombie, ZombieBody, sync_zombie_views};
+        let mut app = test_app();
+        app.add_systems(FixedPostUpdate, sync_zombie_views);
+        let p = Vec3::new(10.0, app.world().resource::<Terrain>().height(10.0, 100.0), 100.0);
+        let view = app.world_mut().spawn(Zombie::standing(p, 0.0, 3)).id();
+        let e = app
+            .world_mut()
+            .spawn((ZombieBody { view }, SimPosition(p)))
+            .id();
+        for _ in 0..5 {
+            app.update();
+        }
+        app.world_mut().get_mut::<BotInput>(e).unwrap().0 = PlayerInput {
+            move_dir: Vec2::new(0.0, -1.0),
+            aim: Some(Vec2::new(0.0, -1.0)),
+            ..default()
+        };
+        for _ in 0..30 {
+            app.update();
+        }
+        let z = *app.world().get::<Zombie>(view).unwrap();
+        assert_eq!(z.gait, Some(Gait::Run));
+        assert!(!z.airborne);
+        assert!((z.speed - 3.6).abs() < 0.2, "скорость {}", z.speed);
+        assert!(z.position.distance(pos(&app, e)) < 0.01);
+        assert_eq!(z.variant, 3);
+
+        app.world_mut().get_mut::<BotInput>(e).unwrap().0 = PlayerInput::default();
+        for _ in 0..30 {
+            app.update();
+        }
+        let z = *app.world().get::<Zombie>(view).unwrap();
+        assert_eq!(z.gait, None);
+        assert!(z.speed < 0.1, "скорость {}", z.speed);
+    }
 }
