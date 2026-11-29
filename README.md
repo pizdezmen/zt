@@ -50,6 +50,12 @@ blender --background --python tools/convert_mixamo.py -- mixamo assets/character
 Модель берётся из `Breathing Idle.fbx` (в нём есть меш), анимации из всех FBX в папке.
 Имя анимации = имя файла: `Crouched Walking.fbx` → `crouched_walking`.
 
+Высоту прыжка даёт физика, поэтому из клипов `jumping` и `running_jump` подъём тела убран (это делает `tools/jumps_in_place.py`, `convert_mixamo.py` вызывает его сам). Если `player.glb` собран раньше, достаточно один раз: `python tools/jumps_in_place.py assets/characters/player.glb`.
+
+## Физика
+
+Физика на Avian 0.8 (`crates/shared/src/physics.rs`). Земля в физике кусками по 32 м вокруг персонажей, поверхность совпадает с той, что на экране. Персонажа по миру двигает `MoveAndSlide` из Avian (невидимый объём тела, `crates/shared/src/movement.rs`): он стоит на земле, идёт вдоль склонов, по-настоящему прыгает и падает. Так же считается и на сервере, и в предсказании своего персонажа у клиента.
+
 ## Управление
 
 | Клавиша | Что делает |

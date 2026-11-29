@@ -6430,6 +6430,7 @@ dependencies = [
  "num-derive 0.5.1",
  "num-traits",
  "ordered-float",
+ "rayon",
  "rstar",
  "serde",
  "serde_arrays",
@@ -6460,6 +6461,7 @@ dependencies = [
  "num-derive 0.5.1",
  "num-traits",
  "ordered-float",
+ "rayon",
  "rstar",
  "serde",
  "serde_arrays",
@@ -7542,6 +7544,7 @@ dependencies = [
 name = "shared"
 version = "0.1.0"
 dependencies = [
+ "avian3d",
  "bevy",
  "lightyear",
  "miniz_oxide 0.8.9",

@@ -126,6 +126,7 @@ fn on_connected(
     trigger: On<Add<Connected>>,
     clients: Query<(&RemoteId, Has<HostClient>), With<ClientOf>>,
     players: Query<(), With<Player>>,
+    terrain: Option<Res<Terrain>>,
     mut commands: Commands,
 ) {
     let Ok((client_id, is_host)) = clients.get(trigger.entity) else {
@@ -139,7 +140,10 @@ fn on_connected(
     }
     // Ставим рядом друг с другом, а не в одну точку.
     let index = players.iter().count() as f32;
-    let position = Vec2::new(index * 1.5, 0.0);
+    let (x, z) = (index * 1.5, 0.0);
+    // Ставим на землю.
+    let y = terrain.as_ref().map_or(0.0, |t| t.height(x, z));
+    let position = Vec3::new(x, y, z);
     let entity = commands
         .spawn((
             Name::new("Player"),

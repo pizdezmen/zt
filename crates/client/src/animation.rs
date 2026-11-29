@@ -192,6 +192,13 @@ fn choose(state: &MotionState) -> Choice {
         return choice;
     }
 
+    // Падаем не в прыжке (сошли с обрыва и т.п.). Короткие подлёты на кочках
+    // не считаем, чтобы анимация не дёргалась.
+    if state.air_time > 0.25 {
+        choice.clip = "falling_idle";
+        return choice;
+    }
+
     let Some((gait, dir)) = state.moving else {
         choice.clip = match state.stance {
             Stance::Standing => "breathing_idle",

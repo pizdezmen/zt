@@ -9,7 +9,6 @@ use std::f32::consts::PI;
 use bevy::prelude::*;
 use lightyear::prelude::input::native::InputMarker;
 use lightyear::prelude::*;
-use shared::terrain::Terrain;
 use shared::{Facing, Player, PlayerInput, PreviousSim, SimPosition};
 
 pub const PLAYER_MODEL: &str = "characters/player.glb";
@@ -77,13 +76,12 @@ fn mark_local_player(
     }
 }
 
-/// Симуляция идёт тиками (64 в секунду), а кадров больше. Своего персонажа
+/// Симуляция идёт тиками (30 в секунду), а кадров больше. Своего персонажа
 /// рисуем между прошлым и текущим тиком, чтобы движение было плавным.
 /// Чужих lightyear уже плавно ведёт между пакетами с сервера.
-/// Высота всегда берётся из рельефа под ногами.
+/// Высоту (земля, прыжок, падение) считает физика, она уже в позиции.
 pub fn sync_transforms(
     fixed_time: Res<Time<Fixed>>,
-    terrain: Option<Res<Terrain>>,
     mut players: Query<
         (
             &mut Transform,
@@ -98,17 +96,12 @@ pub fn sync_transforms(
     let alpha = fixed_time.overstep_fraction();
     for (mut transform, position, previous, facing, interpolated) in &mut players {
         if interpolated {
-            transform.translation = to_xz(position.0);
+            transform.translation = position.0;
             transform.rotation = facing_rotation(facing.0);
         } else {
-            transform.translation = to_xz(previous.position.lerp(position.0, alpha));
+            transform.translation = previous.position.lerp(position.0, alpha);
             transform.rotation =
                 facing_rotation(previous.facing).slerp(facing_rotation(facing.0), alpha);
-        }
-        // Ноги на земле.
-        if let Some(terrain) = &terrain {
-            let p = transform.translation;
-            transform.translation.y = terrain.height(p.x, p.z);
         }
     }
 }

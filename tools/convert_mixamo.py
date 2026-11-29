@@ -7,7 +7,8 @@
 Модель (меш + скелет) берётся из BASE_FILE, анимации из всех остальных FBX.
 Каждая анимация получает имя по файлу: "Crouched Walking.fbx" -> "crouched_walking".
 Для клипов из IN_PLACE убирается горизонтальное смещение бёдер (root motion),
-чтобы персонажа двигал код, а не анимация.
+чтобы персонажа двигал код, а не анимация. В конце tools/jumps_in_place.py
+убирает из прыжков подъём вверх: высоту прыжка даёт физика.
 """
 import glob
 import os
@@ -120,6 +121,11 @@ def main(src: str, out: str):
         export_yup=True,
     )
     print("written", out, os.path.getsize(out), "bytes")
+
+    # Высоту прыжка даёт физика, из клипов прыжков подъём тела убираем.
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import jumps_in_place
+    jumps_in_place.main(out)
 
 
 if __name__ == "__main__":

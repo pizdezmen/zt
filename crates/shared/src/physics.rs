@@ -1,0 +1,208 @@
+//! Физика мира на Avian.
+//!
+//! Сейчас в мире Avian только земля: рельеф кусками ([`CHUNK_SIZE`]) как
+//! неподвижные коллайдеры-heightfield. Куски подгружаются вокруг персонажей,
+//! которых считает этот процесс (на сервере вокруг всех, у клиента вокруг
+//! своего), и убираются, когда рядом никого нет.
+//!
+//! Поверхность куска совпадает с [`TerrainData::height`] до миллиметра: те же
+//! точки поверхности через [`SURFACE_STEP`] и та же диагональ в каждой клетке.
+//! Поэтому сервер и клиент стоят на одной и той же земле, а картинка земли
+//! совпадает с тем, обо что персонаж спотыкается.
+
+use avian3d::parry::shape::{HeightField, HeightFieldCellStatus, HeightFieldFlags, SharedShape};
+use avian3d::parry::utils::Array2;
+use avian3d::prelude::*;
+use bevy::platform::collections::HashMap;
+use bevy::prelude::*;
+use lightyear::prelude::Interpolated;
+
+use crate::movement::{Player, SimPosition};
+use crate::terrain::{SURFACE_STEP, Terrain, TerrainData};
+
+/// Сторона куска земли в физике, м.
+pub const CHUNK_SIZE: f32 = 32.0;
+/// Клеток поверхности по стороне куска.
+const CHUNK_CELLS: i32 = (CHUNK_SIZE / SURFACE_STEP) as i32;
+/// Куски ближе этого расстояния до персонажа загружаются, м.
+const LOAD_RADIUS: f32 = 64.0;
+/// Куски дальше этого расстояния от всех персонажей убираются, м.
+/// Больше, чем `LOAD_RADIUS`, чтобы кусок не грузился и не убирался
+/// туда-сюда, когда персонаж ходит у границы.
+const UNLOAD_RADIUS: f32 = 112.0;
+
+/// Слои столкновений.
+#[derive(PhysicsLayer, Clone, Copy, Debug, Default)]
+pub enum GameLayer {
+    /// Неподвижный мир: земля, позже постройки, руды.
+    #[default]
+    World,
+    /// Тела персонажей.
+    Body,
+}
+
+pub struct WorldPhysicsPlugin;
+
+impl Plugin for WorldPhysicsPlugin {
+    fn build(&self, app: &mut App) {
+        // У выделенного сервера нет DefaultPlugins, а Avian нужны Transform.
+        if !app.is_plugin_added::<TransformPlugin>() {
+            app.add_plugins(TransformPlugin);
+        }
+        app.add_plugins(PhysicsPlugins::default())
+            .init_resource::<TerrainChunks>()
+            .add_systems(PreUpdate, stream_terrain_chunks);
+    }
+}
+
+/// Кусок земли в физике.
+#[derive(Component, Debug)]
+pub struct TerrainChunk(pub IVec2);
+
+/// Какие куски загружены, и для какого рельефа.
+#[derive(Resource, Default)]
+struct TerrainChunks {
+    loaded: HashMap<IVec2, Entity>,
+    /// Рельеф, из которого построены куски. Сменился мир = всё заново.
+    terrain: Option<Terrain>,
+}
+
+/// Номер куска, в котором лежит точка (X, Z).
+pub fn chunk_of(x: f32, z: f32) -> IVec2 {
+    IVec2::new(
+        (x / CHUNK_SIZE).floor() as i32,
+        (z / CHUNK_SIZE).floor() as i32,
+    )
+}
+
+/// Расстояние по горизонтали от точки до прямоугольника куска.
+fn distance_to_chunk(chunk: IVec2, x: f32, z: f32) -> f32 {
+    let min = chunk.as_vec2() * CHUNK_SIZE;
+    let max = min + Vec2::splat(CHUNK_SIZE);
+    let p = Vec2::new(x, z);
+    (p - p.clamp(min, max)).length()
+}
+
+/// Коллайдер куска и его центр в мире.
+pub fn chunk_collider(terrain: &TerrainData, chunk: IVec2) -> (Collider, Vec3) {
+    let n = CHUNK_CELLS as usize + 1;
+    let ix0 = chunk.x * CHUNK_CELLS;
+    let iz0 = chunk.y * CHUNK_CELLS;
+    // У parry строки идут по Z, столбцы по X.
+    let mut heights = Array2::zeros(n, n);
+    for row in 0..n {
+        for col in 0..n {
+            heights[(row, col)] = terrain.surface_point(ix0 + col as i32, iz0 + row as i32);
+        }
+    }
+    let mut field = HeightField::with_flags(
+        heights,
+        Vec3::new(CHUNK_SIZE, 1.0, CHUNK_SIZE),
+        HeightFieldFlags::FIX_INTERNAL_EDGES,
+    );
+    // Клетка делится диагональю от (x0, z0) к (x1, z1), как в `TerrainData::height`.
+    for status in field.cells_statuses_mut().data_mut() {
+        *status = HeightFieldCellStatus::ZIGZAG_SUBDIVISION;
+    }
+    let center = (chunk.as_vec2() + Vec2::splat(0.5)) * CHUNK_SIZE;
+    (
+        Collider::from(SharedShape::new(field)),
+        Vec3::new(center.x, 0.0, center.y),
+    )
+}
+
+/// Подгружает куски земли вокруг персонажей и убирает лишние.
+fn stream_terrain_chunks(
+    terrain: Option<Res<Terrain>>,
+    players: Query<&SimPosition, (With<Player>, Without<Interpolated>)>,
+    mut chunks: ResMut<TerrainChunks>,
+    mut commands: Commands,
+) {
+    let same_world = match (&terrain, &chunks.terrain) {
+        (Some(now), Some(built)) => std::sync::Arc::ptr_eq(&now.0, &built.0),
+        (None, None) => true,
+        _ => false,
+    };
+    if !same_world {
+        for (_, entity) in chunks.loaded.drain() {
+            commands.entity(entity).despawn();
+        }
+        chunks.terrain = terrain.as_deref().cloned();
+    }
+    let Some(terrain) = terrain else { return };
+
+    let positions: Vec<Vec3> = players.iter().map(|p| p.0).collect();
+
+    chunks.loaded.retain(|&chunk, entity| {
+        let keep = positions
+            .iter()
+            .any(|p| distance_to_chunk(chunk, p.x, p.z) <= UNLOAD_RADIUS);
+        if !keep {
+            commands.entity(*entity).despawn();
+        }
+        keep
+    });
+
+    let half = terrain.half_size();
+    let reach = (LOAD_RADIUS / CHUNK_SIZE).ceil() as i32;
+    for p in &positions {
+        let center = chunk_of(p.x, p.z);
+        for dz in -reach..=reach {
+            for dx in -reach..=reach {
+                let chunk = center + IVec2::new(dx, dz);
+                if chunks.loaded.contains_key(&chunk)
+                    || distance_to_chunk(chunk, p.x, p.z) > LOAD_RADIUS
+                {
+                    continue;
+                }
+                // За краем мира земли нет.
+                let min = chunk.as_vec2() * CHUNK_SIZE;
+                if min.x >= half || min.y >= half || min.x + CHUNK_SIZE <= -half || min.y + CHUNK_SIZE <= -half {
+                    continue;
+                }
+                let (collider, center) = chunk_collider(&terrain, chunk);
+                let entity = commands
+                    .spawn((
+                        Name::new("TerrainChunk"),
+                        TerrainChunk(chunk),
+                        RigidBody::Static,
+                        collider,
+                        CollisionLayers::new(GameLayer::World, LayerMask::ALL),
+                        Transform::from_translation(center),
+                    ))
+                    .id();
+                chunks.loaded.insert(chunk, entity);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terrain::{TerrainSettings, generate};
+
+    /// Поверхность куска в физике совпадает с `height`.
+    #[test]
+    fn chunk_matches_height() {
+        let terrain = generate(&TerrainSettings::new(7, 512));
+        for chunk in [IVec2::new(0, 0), IVec2::new(-2, 3), IVec2::new(4, -5)] {
+            let (collider, center) = chunk_collider(&terrain, chunk);
+            let base = chunk.as_vec2() * CHUNK_SIZE;
+            for (fx, fz) in [(0.3, 0.7), (0.71, 0.2), (0.5, 0.5), (0.05, 0.93), (0.999, 0.001)] {
+                let x = base.x + fx * CHUNK_SIZE;
+                let z = base.y + fz * CHUNK_SIZE;
+                let origin = Vec3::new(x, 500.0, z);
+                let hit = collider
+                    .cast_ray(center, Quat::IDENTITY, origin, Vec3::NEG_Y, 1000.0, true)
+                    .expect("луч должен попасть в землю");
+                let y = 500.0 - hit.0;
+                let expected = terrain.height(x, z);
+                assert!(
+                    (y - expected).abs() < 1e-3,
+                    "кусок {chunk}, точка ({x}, {z}): физика {y}, рельеф {expected}"
+                );
+            }
+        }
+    }
+}
