@@ -1,4 +1,4 @@
-//! Движение персонажа игрока.
+//! Движение персонажей: игрока и зомби, одним и тем же кодом.
 //!
 //! Позиция персонажа трёхмерная: [`SimPosition`] это точка между ступнями.
 //! По миру персонажа двигает Avian ([`MoveAndSlide`]): невидимый объём тела
@@ -199,8 +199,9 @@ pub struct PreviousSim {
     pub facing: Vec2,
 }
 
-/// Персонаж игрока. Создаёт его сервер, клиентам он приходит по сети.
-#[derive(Component, Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Персонаж: всё, что ходит по миру телом. Игрок и зомби это два вида
+/// персонажа, и двигает их один и тот же [`simulate_characters`].
+#[derive(Component, Default, Debug, Clone, Copy, PartialEq)]
 #[require(
     MotionState,
     Facing,
@@ -209,7 +210,33 @@ pub struct PreviousSim {
     PreviousSim,
     HandledPresses
 )]
+pub struct Character;
+
+/// Персонаж игрока. Создаёт его сервер, клиентам он приходит по сети.
+/// Ввод приходит от игрока по сети (`ActionState<PlayerInput>`).
+#[derive(Component, Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[require(Character)]
 pub struct Player;
+
+/// Ввод персонажа, которым управляет не человек, а сервер (зомби).
+/// Те же «кнопки», что у игрока: куда идти, куда смотреть, шагом или бегом.
+#[derive(Component, Default, Debug, Clone, PartialEq)]
+pub struct BotInput(pub PlayerInput);
+
+/// Сон персонажа: стоит на земле, никуда не жмёт и не движется. Такого можно
+/// не считать, результат тика был бы тем же самым. Просыпается, как только
+/// ему дали ввод. Есть только у тех, кому можно спать (у зомби, не у игрока).
+#[derive(Component, Default, Debug, Clone, Copy, PartialEq)]
+pub struct Rest {
+    pub asleep: bool,
+}
+
+impl BotInput {
+    /// Никуда не жмёт.
+    fn is_idle(&self) -> bool {
+        self.0.move_dir.length_squared() <= 0.01 && self.0.aim.is_none()
+    }
+}
 
 /// Скорость по позе, темпу и направлению, м/с.
 /// Подобрана под клипы Mixamo, чтобы ноги не скользили.
@@ -321,18 +348,21 @@ fn find_ground(
 }
 
 /// Один тик симуляции для всех персонажей, которых считает этот процесс:
-/// на сервере для всех, на клиенте только для своего (предсказание).
+/// на сервере для всех (игроки и зомби), на клиенте только для своего
+/// (предсказание).
 /// Чужих персонажей клиент не считает, они приходят с сервера (`Interpolated`).
 ///
 /// Ввод только читается. При откате lightyear прогоняет тики заново с тем же
 /// вводом, и результат получается тот же.
-pub fn simulate_players(
+pub fn simulate_characters(
     time: Res<Time>,
     terrain: Option<Res<Terrain>>,
     move_and_slide: MoveAndSlide,
-    mut players: Query<
+    mut characters: Query<
         (
-            &ActionState<PlayerInput>,
+            Option<&ActionState<PlayerInput>>,
+            Option<&BotInput>,
+            Option<&mut Rest>,
             &mut MotionState,
             &mut Facing,
             &mut Velocity,
@@ -340,7 +370,7 @@ pub fn simulate_players(
             &mut PreviousSim,
             &mut HandledPresses,
         ),
-        (With<Player>, Without<Interpolated>),
+        (With<Character>, Without<Interpolated>),
     >,
 ) {
     let dt = time.delta_secs();
@@ -349,10 +379,41 @@ pub fn simulate_players(
     }
     let config = MoveAndSlideConfig::default();
     let filter = body_filter();
-    for (input, mut state, mut facing, mut velocity, mut position, mut previous, mut handled) in
-        &mut players
+    for (
+        player_input,
+        bot_input,
+        mut rest,
+        mut state,
+        mut facing,
+        mut velocity,
+        mut position,
+        mut previous,
+        mut handled,
+    ) in &mut characters
     {
-        let input = &input.0;
+        // Ввод игрока или ввод от сервера. Нет ни того, ни другого: не считаем.
+        let input = match (player_input, bot_input) {
+            (Some(input), _) => &input.0,
+            (None, Some(input)) => &input.0,
+            (None, None) => continue,
+        };
+        let idle = bot_input.is_some_and(BotInput::is_idle);
+        if let Some(rest) = &mut rest {
+            if rest.asleep && idle {
+                // Спит: стоит, где стоял. `PreviousSim` = нынешнее, чтобы
+                // картинка не дёргалась.
+                if previous.position != position.0 || previous.facing != facing.0 {
+                    *previous = PreviousSim {
+                        position: position.0,
+                        facing: facing.0,
+                    };
+                }
+                continue;
+            }
+            if rest.asleep {
+                rest.asleep = false;
+            }
+        }
         *previous = PreviousSim {
             position: position.0,
             facing: facing.0,
@@ -590,6 +651,18 @@ pub fn simulate_players(
         state.ground_up = below.map_or(Vec3::Y, |(normal, _)| *normal);
         state.moving = moving;
         state.speed = velocity.0.xz().length();
+
+        // Встал на землю и замер: засыпает до следующего ввода.
+        if let Some(rest) = &mut rest
+            && idle
+            && !airborne
+            && state.action.is_none()
+            && velocity.0.length_squared() < 1e-6
+        {
+            velocity.0 = Vec3::ZERO;
+            state.speed = 0.0;
+            rest.asleep = true;
+        }
     }
 }
 
@@ -653,7 +726,7 @@ mod tests {
             .insert_resource(Time::<Fixed>::from_hz(crate::TICK_HZ))
             .insert_resource(TimeUpdateStrategy::ManualDuration(crate::TICK_DURATION))
             .insert_resource(Terrain::new(generate(&TerrainSettings::new(31337, 512))))
-            .add_systems(FixedUpdate, simulate_players);
+            .add_systems(FixedUpdate, simulate_characters);
         // Avian доделывает настройку в `finish`, без `run` его надо вызвать самим.
         app.finish();
         app.cleanup();
@@ -784,5 +857,96 @@ mod tests {
             }
             assert_eq!(app.world().get::<MotionState>(e).unwrap().stance, expected);
         }
+    }
+
+    fn spawn_zombie(app: &mut App, x: f32, z: f32, lift: f32) -> Entity {
+        let y = app.world().resource::<Terrain>().height(x, z) + lift;
+        app.world_mut()
+            .spawn((
+                crate::zombie::ZombieBody { view: Entity::PLACEHOLDER },
+                SimPosition(Vec3::new(x, y, z)),
+            ))
+            .id()
+    }
+
+    /// Самое крутое место (но не круче 40°) на квадрате карты и его уклон.
+    fn steep_spot(app: &App) -> (Vec2, f32) {
+        let terrain = app.world().resource::<Terrain>();
+        let mut best = (Vec2::ZERO, 0.0f32);
+        for ix in -40..40 {
+            for iz in -40..40 {
+                let p = Vec2::new(ix as f32 * 5.0 + 0.3, iz as f32 * 5.0 + 0.7);
+                let d = 0.5;
+                let gx = (terrain.height(p.x + d, p.y) - terrain.height(p.x - d, p.y)) / (2.0 * d);
+                let gz = (terrain.height(p.x, p.y + d) - terrain.height(p.x, p.y - d)) / (2.0 * d);
+                let angle = Vec2::new(gx, gz).length().atan().to_degrees();
+                if angle < 40.0 && angle > best.1 {
+                    best = (p, angle);
+                }
+            }
+        }
+        best
+    }
+
+    /// Зомби ходит тем же кодом, что игрок: поставленный над землёй падает,
+    /// встаёт на землю и засыпает.
+    #[test]
+    fn zombie_falls_and_sleeps() {
+        let mut app = test_app();
+        let e = spawn_zombie(&mut app, 50.0, -40.0, 3.0);
+        let mut fell = false;
+        for _ in 0..60 {
+            app.update();
+            fell |= app.world().get::<MotionState>(e).unwrap().air_time > 0.3;
+        }
+        assert!(fell, "не было падения");
+        let p = pos(&app, e);
+        assert!((p.y - ground_under(&app, p)).abs() < 0.05, "не на земле: {p}");
+        assert!(app.world().get::<Rest>(e).unwrap().asleep, "не уснул");
+        assert_eq!(app.world().get::<Velocity>(e).unwrap().0, Vec3::ZERO);
+    }
+
+    /// Зомби на склоне стоит на месте и не съезжает.
+    #[test]
+    fn zombie_stands_on_slope() {
+        let mut app = test_app();
+        let (spot, angle) = steep_spot(&app);
+        assert!(angle > 5.0, "на карте нет склона: {angle}°");
+        let e = spawn_zombie(&mut app, spot.x, spot.y, 0.0);
+        app.update();
+        let start = pos(&app, e);
+        for _ in 0..90 {
+            app.update();
+        }
+        let p = pos(&app, e);
+        assert!(p.xz().distance(start.xz()) < 0.05, "съехал на склоне {angle}°: {start} -> {p}");
+        assert!((p.y - ground_under(&app, p)).abs() < 0.05, "не на земле: {p}");
+        assert!(app.world().get::<Rest>(e).unwrap().asleep, "не уснул");
+    }
+
+    /// Уснувший зомби просыпается от ввода и идёт, как игрок.
+    #[test]
+    fn zombie_wakes_on_input() {
+        let mut app = test_app();
+        let e = spawn_zombie(&mut app, 10.0, 100.0, 0.0);
+        for _ in 0..10 {
+            app.update();
+        }
+        assert!(app.world().get::<Rest>(e).unwrap().asleep);
+        let start = pos(&app, e);
+        app.world_mut().get_mut::<BotInput>(e).unwrap().0 = PlayerInput {
+            move_dir: Vec2::new(0.0, -1.0),
+            aim: Some(Vec2::new(0.0, -1.0)),
+            ..default()
+        };
+        for _ in 0..60 {
+            app.update();
+            let p = pos(&app, e);
+            assert!((p.y - ground_under(&app, p)).abs() < 0.05, "над землёй: {p}");
+        }
+        assert!(!app.world().get::<Rest>(e).unwrap().asleep);
+        let state = app.world().get::<MotionState>(e).unwrap();
+        assert_eq!(state.moving, Some((Gait::Run, MoveDir::Forward)));
+        assert!(start.z - pos(&app, e).z > 4.0, "прошёл мало");
     }
 }

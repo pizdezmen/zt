@@ -20,8 +20,8 @@ use lightyear::prelude::server::*;
 use lightyear::prelude::*;
 use shared::perf::{Part, PerfChannel, PerfReport};
 use shared::terrain::{PIECE_SIZE, Terrain, TerrainChannel, TerrainPiece};
-use shared::zombie::{self, SpawnZombies, Zombie};
-use shared::{PRIVATE_KEY, PROTOCOL_ID, Player, SimPosition};
+use shared::zombie::{self, SpawnZombies, Zombie, ZombieBody};
+use shared::{Facing, PRIVATE_KEY, PROTOCOL_ID, Player, SimPosition};
 
 /// Как часто сервер рассылает состояние мира клиентам.
 const SEND_INTERVAL: core::time::Duration = core::time::Duration::from_millis(50);
@@ -36,6 +36,7 @@ impl Plugin for GameServerPlugin {
             .add_observer(on_new_link)
             .add_observer(on_connected)
             .add_systems(Update, (upload_terrain, spawn_zombies))
+            .add_systems(FixedPostUpdate, zombie::sync_zombie_views)
             .add_systems(Update, send_perf.run_if(resource_changed::<PerfReport>));
     }
 }
@@ -217,7 +218,7 @@ fn on_connected(
 fn spawn_zombies(
     mut receivers: Query<(Entity, &mut MessageReceiver<SpawnZombies>), With<ClientOf>>,
     players: Query<(&SimPosition, &ControlledBy), With<Player>>,
-    zombies: Query<Entity, With<Zombie>>,
+    zombies: Query<(Entity, &ZombieBody)>,
     terrain: Option<Res<Terrain>>,
     mut seed: Local<u64>,
     mut commands: Commands,
@@ -225,10 +226,11 @@ fn spawn_zombies(
     for (client, mut receiver) in &mut receivers {
         for request in receiver.receive() {
             let wanted = request.count as usize;
-            let existing: Vec<Entity> = zombies.iter().collect();
+            let existing: Vec<(Entity, &ZombieBody)> = zombies.iter().collect();
             if existing.len() >= wanted {
-                for entity in &existing[wanted..] {
+                for (entity, body) in &existing[wanted..] {
                     commands.entity(*entity).despawn();
+                    commands.entity(body.view).despawn();
                 }
                 info!("Зомби: убрано {}, осталось {wanted}", existing.len() - wanted);
                 continue;
@@ -241,29 +243,38 @@ fn spawn_zombies(
             *seed += 1;
             let mut rng = zombie::Rng(*seed);
             let new = wanted - existing.len();
-            let batch: Vec<_> = (0..new)
-                .map(|_| {
-                    let mut p = zombie::random_in_circle(&mut rng, center, radius);
-                    // Не вплотную к игроку.
-                    if p.distance(center) < 3.0 {
-                        p = center + (p - center).normalize_or(Vec2::X) * 3.0;
-                    }
-                    if let Some(t) = &terrain {
-                        p = t.clamp_to_map(p);
-                    }
-                    let y = terrain.as_ref().map_or(0.0, |t| t.height(p.x, p.y));
-                    (
+            for _ in 0..new {
+                let mut p = zombie::random_in_circle(&mut rng, center, radius);
+                // Не вплотную к игроку.
+                if p.distance(center) < 3.0 {
+                    p = center + (p - center).normalize_or(Vec2::X) * 3.0;
+                }
+                if let Some(t) = &terrain {
+                    p = t.clamp_to_map(p);
+                }
+                let y = terrain.as_ref().map_or(0.0, |t| t.height(p.x, p.y));
+                let position = Vec3::new(p.x, y, p.y);
+                let yaw = rng.unit() * core::f32::consts::TAU;
+                // То, что видят клиенты.
+                let view = commands
+                    .spawn((
                         Name::new("Zombie"),
                         Zombie {
-                            position: Vec3::new(p.x, y, p.y),
-                            yaw: rng.unit() * core::f32::consts::TAU,
+                            position,
+                            yaw,
                             variant: (rng.next_u64() % 256) as u8,
                         },
                         Replicate::to_clients(NetworkTarget::All),
-                    )
-                })
-                .collect();
-            commands.spawn_batch(batch);
+                    ))
+                    .id();
+                // Тело на сервере.
+                commands.spawn((
+                    Name::new("ZombieBody"),
+                    ZombieBody { view },
+                    SimPosition(position),
+                    Facing(zombie::facing_of(yaw)),
+                ));
+            }
             info!("Зомби: поставлено {new}, всего {wanted}, круг радиусом {radius:.0} м");
         }
     }

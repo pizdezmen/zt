@@ -2,12 +2,22 @@
 //!
 //! Игрок нажимает клавишу (см. клиент, `zombie.rs`), клиент шлёт серверу
 //! [`SpawnZombies`] с нужным числом. Сервер ставит зомби вокруг этого игрока
-//! (или убирает лишних), каждый зомби это сущность с [`Zombie`], её lightyear
-//! передаёт всем клиентам. Пока зомби стоят на месте: поведения ещё нет.
+//! (или убирает лишних).
+//!
+//! Зомби на сервере это персонаж ([`Character`]) с телом, как игрок: его
+//! двигает тот же [`crate::simulate_characters`], он стоит на земле, падает с
+//! высоты, стоит на склоне. Кнопки за него жмёт сервер ([`BotInput`]), пока
+//! никуда: поведения ещё нет, так что зомби стоит и спит ([`Rest`]).
+//!
+//! Клиентам зомби пока идёт отдельной сущностью с [`Zombie`] (где стоит, куда
+//! смотрит, какая модель), её передаёт lightyear. Сервер обновляет её, когда
+//! тело сдвинулось ([`ZombieBody::view`]). Своим каналом зомби пойдут потом.
 
 use bevy::prelude::*;
 use lightyear::prelude::*;
 use serde::{Deserialize, Serialize};
+
+use crate::movement::{BotInput, Character, Facing, Rest, SimPosition};
 
 /// Сколько зомби можно поставить клавишами.
 pub const SPAWN_COUNTS: [u32; 4] = [1_000, 5_000, 10_000, 50_000];
@@ -21,6 +31,49 @@ pub struct Zombie {
     pub position: Vec3,
     pub yaw: f32,
     pub variant: u8,
+}
+
+/// Тело зомби на сервере: персонаж, которого двигает сервер.
+/// `view` это сущность с [`Zombie`], которую видят клиенты.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+#[require(Character, BotInput, Rest)]
+pub struct ZombieBody {
+    pub view: Entity,
+}
+
+/// Куда смотрит зомби (угол поворота модели) по взгляду персонажа.
+pub fn yaw_of(facing: Vec2) -> f32 {
+    facing.x.atan2(facing.y)
+}
+
+/// Взгляд персонажа по углу поворота модели.
+pub fn facing_of(yaw: f32) -> Vec2 {
+    Vec2::new(yaw.sin(), yaw.cos())
+}
+
+/// Насколько должно сдвинуться тело, чтобы клиентам ушло новое место, м.
+const VIEW_MOVE_EPS: f32 = 0.001;
+/// То же для поворота, рад.
+const VIEW_TURN_EPS: f32 = 0.001;
+
+/// Переносит место и взгляд тела в [`Zombie`], который видят клиенты.
+/// Пишет только когда что-то заметно поменялось: стоящий зомби по сети не идёт.
+pub fn sync_zombie_views(
+    bodies: Query<(&ZombieBody, &SimPosition, &Facing), Changed<SimPosition>>,
+    mut views: Query<&mut Zombie>,
+) {
+    for (body, position, facing) in &bodies {
+        let Ok(mut view) = views.get_mut(body.view) else {
+            continue;
+        };
+        let yaw = yaw_of(facing.0);
+        let turn = (yaw - view.yaw + core::f32::consts::PI).rem_euclid(core::f32::consts::TAU)
+            - core::f32::consts::PI;
+        if view.position.distance(position.0) > VIEW_MOVE_EPS || turn.abs() > VIEW_TURN_EPS {
+            view.position = position.0;
+            view.yaw = yaw;
+        }
+    }
 }
 
 /// Просьба клиента: пусть зомби на карте станет ровно `count`.
@@ -75,6 +128,14 @@ pub fn random_in_circle(rng: &mut Rng, center: Vec2, radius: f32) -> Vec2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn yaw_and_facing_agree() {
+        for yaw in [0.0f32, 0.5, 1.7, -2.9, 3.1] {
+            let back = yaw_of(facing_of(yaw));
+            assert!((back - yaw).abs() < 1e-5, "{yaw} -> {back}");
+        }
+    }
 
     #[test]
     fn points_stay_in_circle() {

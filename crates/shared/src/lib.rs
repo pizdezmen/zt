@@ -2,7 +2,7 @@
 //!
 //! Здесь нет графики и анимаций, этот крейт собирается и в выделенный сервер.
 //! Клиент каждый тик кладёт ввод в `ActionState<PlayerInput>` (см. [`input`]),
-//! lightyear шлёт его на сервер, а [`simulate_players`] в `FixedUpdate` двигает
+//! lightyear шлёт его на сервер, а [`simulate_characters`] в `FixedUpdate` двигает
 //! персонажа и выставляет [`MotionState`]. Клиент по `MotionState` выбирает анимацию.
 
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -54,6 +54,6 @@ impl Plugin for SharedPlugin {
                 PreUpdate,
                 terrain::receive_terrain.after(lightyear::prelude::MessageSystems::Receive),
             )
-            .add_systems(FixedUpdate, simulate_players);
+            .add_systems(FixedUpdate, simulate_characters);
     }
 }
