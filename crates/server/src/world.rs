@@ -77,8 +77,13 @@ struct WorldInfo<'a> {
     terrain: &'a TerrainSettings,
 }
 
+/// Папка `saves/`: рядом с exe у собранной игры, см. [`shared::data_dir`].
+pub fn saves_dir() -> PathBuf {
+    shared::data_dir().join(SAVES_DIR)
+}
+
 pub fn world_dir(name: &str) -> PathBuf {
-    Path::new(SAVES_DIR).join(name)
+    saves_dir().join(name)
 }
 
 /// Создаёт или загружает мир по флагам запуска и возвращает его рельеф.
@@ -178,7 +183,7 @@ struct TerrainBrief {
 
 /// Все миры в папке `saves/` (там, где есть рельеф), по имени.
 pub fn list_worlds() -> Vec<WorldSummary> {
-    let Ok(entries) = std::fs::read_dir(SAVES_DIR) else {
+    let Ok(entries) = std::fs::read_dir(saves_dir()) else {
         return Vec::new();
     };
     let mut worlds: Vec<WorldSummary> = entries
