@@ -3,7 +3,9 @@
 //! «Всегда сервер»:
 //! - одиночная игра: сервер живёт в этом же процессе, игрок подключается к нему
 //!   напрямую, без сети («host-client» в lightyear);
-//! - сетевая игра: подключаемся к выделенному серверу по UDP через netcode.
+//! - сетевая игра: подключаемся к выделенному серверу по UDP через netcode;
+//! - игра через Steam: если Steam открыт, одиночная игра принимает и друзей
+//!   через сеть Steam, а друг подключается по Steam ID (см. [`crate::steam`]).
 //!
 //! Плагины сервера и клиента lightyear стоят в игре всегда, а сами сервер и
 //! клиент (сущности) создаются, когда игрок выбрал в меню мир или адрес, и
@@ -16,8 +18,11 @@ use bevy::prelude::*;
 use lightyear::netcode::NetcodeClient;
 use lightyear::netcode::client_plugin::NetcodeConfig;
 use lightyear::prelude::client::*;
-use lightyear::prelude::server::{ClientOf, ServerPlugins, Start, Stop};
+use lightyear::prelude::server::{
+    ClientOf, ListenTarget, Server, ServerPlugins, Start, SteamEndpoint, Stop,
+};
 use lightyear::prelude::*;
+use ::server::world::WorldArgs;
 use ::server::{GameServerPlugin, TerrainFile, insert_terrain, spawn_local_server, world};
 use shared::terrain::{Terrain, TerrainDownload};
 use shared::vehicle::Vehicle;
@@ -25,9 +30,12 @@ use shared::{DEFAULT_PORT, PRIVATE_KEY, PROTOCOL_ID, Player, TICK_DURATION};
 
 use crate::player::LocalPlayer;
 use crate::settings::Settings;
+use crate::steam::{self, STEAM_PORT, Steam};
 
 /// Сколько ждать подключения к серверу.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Через Steam соединение идёт через его серверы и может собираться дольше.
+const STEAM_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Игра идёт или открыто главное меню.
 #[derive(States, Default, Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -43,13 +51,22 @@ pub enum Mode {
     Local(world::WorldArgs),
     /// Подключение к серверу по адресу.
     Connect(SocketAddr),
+    /// Подключение к игре друга через Steam, по его Steam ID.
+    Steam(u64),
 }
 
 impl Mode {
-    /// Флаги запуска: `--connect IP[:порт]`, `--world имя`, `--new-world имя ...`.
-    /// Без них игра открывает главное меню.
+    /// Флаги запуска: `--connect IP[:порт]`, `--connect-steam SteamID`,
+    /// `--world имя`, `--new-world имя ...`. Без них игра открывает главное меню.
     pub fn from_args() -> Result<Option<Self>, String> {
         let args: Vec<String> = std::env::args().skip(1).collect();
+        if let Some(i) = args.iter().position(|a| a == steam::CONNECT_FLAG) {
+            return args
+                .get(i + 1)
+                .and_then(|id| steam::parse_steam_id(id))
+                .map(|id| Some(Mode::Steam(id)))
+                .ok_or(format!("После {} нужен Steam ID друга", steam::CONNECT_FLAG));
+        }
         if let Some(i) = args.iter().position(|a| a == "--connect") {
             let addr = args.get(i + 1).ok_or(
                 "После --connect нужен адрес сервера, например 192.168.1.10:5000".to_string(),
@@ -95,7 +112,14 @@ pub struct Session {
     client: Entity,
     started: std::time::Instant,
     pub connected: bool,
+    /// Своя игра открыта для друзей через Steam.
+    pub steam_host: bool,
 }
+
+/// Открыть свою игру через Steam не вышло: до перезапуска игры одиночная
+/// игра идёт без Steam, как раньше.
+#[derive(Resource)]
+struct SteamHostFailed;
 
 /// Чем закончилась последняя попытка начать игру или почему игра прервалась.
 /// Меню показывает это игроку.
@@ -139,6 +163,7 @@ impl Command for StartGame {
                 start_connect(world, *addr);
                 Ok(())
             }
+            Mode::Steam(host) => start_steam(world, *host),
         };
         match result {
             Ok(()) => world
@@ -166,7 +191,25 @@ impl Command for LeaveGame {
 fn start_local(world: &mut World, args: &world::WorldArgs) -> Result<(), String> {
     let terrain = world::try_load_or_create(args)?;
     insert_terrain(world, terrain);
-    let server = spawn_local_server(world);
+    // Steam открыт: друзья тоже могут подключиться (через сеть Steam).
+    // Иначе сервер слушает только этот компьютер.
+    let steam_host = world.get_resource::<Steam>().map(|s| s.my_id);
+    let steam_host = steam_host.filter(|_| !world.contains_resource::<SteamHostFailed>());
+    let server = match steam_host {
+        Some(_) => world
+            .spawn((
+                Name::new("Server"),
+                Server::default(),
+                SteamEndpoint {
+                    target: ListenTarget::Peer {
+                        virtual_port: STEAM_PORT,
+                    },
+                    config: SessionConfig::default(),
+                },
+            ))
+            .id(),
+        None => spawn_local_server(world),
+    };
     let client = world
         .spawn((Client, Name::new("LocalClient"), LinkOf { endpoint: server }))
         .id();
@@ -182,7 +225,11 @@ fn start_local(world: &mut World, args: &world::WorldArgs) -> Result<(), String>
         client,
         started: std::time::Instant::now(),
         connected: false,
+        steam_host: steam_host.is_some(),
     });
+    if let Some(sockets) = world.get_resource::<SteamworksSockets>() {
+        steam::set_hosting(sockets, steam_host);
+    }
     let mut settings = world.resource_mut::<Settings>();
     if settings.last_world.as_deref() != Some(args.name.as_str()) {
         settings.last_world = Some(args.name.clone());
@@ -229,8 +276,46 @@ fn start_connect(world: &mut World, server_addr: SocketAddr) {
         client,
         started: std::time::Instant::now(),
         connected: false,
+        steam_host: false,
     });
     info!("Подключаюсь к {server_addr}");
+}
+
+/// Подключение к игре друга через сеть Steam.
+fn start_steam(world: &mut World, host: u64) -> Result<(), String> {
+    if !world.contains_resource::<Steam>() {
+        return Err("Steam не открыт. Открой Steam и перезапусти игру.".into());
+    }
+    if world.resource::<Steam>().my_id == host {
+        return Err("Это твой собственный Steam ID.".into());
+    }
+    world.insert_resource(PredictionManager::default());
+    let client = world
+        .spawn((
+            Name::new("Client"),
+            Client,
+            ReplicationReceiver,
+            SteamClientIo {
+                target: ConnectTarget::Peer {
+                    steam_id: SteamId::from_raw(host),
+                    virtual_port: STEAM_PORT,
+                },
+                config: SessionConfig::default(),
+            },
+        ))
+        .id();
+    world.trigger(Connect { entity: client });
+    world.flush();
+    world.insert_resource(Session {
+        mode: Mode::Steam(host),
+        server: None,
+        client,
+        started: std::time::Instant::now(),
+        connected: false,
+        steam_host: false,
+    });
+    info!("Подключаюсь через Steam к {host}");
+    Ok(())
 }
 
 /// Останавливает сервер и клиент, убирает всё, что относится к миру.
@@ -259,6 +344,11 @@ fn leave(world: &mut World) {
                 e.despawn();
             }
         }
+        if session.steam_host
+            && let Some(sockets) = world.get_resource::<SteamworksSockets>()
+        {
+            steam::set_hosting(sockets, None);
+        }
         info!("Игра остановлена");
     }
     world.remove_resource::<Terrain>();
@@ -285,13 +375,29 @@ fn watch_connection(
     if connected && !local_player.is_empty() && !session.connected {
         session.connected = true;
     }
-    let Mode::Connect(addr) = session.mode else {
-        return;
+    let (timeout, target) = match &session.mode {
+        Mode::Connect(addr) => (CONNECT_TIMEOUT, addr.to_string()),
+        Mode::Steam(_) => (STEAM_TIMEOUT, "другу через Steam".to_string()),
+        Mode::Local(args) => {
+            // Своя игра через Steam не открылась: играем без Steam.
+            if session.steam_host
+                && !session.connected
+                && session.started.elapsed() > STEAM_TIMEOUT
+            {
+                warn!("Не удалось открыть игру через Steam, играю без друзей");
+                commands.insert_resource(SteamHostFailed);
+                commands.queue(StartGame(Mode::Local(WorldArgs {
+                    create: false,
+                    ..args.clone()
+                })));
+            }
+            return;
+        }
     };
     let failed = if session.connected {
         disconnected.then(|| "Связь с сервером потеряна.".to_string())
-    } else if disconnected || session.started.elapsed() > CONNECT_TIMEOUT {
-        Some(format!("Не удалось подключиться к {addr}."))
+    } else if disconnected || session.started.elapsed() > timeout {
+        Some(format!("Не удалось подключиться к {target}."))
     } else {
         None
     };

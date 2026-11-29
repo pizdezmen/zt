@@ -9,6 +9,7 @@ use super::{
 };
 use crate::net::{Mode, Session, SessionError};
 use crate::settings::{Control, Settings};
+use crate::steam::Steam;
 
 const BG: Color = Color::srgb(0.08, 0.09, 0.11);
 const PANEL: Color = Color::srgba(0.05, 0.06, 0.08, 0.88);
@@ -90,6 +91,8 @@ struct Ctx<'a> {
     settings: &'a Settings,
     error: Option<&'a str>,
     session: Option<&'a Session>,
+    /// Мой Steam ID, если Steam открыт.
+    steam_id: Option<u64>,
     scroll: f32,
 }
 
@@ -103,6 +106,7 @@ pub fn rebuild(
     error: Res<SessionError>,
     session: Option<Res<Session>>,
     scroll: Res<MenuScroll>,
+    steam: Option<Res<Steam>>,
 ) {
     for root in &roots {
         commands.entity(root).despawn();
@@ -113,6 +117,7 @@ pub fn rebuild(
         settings: &settings,
         error: form.error.as_deref().or(error.0.as_deref()),
         session: session.as_deref(),
+        steam_id: steam.map(|s| s.my_id),
         scroll: scroll.0,
     };
     match *screen {
@@ -122,6 +127,7 @@ pub fn rebuild(
         Screen::NewWorld => new_world(&mut commands, &ctx),
         Screen::Multiplayer => multiplayer(&mut commands, &ctx),
         Screen::Pause => pause(&mut commands, &ctx),
+        Screen::Invite => invite(&mut commands, &ctx),
         Screen::Settings => settings_screen(&mut commands, &ctx, session.is_some()),
     }
 }
@@ -381,7 +387,8 @@ fn new_world(commands: &mut Commands, ctx: &Ctx) {
 
 fn multiplayer(commands: &mut Commands, ctx: &Ctx) {
     let connecting = ctx.session.and_then(|s| match s.mode {
-        Mode::Connect(addr) if !s.connected => Some(addr),
+        Mode::Connect(addr) if !s.connected => Some(format!("Подключение к {addr}…")),
+        Mode::Steam(_) if !s.connected => Some("Подключение к другу через Steam…".into()),
         _ => None,
     });
     full_screen(commands, BG).with_children(|root| {
@@ -391,7 +398,7 @@ fn multiplayer(commands: &mut Commands, ctx: &Ctx) {
             text_field(
                 c,
                 ctx,
-                "Адрес сервера",
+                "Адрес сервера или Steam ID друга",
                 Field::Address,
                 "например 192.168.1.10:5000",
             );
@@ -399,8 +406,8 @@ fn multiplayer(commands: &mut Commands, ctx: &Ctx) {
                 height: px(8),
                 ..default()
             });
-            if let Some(addr) = connecting {
-                label(c, ctx, format!("Подключение к {addr}…"), 18.0, DIM);
+            if let Some(text) = connecting {
+                label(c, ctx, text, 18.0, DIM);
                 menu_button(c, ctx, "Отмена", Act::Back);
             } else {
                 menu_button(c, ctx, "Подключиться", Act::Connect);
@@ -414,6 +421,71 @@ fn multiplayer(commands: &mut Commands, ctx: &Ctx) {
 // ---------- Пауза ----------
 
 fn pause(commands: &mut Commands, ctx: &Ctx) {
+    let steam_host = ctx.session.is_some_and(|s| s.steam_host);
+    side_panel(commands).with_children(|c| {
+        title(c, ctx, "Пауза");
+        menu_button(c, ctx, "Продолжить", Act::Resume);
+        if steam_host {
+            menu_button(c, ctx, "Пригласить друга (Steam)", Act::OpenInvite);
+        }
+        menu_button(c, ctx, "Настройки", Act::OpenSettings);
+        menu_button(c, ctx, "Главное меню", Act::MainMenu);
+        menu_button(c, ctx, "Выйти на рабочий стол", Act::Quit);
+    });
+}
+
+/// Пауза: друзья из Steam, кнопка у каждого, кто в сети.
+fn invite(commands: &mut Commands, ctx: &Ctx) {
+    side_panel(commands).with_children(|c| {
+        title(c, ctx, "Пригласить друга");
+        if let Some(id) = ctx.steam_id {
+            label(c, ctx, format!("Твой Steam ID: {id}"), 16.0, DIM);
+        }
+        let online: Vec<_> = ctx.form.friends.iter().filter(|f| f.online).collect();
+        if online.is_empty() {
+            label(c, ctx, "Нет друзей в сети.", 18.0, DIM);
+        }
+        c.spawn((
+            Scrollable,
+            ScrollPosition(Vec2::ZERO),
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(6),
+                max_height: vh(55),
+                overflow: Overflow::scroll_y(),
+                ..default()
+            },
+        ))
+        .with_children(|list| {
+            for friend in online {
+                list.spawn((
+                    Interaction::default(),
+                    Act::Invite(friend.id),
+                    ButtonColors::PLAIN,
+                    BackgroundColor(BUTTON),
+                    Node {
+                        height: px(40),
+                        padding: UiRect::horizontal(px(14)),
+                        align_items: AlignItems::Center,
+                        flex_shrink: 0.0,
+                        border_radius: BorderRadius::all(px(4)),
+                        ..default()
+                    },
+                ))
+                .with_children(|b| {
+                    b.spawn((Text::new(friend.name.clone()), ctx.font.text(18.0), TextColor(TEXT)));
+                });
+            }
+        });
+        if let Some(notice) = &ctx.form.notice {
+            label(c, ctx, notice.clone(), 18.0, ACCENT);
+        }
+        menu_button(c, ctx, "Назад", Act::Back);
+    });
+}
+
+/// Панель слева поверх игры (пауза и приглашение).
+fn side_panel<'a>(commands: &'a mut Commands) -> EntityCommands<'a> {
     commands
         .spawn((
             MenuRoot,
@@ -433,13 +505,6 @@ fn pause(commands: &mut Commands, ctx: &Ctx) {
             BackgroundColor(PANEL),
             GlobalZIndex(10),
         ))
-        .with_children(|c| {
-            title(c, ctx, "Пауза");
-            menu_button(c, ctx, "Продолжить", Act::Resume);
-            menu_button(c, ctx, "Настройки", Act::OpenSettings);
-            menu_button(c, ctx, "Главное меню", Act::MainMenu);
-            menu_button(c, ctx, "Выйти на рабочий стол", Act::Quit);
-        });
 }
 
 // ---------- Настройки ----------
