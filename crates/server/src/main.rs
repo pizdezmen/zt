@@ -15,7 +15,9 @@ fn main() {
 
     let mut app = App::new();
     app.add_plugins((
-        MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(TICK_DURATION)),
+        MinimalPlugins
+            .set(ScheduleRunnerPlugin::run_loop(TICK_DURATION))
+            .set(shared::server_task_pools()),
         LogPlugin::default(),
         StatesPlugin,
     ))
