@@ -22,7 +22,10 @@ use avian3d::prelude::SpatialQuery;
 use bevy::prelude::*;
 use lightyear::prelude::*;
 use serde::{Deserialize, Serialize};
+use shared::injuries::Injuries;
 use shared::inventory::Inventory;
+use shared::needs::{NEEDS_MAX, Needs};
+use shared::player_health::PlayerHealth;
 use shared::seat::Seated;
 use shared::terrain::Terrain;
 use shared::vehicle::{self, Vehicle, VehicleKind, VehicleState};
@@ -154,6 +157,55 @@ pub struct PlayerSave {
     /// или файл из версии, которая место не сохраняла).
     #[serde(default)]
     pub place: Option<PlayerPlace>,
+    /// Здоровье, сытость, вода и травмы. `None`: всё полное (новый игрок или
+    /// файл из версии без них).
+    #[serde(default)]
+    pub vitals: Option<SavedVitals>,
+}
+
+/// Здоровье, сытость, вода и травмы в файле игрока. Выносливость не
+/// сохраняется: она восстанавливается за секунды.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct SavedVitals {
+    pub health: f32,
+    pub food: f32,
+    pub water: f32,
+    #[serde(default)]
+    pub injuries: Injuries,
+}
+
+impl Default for SavedVitals {
+    fn default() -> Self {
+        Self::of(&PlayerHealth::default(), &Needs::default(), &Injuries::default())
+    }
+}
+
+impl SavedVitals {
+    pub fn of(health: &PlayerHealth, needs: &Needs, injuries: &Injuries) -> Self {
+        Self {
+            health: health.current,
+            food: needs.food,
+            water: needs.water,
+            injuries: *injuries,
+        }
+    }
+
+    /// Здоровье при входе. Сохранился мёртвым (так не бывает, но вдруг):
+    /// входит с полным.
+    pub fn health(&self) -> PlayerHealth {
+        let mut h = PlayerHealth::default();
+        if self.health > 0.0 {
+            h.current = self.health.min(h.max);
+        }
+        h
+    }
+
+    pub fn needs(&self) -> Needs {
+        Needs {
+            food: self.food.clamp(0.0, NEEDS_MAX),
+            water: self.water.clamp(0.0, NEEDS_MAX),
+        }
+    }
 }
 
 /// Где стоит игрок: ноги и куда смотрит.
@@ -189,7 +241,7 @@ pub fn load_player(dir: &Path, key: &str) -> PlayerSave {
     match ron::from_str::<Inventory>(&text) {
         Ok(inventory) => PlayerSave {
             inventory,
-            place: None,
+            ..default()
         },
         Err(e) => {
             error!("Не читается {}: {e}. Игрок начнёт заново.", path.display());
@@ -209,11 +261,12 @@ type PlayerToSave<'a> = (
     &'a SimPosition,
     &'a Facing,
     Option<&'a Seated>,
+    (Option<&'a PlayerHealth>, Option<&'a Needs>, Option<&'a Injuries>),
 );
 
 fn save_one(
     dir: &SaveDir,
-    (inv, key, position, facing, seated): &PlayerToSave,
+    (inv, key, position, facing, seated, (health, needs, injuries)): &PlayerToSave,
     vehicles: &Query<(&Vehicle, &VehicleState)>,
     spatial: &SpatialQuery,
     terrain: Option<&Terrain>,
@@ -230,6 +283,10 @@ fn save_one(
             position: place,
             facing: facing.0,
         }),
+        vitals: match (health, needs) {
+            (Some(h), Some(n)) => Some(SavedVitals::of(h, n, &injuries.copied().unwrap_or_default())),
+            _ => None,
+        },
     };
     if let Err(e) = save_player(&dir.players(), key, &save) {
         error!("Не удалось сохранить игрока {key}: {e}");
@@ -355,6 +412,15 @@ mod tests {
                 position: Vec3::new(120.5, 51.25, -33.0),
                 facing: Vec2::new(0.6, -0.8),
             }),
+            vitals: Some(SavedVitals {
+                health: 42.5,
+                food: 12.0,
+                water: 0.0,
+                injuries: Injuries {
+                    bleeding: true,
+                    fracture: false,
+                },
+            }),
         };
         save_player(&dir, "steam_1", &save).unwrap();
         assert_eq!(load_player(&dir, "steam_1"), save);
@@ -375,9 +441,36 @@ mod tests {
             load_player(&dir, "host"),
             PlayerSave {
                 inventory: inv,
-                place: None
+                place: None,
+                vitals: None,
             }
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_without_vitals_starts_full() {
+        let dir = temp_dir("novitals");
+        // Так файл выглядел до сохранения здоровья: инвентарь и место.
+        #[derive(Serialize)]
+        struct OldSave {
+            inventory: Inventory,
+            place: Option<PlayerPlace>,
+        }
+        let old = OldSave {
+            inventory: Inventory::default(),
+            place: Some(PlayerPlace {
+                position: Vec3::new(1.0, 2.0, 3.0),
+                facing: Vec2::X,
+            }),
+        };
+        write_ron(&dir.join("host.ron"), &old).unwrap();
+        let save = load_player(&dir, "host");
+        assert!(save.place.is_some());
+        let v = save.vitals.unwrap_or_default();
+        assert_eq!(v.health(), PlayerHealth::default());
+        assert_eq!(v.needs(), Needs::default());
+        assert_eq!(v.injuries, Injuries::default());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

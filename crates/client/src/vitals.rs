@@ -2,8 +2,11 @@
 //! сверху здоровье ([`HealthRow`], строку туда ставит `health_bar`),
 //! ниже выносливость с числом, под ней сытость и вода короткими полосами.
 //!
-//! Здесь же «съесть или выпить»: с едой или водой в руках кнопка удара
-//! шлёт серверу [`Consume`] (нажатие ловит `input`, см. [`ConsumePressed`]).
+//! Над панелью плашки травм (кровотечение, перелом), если они есть.
+//!
+//! Здесь же «использовать вещь»: с едой, водой, бинтом или аптечкой в руках
+//! кнопка удара шлёт серверу [`Consume`] (нажатие ловит `input`, см.
+//! [`ConsumePressed`]).
 
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
@@ -11,7 +14,9 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use lightyear::prelude::*;
 use shared::inventory::{ItemCatalog, ItemDef};
 use shared::inventory_net::{InventoryChannel, MyInventory};
-use shared::needs::{Consume, MyNeeds, NEEDS_MAX, STAMINA_MAX, Stamina, consumable};
+use shared::injuries::{Injuries, Injury};
+use shared::needs::{Consume, MyNeeds, NEEDS_MAX, Needs, STAMINA_MAX, Stamina, consumable, worth_using};
+use shared::player_health::PlayerHealth;
 
 use crate::focus::Focus;
 use crate::player::LocalPlayer;
@@ -27,6 +32,9 @@ pub const STAMINA_COLOR: Color = Color::srgb(0.84, 0.71, 0.24);
 const WINDED_COLOR: Color = Color::srgb(0.55, 0.47, 0.2);
 pub const FOOD_COLOR: Color = Color::srgb(0.78, 0.53, 0.22);
 pub const WATER_COLOR: Color = Color::srgb(0.29, 0.6, 0.86);
+/// Плашки травм: рамка и значок.
+const BLEEDING_COLOR: Color = Color::srgb(0.85, 0.25, 0.22);
+const FRACTURE_COLOR: Color = Color::srgb(0.85, 0.8, 0.7);
 /// Цвет полосы здоровья (её рисует `health_bar`).
 pub const HEALTH_COLOR: Color = Color::srgb(0.78, 0.22, 0.2);
 
@@ -41,7 +49,7 @@ impl Plugin for VitalsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<VitalIcons>()
             .add_systems(Startup, spawn_panel)
-            .add_systems(Update, (send_consume, show_panel, update_bars));
+            .add_systems(Update, (send_consume, show_panel, update_bars, update_chips));
     }
 }
 
@@ -73,6 +81,7 @@ pub struct VitalIcons {
     pub bolt: Handle<Image>,
     pub food: Handle<Image>,
     pub drop: Handle<Image>,
+    pub bone: Handle<Image>,
 }
 
 impl FromWorld for VitalIcons {
@@ -83,6 +92,7 @@ impl FromWorld for VitalIcons {
             bolt: images.add(icon_image(&BOLT)),
             food: images.add(icon_image(&FOOD)),
             drop: images.add(icon_image(&DROP)),
+            bone: images.add(icon_image(&BONE)),
         }
     }
 }
@@ -91,18 +101,21 @@ impl FromWorld for VitalIcons {
 #[derive(Resource, Default)]
 pub struct ConsumePressed(pub bool);
 
-/// Еда или вода в руках.
+/// Еда, вода или лекарство в руках.
 pub fn food_in_hands<'a>(mine: &MyInventory, catalog: &'a ItemCatalog) -> Option<&'a ItemDef> {
     let stack = mine.0.as_ref()?.in_hands()?;
     catalog.get(stack.item).filter(|d| consumable(d))
 }
 
-/// Есть ли смысл съесть эту вещь (по последним числам от сервера).
+/// Есть ли смысл использовать вещь (по последним числам от сервера).
 /// Окончательно решает сервер.
-pub fn wants(needs: &MyNeeds, def: Option<&ItemDef>) -> bool {
-    let Some(def) = def else { return false };
-    let Some(n) = needs.0 else { return true };
-    (def.food > 0.0 && (n.food as f32) < NEEDS_MAX) || (def.water > 0.0 && (n.water as f32) < NEEDS_MAX)
+pub fn wants(needs: &MyNeeds, health: Option<&PlayerHealth>, injuries: Option<&Injuries>, def: &ItemDef) -> bool {
+    let needs = needs.0.map_or(Needs::default(), |n| Needs {
+        food: n.food as f32,
+        water: n.water as f32,
+    });
+    // Пока сервер ничего не прислал, пусть решает он.
+    worth_using(def, &needs, health, injuries)
 }
 
 pub fn send_consume(
@@ -128,17 +141,40 @@ pub fn spawn_panel(mut commands: Commands, font: Res<UiFont>, icons: Res<VitalIc
                 left: px(16),
                 bottom: px(16),
                 flex_direction: FlexDirection::Column,
-                row_gap: px(10),
-                padding: UiRect::axes(px(14), px(12)),
-                border: UiRect::all(px(1)),
-                border_radius: BorderRadius::all(px(6)),
+                align_items: AlignItems::FlexStart,
+                row_gap: px(8),
                 ..default()
             },
-            BackgroundColor(PANEL),
-            BorderColor::all(LINE),
             Visibility::Hidden,
         ))
-        .with_children(|p| {
+        .with_children(|root| {
+            // Плашки травм (заполняет `update_chips`).
+            root.spawn((
+                InjuryChips,
+                Node {
+                    flex_direction: FlexDirection::Row,
+                    column_gap: px(6),
+                    ..default()
+                },
+            ));
+            root.spawn((
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(10),
+                    padding: UiRect::axes(px(14), px(12)),
+                    border: UiRect::all(px(1)),
+                    border_radius: BorderRadius::all(px(6)),
+                    ..default()
+                },
+                BackgroundColor(PANEL),
+                BorderColor::all(LINE),
+            ))
+            .with_children(|p| panel_rows(p, &font, &icons));
+        });
+}
+
+fn panel_rows(p: &mut ChildSpawnerCommands, font: &UiFont, icons: &VitalIcons) {
+    {
             // Строка здоровья (её ставит `health_bar`).
             p.spawn((
                 HealthRow,
@@ -147,7 +183,7 @@ pub fn spawn_panel(mut commands: Commands, font: Res<UiFont>, icons: Res<VitalIc
                     ..default()
                 },
             ));
-            bar_row(p, &font, icons.bolt.clone(), STAMINA_COLOR, Fill::Stamina, StaminaNumber);
+            bar_row(p, font, icons.bolt.clone(), STAMINA_COLOR, Fill::Stamina, StaminaNumber);
             p.spawn(Node {
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
@@ -164,7 +200,61 @@ pub fn spawn_panel(mut commands: Commands, font: Res<UiFont>, icons: Res<VitalIc
                 icon(row, icons.drop.clone(), WATER_COLOR);
                 bar(row, SHORT_BAR, WATER_COLOR, Fill::Water);
             });
-        });
+    }
+}
+
+/// Ряд плашек травм над панелью.
+#[derive(Component)]
+struct InjuryChips;
+
+/// Плашки травм своего игрока: перестраиваются, когда травмы поменялись.
+fn update_chips(
+    mut commands: Commands,
+    font: Res<UiFont>,
+    icons: Res<VitalIcons>,
+    player: Query<&Injuries, With<LocalPlayer>>,
+    chips: Single<Entity, With<InjuryChips>>,
+    mut shown: Local<Option<Injuries>>,
+) {
+    let now = player.single().copied().unwrap_or_default();
+    if *shown == Some(now) {
+        return;
+    }
+    *shown = Some(now);
+    let mut row = commands.entity(*chips);
+    row.despawn_children();
+    row.with_children(|row| {
+        for injury in Injury::ALL.into_iter().filter(|&i| now.has(i)) {
+            let (image, color) = match injury {
+                Injury::Bleeding => (icons.drop.clone(), BLEEDING_COLOR),
+                Injury::Fracture => (icons.bone.clone(), FRACTURE_COLOR),
+            };
+            row.spawn((
+                Node {
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    column_gap: px(6),
+                    padding: UiRect::axes(px(10), px(5)),
+                    border: UiRect::all(px(1)),
+                    border_radius: BorderRadius::all(px(4)),
+                    ..default()
+                },
+                BackgroundColor(PANEL),
+                BorderColor::all(color),
+            ))
+            .with_children(|chip| {
+                chip.spawn((
+                    ImageNode::new(image).with_color(color),
+                    Node {
+                        width: px(16),
+                        height: px(16),
+                        ..default()
+                    },
+                ));
+                chip.spawn((Text::new(injury.label()), font.text(14.0), TextColor(TEXT)));
+            });
+        }
+    });
 }
 
 /// Строка «значок, длинная полоса, число», как у выносливости. `fill`
@@ -327,6 +417,20 @@ const FOOD: [Shape; 6] = [
 const DROP: [Shape; 2] = [
     Shape::Circle(Vec2::new(0.5, 0.64), 0.28),
     Shape::Poly(&[Vec2::new(0.5, 0.04), Vec2::new(0.25, 0.56), Vec2::new(0.75, 0.56)]),
+];
+
+/// Кость наискосок: палка и по два кружка на концах.
+const BONE: [Shape; 5] = [
+    Shape::Poly(&[
+        Vec2::new(0.22, 0.32),
+        Vec2::new(0.32, 0.22),
+        Vec2::new(0.78, 0.68),
+        Vec2::new(0.68, 0.78),
+    ]),
+    Shape::Circle(Vec2::new(0.16, 0.3), 0.12),
+    Shape::Circle(Vec2::new(0.3, 0.16), 0.12),
+    Shape::Circle(Vec2::new(0.84, 0.7), 0.12),
+    Shape::Circle(Vec2::new(0.7, 0.84), 0.12),
 ];
 
 impl Shape {
