@@ -3,7 +3,8 @@
 //!
 //! Сетки строятся вокруг камеры в пределах дальности видимости земли (не
 //! больше [`MAX_BUILD_PER_FRAME`] за кадр, чтобы не было рывков) и убираются,
-//! когда камера ушла далеко. Крыш пока нет.
+//! когда камера ушла далеко.
+//! Крыша плоская, видна всегда (и когда игрок внутри).
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -53,6 +54,7 @@ struct HouseMeshes {
 fn color(kind: BlockKind) -> [f32; 4] {
     let c = match kind {
         BlockKind::Wall => [0.80, 0.76, 0.68],
+        BlockKind::Roof => [0.36, 0.33, 0.31],
         BlockKind::Foundation | BlockKind::Ramp => [0.50, 0.49, 0.47],
         BlockKind::Floor(room) => match room {
             RoomKind::Kitchen => [0.62, 0.60, 0.55],

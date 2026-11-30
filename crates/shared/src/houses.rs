@@ -16,8 +16,8 @@ use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use lightyear::prelude::Interpolated;
 use worldgen::building::{
-    CELL, DOOR_WIDTH, Edge, FLOOR_THICKNESS, PieceKind, RoomKind, WALL_THICKNESS, generate_house,
-    pieces,
+    CELL, DOOR_WIDTH, Edge, FLOOR_THICKNESS, PieceKind, RoomKind, WALL_HEIGHT, WALL_THICKNESS,
+    generate_house, pieces,
 };
 use worldgen::plan::{PlanHouse, WorldPlan};
 
@@ -42,6 +42,10 @@ const RAMP_THICKNESS: f32 = 0.3;
 const RAMP_DIG: f32 = 0.6;
 /// Ниже этого порог не нужен, м.
 const RAMP_MIN_RISE: f32 = 0.05;
+/// Толщина плоской крыши, м.
+pub const ROOF_THICKNESS: f32 = 0.25;
+/// Крыша выступает за стены на столько, м.
+const ROOF_OVERHANG: f32 = 0.3;
 
 /// Из чего блок дома.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +54,8 @@ pub enum BlockKind {
     Wall,
     Foundation,
     Ramp,
+    /// Плоская крыша на стенах.
+    Roof,
 }
 
 /// Блок дома в координатах дома (x вдоль фасада, z вглубь, y от верха пола).
@@ -68,7 +74,8 @@ pub fn house_transform(house: &PlanHouse) -> Transform {
 }
 
 /// Все блоки дома: пол и стены из плана, фундамент под каждой клеткой до
-/// земли и пандус от входной двери вниз до земли.
+/// земли, плоская крыша над каждой клеткой (со свесом над внешними стенами)
+/// и пандус от входной двери вниз до земли.
 pub fn house_blocks(house: &PlanHouse, terrain: &TerrainData) -> Vec<Block> {
     let plan = generate_house(house.seed);
     let mut out: Vec<Block> = pieces(&plan)
@@ -103,6 +110,32 @@ pub fn house_blocks(house: &PlanHouse, terrain: &TerrainData) -> Vec<Block> {
                 kind: BlockKind::Foundation,
                 center: Vec3::new((x0 + x1) / 2.0, (bottom + top) / 2.0, (z0 + z1) / 2.0),
                 half: Vec3::new((x1 - x0) / 2.0, (top - bottom) / 2.0, (z1 - z0) / 2.0),
+                rotation: Quat::IDENTITY,
+            });
+            // Крыша над клеткой: у края дома со свесом.
+            let edge = |dx: i64, dz: i64| {
+                if out_side(dx, dz) {
+                    t + ROOF_OVERHANG
+                } else {
+                    0.0
+                }
+            };
+            let (x0, x1) = (
+                x as f32 * CELL - edge(-1, 0),
+                (x + 1) as f32 * CELL + edge(1, 0),
+            );
+            let (z0, z1) = (
+                z as f32 * CELL - edge(0, -1),
+                (z + 1) as f32 * CELL + edge(0, 1),
+            );
+            out.push(Block {
+                kind: BlockKind::Roof,
+                center: Vec3::new(
+                    (x0 + x1) / 2.0,
+                    WALL_HEIGHT + ROOF_THICKNESS / 2.0,
+                    (z0 + z1) / 2.0,
+                ),
+                half: Vec3::new((x1 - x0) / 2.0, ROOF_THICKNESS / 2.0, (z1 - z0) / 2.0),
                 rotation: Quat::IDENTITY,
             });
         }
@@ -334,25 +367,31 @@ mod tests {
             let blocks = house_blocks(house, &terrain);
             let tf = house_transform(house);
             let collider = house_collider(&blocks);
-            // Луч сверху в центр первой комнаты попадает в пол на высоте пола.
+            // Центр первой комнаты: крыша и пол на своих высотах.
             let (cx, cz) = house.to_world(CELL / 2.0, CELL / 2.0);
             let gen_plan = generate_house(house.seed);
             if gen_plan.room_at(0, 0).is_some() {
-                let hit = collider
-                    .cast_ray(
-                        tf.translation,
-                        tf.rotation,
-                        Vec3::new(cx, house.floor + 5.0, cz),
-                        Vec3::NEG_Y,
-                        100.0,
-                        true,
-                    )
-                    .expect("луч в пол");
+                // Сверху луч упирается в крышу, изнутри (с 1 м над полом) в пол.
+                let ray = |y: f32| {
+                    collider
+                        .cast_ray(
+                            tf.translation,
+                            tf.rotation,
+                            Vec3::new(cx, y, cz),
+                            Vec3::NEG_Y,
+                            100.0,
+                            true,
+                        )
+                        .map(|h| y - h.0)
+                };
+                let roof_top = house.floor + WALL_HEIGHT + ROOF_THICKNESS;
+                let top = ray(house.floor + 10.0).expect("луч в крышу");
                 assert!(
-                    (hit.0 - 5.0).abs() < 1e-3,
-                    "пол на {}",
-                    house.floor + 5.0 - hit.0
+                    (top - roof_top).abs() < 1e-3,
+                    "крыша на {top}, ждали {roof_top}"
                 );
+                let floor = ray(house.floor + 1.0).expect("луч в пол");
+                assert!((floor - house.floor).abs() < 1e-3, "пол на {floor}");
             }
             for b in blocks.iter().filter(|b| b.kind == BlockKind::Ramp) {
                 ramps += 1;
