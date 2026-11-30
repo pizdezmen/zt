@@ -12,6 +12,7 @@ use lightyear::prelude::server::*;
 use lightyear::prelude::*;
 use shared::zombie::ZombieBody;
 
+use crate::population::{self, Population};
 use crate::zombie_brain::ZombieMind;
 use shared::zombie_net::{
     ENTRIES_PER_MESSAGE, ENTRY_BYTES, LEFT_PER_MESSAGE, REFRESH_SECS, REPEATS,
@@ -75,6 +76,7 @@ pub fn send_zombies(
         With<ClientOf>,
     >,
     mut kills: ResMut<ZombieKills>,
+    population: Option<Res<Population>>,
 ) {
     if !clock.timer.tick(time.delta()).just_finished() {
         return;
@@ -114,6 +116,29 @@ pub fn send_zombies(
 
         let mut visible = HashSet::new();
         let mut out: Vec<(u32, ZombieState)> = Vec::new();
+        let mut see = |id: u32, state: ZombieState| {
+            visible.insert(id);
+            let send = match sync.sent.get_mut(&id) {
+                None => {
+                    sync.sent.insert(id, (state, REPEATS));
+                    true
+                }
+                Some((last, repeats)) if *last != state => {
+                    *last = state;
+                    *repeats = REPEATS;
+                    true
+                }
+                Some((_, repeats)) if *repeats > 0 => {
+                    *repeats -= 1;
+                    true
+                }
+                // Не менялся: по очереди, раз в REFRESH_SECS.
+                Some(_) => (id.wrapping_add(seq)) % REFRESH_SENDS == 0,
+            };
+            if send {
+                out.push((id, state));
+            }
+        };
         for dz in -reach..=reach {
             for dx in -reach..=reach {
                 let Some(cell) = grid.get(&(home + IVec2::new(dx, dz))) else {
@@ -124,31 +149,24 @@ pub fn send_zombies(
                     if p.xz().distance(center.xz()) > ZOMBIE_VIEW_DISTANCE {
                         continue;
                     }
-                    visible.insert(id);
-                    let send = match sync.sent.get_mut(&id) {
-                        None => {
-                            sync.sent.insert(id, (state, REPEATS));
-                            true
+                    see(id, state);
+                }
+            }
+        }
+        // Зомби мира, которые сейчас записями: стоят на месте.
+        if let Some(population) = population.as_deref() {
+            let home = population::cell_of(center);
+            let reach = (ZOMBIE_VIEW_DISTANCE / population::CELL).ceil() as i32;
+            for dz in -reach..=reach {
+                for dx in -reach..=reach {
+                    for r in population.in_cell(home + IVec2::new(dx, dz)) {
+                        if r.feet.xz().distance(center.xz()) <= ZOMBIE_VIEW_DISTANCE {
+                            see(r.id, r.state);
                         }
-                        Some((last, repeats)) if *last != state => {
-                            *last = state;
-                            *repeats = REPEATS;
-                            true
-                        }
-                        Some((_, repeats)) if *repeats > 0 => {
-                            *repeats -= 1;
-                            true
-                        }
-                        // Не менялся: по очереди, раз в REFRESH_SECS.
-                        Some(_) => (id.wrapping_add(seq)) % REFRESH_SENDS == 0,
-                    };
-                    if send {
-                        out.push((id, state));
                     }
                 }
             }
         }
-
         // Убитые, которых игрок знал: сообщить несколько раз.
         for &id in &killed {
             if sync.sent.remove(&id).is_some() {

@@ -11,6 +11,7 @@ pub mod furniture;
 pub mod hydro;
 pub mod noise;
 pub mod plan;
+pub mod population;
 pub mod relief;
 pub mod roads;
 pub mod settlements;

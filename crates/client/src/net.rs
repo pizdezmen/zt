@@ -323,6 +323,7 @@ fn start_steam(world: &mut World, host: u64) -> Result<(), String> {
 fn leave(world: &mut World) {
     // Своя игра: сохранить мир, пока персонажи и машины на месте.
     ::server::saves::save_all(world);
+    ::server::population::forget(world);
     if let Some(session) = world.remove_resource::<Session>() {
         if world.get_entity(session.client).is_ok() {
             world.trigger(Disconnect {
