@@ -26,6 +26,8 @@
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::utils::Parallel;
+use shared::injuries::{Dice, Injuries};
+use shared::needs::Needs;
 use shared::player_health::{self, PlayerHealth};
 use shared::seat::Seated;
 use shared::terrain::{Plan, Terrain};
@@ -200,10 +202,11 @@ fn think(
     time: Res<Time>,
     mut tick: Local<u32>,
     mut hits: Local<Parallel<Vec<Entity>>>,
+    mut dice: Local<Dice>,
     mut chasing: Local<Parallel<Vec<Entity>>>,
     fields: Res<zombie_nav::NavFields>,
     mut chased: ResMut<zombie_nav::Chased>,
-    mut players: Query<(Entity, &SimPosition, &mut PlayerHealth, Has<Seated>), With<Player>>,
+    mut players: Query<(Entity, &SimPosition, &mut PlayerHealth, Has<Seated>, Option<&mut Injuries>), With<Player>>,
     mut zombies: Query<(&ZombieBody, &SimPosition, &mut BotInput, &mut ZombieMind), Without<Player>>,
 ) {
     let dt = time.delta_secs();
@@ -213,8 +216,8 @@ fn think(
     // Снимок игроков, которых можно бить: живые и не в машине.
     let targets: Vec<Target> = players
         .iter()
-        .filter(|(_, _, h, seated)| !h.is_dead() && !seated)
-        .map(|(entity, p, _, _)| Target { entity, feet: p.0 })
+        .filter(|(_, _, h, seated, _)| !h.is_dead() && !seated)
+        .map(|(entity, p, _, _, _)| Target { entity, feet: p.0 })
         .collect();
     let by_entity: HashMap<Entity, usize> =
         targets.iter().enumerate().map(|(i, t)| (t.entity, i)).collect();
@@ -284,27 +287,41 @@ fn think(
     chased.0.extend(chasing.drain());
 
     for entity in hits.drain() {
-        if let Ok((_, _, mut h, _)) = players.get_mut(entity)
-            && player_health::damage(&mut h, DAMAGE)
+        let Ok((_, _, mut h, _, injuries)) = players.get_mut(entity) else { continue };
+        // Удар может ранить: кровотечение или перелом (см. `injuries`).
+        if let Some(mut injuries) = injuries
+            && !h.is_dead()
         {
+            let (bleed, fracture) = (dice.roll(), dice.roll());
+            injuries.zombie_hit(bleed, fracture);
+        }
+        if player_health::damage(&mut h, DAMAGE) {
             info!("Игрок {entity:?} погиб");
         }
     }
 }
 
 /// Погибший игрок сразу появляется заново у места появления мира, с полным
-/// здоровьем. Сидящий в машине ждёт, пока выйдет (зомби в машине не бьют,
+/// здоровьем, сытый, напоенный и без травм. Сидящий в машине ждёт, пока выйдет (зомби в машине не бьют,
 /// так что пока так не бывает).
 #[allow(clippy::type_complexity)]
 fn respawn_dead(
     terrain: Option<Res<Terrain>>,
     plan: Option<Res<Plan>>,
     mut players: Query<
-        (&mut PlayerHealth, &mut SimPosition, &mut Velocity, &mut PreviousSim, &mut MotionState),
+        (
+            &mut PlayerHealth,
+            &mut SimPosition,
+            &mut Velocity,
+            &mut PreviousSim,
+            &mut MotionState,
+            Option<&mut Needs>,
+            Option<&mut Injuries>,
+        ),
         (With<Player>, Without<Seated>, Without<ZombieBody>),
     >,
 ) {
-    for (mut health, mut position, mut velocity, mut previous, mut state) in &mut players {
+    for (mut health, mut position, mut velocity, mut previous, mut state, needs, injuries) in &mut players {
         if !health.is_dead() {
             continue;
         }
@@ -319,6 +336,12 @@ fn respawn_dead(
             deaths: health.deaths.wrapping_add(1),
             ..*health
         };
+        if let Some(mut needs) = needs {
+            *needs = Needs::default();
+        }
+        if let Some(mut injuries) = injuries {
+            *injuries = Injuries::default();
+        }
     }
 }
 
