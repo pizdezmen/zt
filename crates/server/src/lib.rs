@@ -6,8 +6,10 @@
 //! подключившемуся, создаёт ему персонажа, ставит машину, сажает в неё и
 //! высаживает, считает движение по вводу от клиентов и рассылает результат всем.
 
+pub mod changes;
 pub mod dev;
 pub mod inventory;
+pub mod saves;
 pub mod weapon;
 pub mod world;
 pub mod zombie_net;
@@ -39,7 +41,12 @@ pub struct GameServerPlugin;
 impl Plugin for GameServerPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(ReplicationMetadata::new(SEND_INTERVAL))
-            .add_plugins((inventory::InventoryPlugin, weapon::WeaponPlugin, dev::DevPlugin))
+            .add_plugins((
+                inventory::InventoryPlugin,
+                weapon::WeaponPlugin,
+                dev::DevPlugin,
+                saves::SavesPlugin,
+            ))
             .add_observer(on_new_link)
             .add_observer(on_connected)
             .add_systems(Update, (upload_terrain, spawn_car))
@@ -200,7 +207,7 @@ fn on_connected(
     players: Query<(), With<Player>>,
     terrain: Option<Res<Terrain>>,
     plan: Option<Res<Plan>>,
-    saves: Option<Res<inventory::PlayerSaves>>,
+    saves: Option<Res<saves::SaveDir>>,
     mut commands: Commands,
 ) {
     let Ok((client_id, is_host)) = clients.get(trigger.entity) else {
@@ -213,20 +220,35 @@ fn on_connected(
         commands.entity(trigger.entity).insert(TerrainUpload { next: 0 });
     }
     commands.entity(trigger.entity).insert(zombie_net::ZombieSync::default());
-    // Ставим рядом друг с другом, а не в одну точку.
-    let index = players.iter().count() as f32;
-    let spawn = plan.as_ref().map_or((0.0, 0.0), |p| p.spawn);
-    let (x, z) = (spawn.0 + index * 1.5, spawn.1);
-    // Ставим на землю.
-    let y = terrain.as_ref().map_or(0.0, |t| t.height(x, z));
-    let position = Vec3::new(x, y, z);
-    let save_key = inventory::SaveKey::of(client_id, is_host);
-    let inv = inventory::starting_inventory(saves.as_deref(), &save_key);
+    let save_key = saves::SaveKey::of(client_id, is_host);
+    let saved = saves::starting_player(saves.as_deref(), &save_key);
+    let inv = saved.inventory;
+    let (position, facing) = match saved.place {
+        // Был здесь раньше: туда же, где ушёл (не ниже земли и не за краем).
+        Some(place) => {
+            let mut p = place.position;
+            if let Some(t) = terrain.as_ref() {
+                let xz = t.clamp_to_map(p.xz());
+                p = Vec3::new(xz.x, p.y.max(t.height(xz.x, xz.y)), xz.y);
+            }
+            (p, Facing(place.facing.normalize_or(Facing::default().0)))
+        }
+        None => {
+            // Ставим рядом друг с другом, а не в одну точку.
+            let index = players.iter().count() as f32;
+            let spawn = plan.as_ref().map_or((0.0, 0.0), |p| p.spawn);
+            let (x, z) = (spawn.0 + index * 1.5, spawn.1);
+            // Ставим на землю.
+            let y = terrain.as_ref().map_or(0.0, |t| t.height(x, z));
+            (Vec3::new(x, y, z), Facing::default())
+        }
+    };
     let entity = commands
         .spawn((
             Name::new("Player"),
             Player,
             SimPosition(position),
+            facing,
             HandledUse::default(),
             Outfit::of(&inv),
             inv,
@@ -293,6 +315,7 @@ const CAR_SPOT: Vec2 = Vec2::new(0.0, -8.0);
 /// свой игрок подключён к серверу напрямую и получает её как есть, без сети).
 fn spawn_car(
     vehicles: Query<(), With<Vehicle>>,
+    saved: Option<Res<saves::Vehicles>>,
     clients: Query<(&RemoteId, Has<HostClient>), (With<ClientOf>, With<Connected>)>,
     terrain: Option<Res<Terrain>>,
     plan: Option<Res<Plan>>,
@@ -308,6 +331,13 @@ fn spawn_car(
         Some((host, _)) => NetworkTarget::AllExceptSingle(host.0),
         None => NetworkTarget::All,
     };
+    // Мир уже сохранялся: машины там, где их оставили.
+    if let Some(saved) = saved.filter(|s| !s.0.is_empty()) {
+        for car in &saved.0 {
+            place_vehicle_at(&mut commands, interpolate.clone(), car.position, car.rotation);
+        }
+        return;
+    }
     let spawn = plan.as_ref().map_or(Vec2::ZERO, |p| Vec2::new(p.spawn.0, p.spawn.1));
     // Перёд машины смотрит в +X.
     place_vehicle(&mut commands, &terrain, interpolate, spawn + CAR_SPOT, -core::f32::consts::FRAC_PI_2);
@@ -326,7 +356,17 @@ pub fn place_vehicle(
     let spot = terrain.clamp_to_map(spot);
     // Чуть выше, чем стоит на колёсах (центр кузова ~1.2 м над землёй): падает на подвеску.
     let position = Vec3::new(spot.x, terrain.height(spot.x, spot.y) + 1.4, spot.y);
-    let rotation = Quat::from_rotation_y(yaw);
+    place_vehicle_at(commands, interpolate, position, Quat::from_rotation_y(yaw))
+}
+
+/// Поставить машину ровно сюда (центр кузова) и так повёрнутой. Например,
+/// там, где её оставили в прошлый раз.
+pub fn place_vehicle_at(
+    commands: &mut Commands,
+    interpolate: NetworkTarget,
+    position: Vec3,
+    rotation: Quat,
+) -> Entity {
     let entity = commands
         .spawn((
             Name::new("Vehicle"),
