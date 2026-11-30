@@ -14,6 +14,7 @@ pub mod saves;
 pub mod weapon;
 pub mod world;
 pub mod zombie_brain;
+pub mod zombie_nav;
 pub mod zombie_net;
 
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
