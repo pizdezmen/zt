@@ -217,7 +217,7 @@ pub struct Character;
 /// Персонаж игрока. Создаёт его сервер, клиентам он приходит по сети.
 /// Ввод приходит от игрока по сети (`ActionState<PlayerInput>`).
 #[derive(Component, Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[require(Character)]
+#[require(Character, crate::weapon::AimPose)]
 pub struct Player;
 
 /// Ввод персонажа, которым управляет не человек, а сервер (зомби).
@@ -465,6 +465,7 @@ fn step_character(
     let has_move = move_dir.length_squared() > 0.01;
     let sprinting = has_move
         && input.sprint
+        && !input.aiming
         && state.stance == Stance::Standing
         && state.action.is_none()
         && on_ground

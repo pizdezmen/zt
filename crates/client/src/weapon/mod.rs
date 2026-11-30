@@ -28,7 +28,7 @@ use shared::inventory_net::{MyInventory, Outfit};
 use shared::seat::Seated;
 use shared::obstacle::Obstacles;
 use shared::weapon::{
-    BULLET_MAX_TIME, Fire, GunDef, HitClaim, HitZone, MyWeaponStatus, Reload, ShotFired,
+    AimPose, BULLET_MAX_TIME, Fire, GunDef, HitClaim, HitZone, MyWeaponStatus, Reload, ShotFired,
     WeaponChannel, bullet_at, bullet_velocity, segment_hits_body, shot_newer,
 };
 use shared::zombie::{Rng, ZombieId};
@@ -46,14 +46,18 @@ mod ammo_text;
 mod effects;
 mod flight;
 mod hand;
+mod pose;
 
 use ammo_text::*;
 use effects::*;
 use flight::*;
 use hand::*;
+use pose::*;
 
 /// Дальше этого прицел не ищет, м.
 const AIM_RANGE: f32 = 300.0;
+/// Во сколько раз уже разброс, когда целится.
+const AIM_SPREAD: f32 = 0.5;
 /// Кость правой кисти у модели игрока (Mixamo).
 const HAND_BONE: &str = "mixamorig:RightHand";
 /// Где оружие лежит в кисти (в осях кости, метры модели) и как повёрнуто.
@@ -87,6 +91,13 @@ impl Plugin for WeaponPlugin {
                     (kick_slides, fade_flashes, move_particles),
                     update_ammo_text,
                 ),
+            )
+            .add_systems(
+                PostUpdate,
+                (find_arm_bones, find_gun_points, hold_pose)
+                    .chain()
+                    .after(TransformSystems::Propagate)
+                    .after(crate::foot_ik::FootIkSystems),
             )
             .add_systems(OnEnter(GameState::Menu), clear_flights);
     }
@@ -295,7 +306,9 @@ fn fire(
     ),
     window: Single<&Window>,
     camera: Single<(&Camera, &GlobalTransform), With<GameCamera>>,
-    player: Option<Single<(Entity, &GlobalTransform, Has<Seated>), With<LocalPlayer>>>,
+    player: Option<
+        Single<(Entity, &GlobalTransform, Has<Seated>, Option<&AimPose>), With<LocalPlayer>>,
+    >,
     muzzles: Query<(&Muzzle, &GlobalTransform)>,
     zombies: Query<(&ZombieId, &GlobalTransform)>,
     obstacles: Obstacles,
@@ -309,9 +322,10 @@ fn fire(
     assets: Option<Res<WeaponAssets>>,
     mut commands: Commands,
 ) {
-    let Some((me, body, seated)) = player.map(|p| *p) else {
+    let Some((me, body, seated, pose)) = player.map(|p| *p) else {
         return;
     };
+    let aiming = pose.is_some_and(|p| p.raised);
     let Some(assets) = assets else { return };
     // Не в меню и не в окне, и клик не тот, которым закрыли паузу.
     if !focus.hands_free() || seated {
@@ -375,28 +389,38 @@ fn fire(
         aim.y = muzzle.y;
     }
 
-    // Разброс: случайный наклон в конусе.
-    gun.next_shot = gun.next_shot.wrapping_add(1);
-    let shot = gun.next_shot;
+    // Разброс: каждая пуля (дробина) со случайным наклоном в конусе. Когда
+    // целится, конус вдвое уже.
+    let shot = gun.next_shot.wrapping_add(1);
+    let pellets = def.pellets.max(1);
+    gun.next_shot = shot.wrapping_add(pellets as u16 - 1);
     let mut rng = Rng(((shot as u64) << 32) ^ now.to_bits());
     let forward = (aim - muzzle).normalize_or(*body.forward());
-    let spread = def.spread.to_radians() * rng.unit().sqrt();
-    let turn = rng.unit() * core::f32::consts::TAU;
+    let cone = def.spread.to_radians() * if aiming { AIM_SPREAD } else { 1.0 };
     let side = forward.any_orthonormal_vector();
-    let dir =
-        (Quat::from_axis_angle(forward, turn) * Quat::from_axis_angle(side, spread) * forward)
-            .normalize();
+    let dirs: Vec<Vec3> = (0..pellets)
+        .map(|_| {
+            let spread = cone * rng.unit().sqrt();
+            let turn = rng.unit() * core::f32::consts::TAU;
+            (Quat::from_axis_angle(forward, turn) * Quat::from_axis_angle(side, spread) * forward)
+                .normalize()
+        })
+        .collect();
 
+    let fire = Fire {
+        shot,
+        origin: muzzle,
+        dirs,
+    };
     for mut sender in &mut senders {
-        sender.send::<WeaponChannel>(Fire {
-            shot,
-            origin: muzzle,
-            dir,
-        });
+        sender.send::<WeaponChannel>(fire.clone());
     }
-    gun.pending.push_back(shot);
+    gun.pending.push_back(fire.last_shot());
+    for (i, dir) in fire.dirs.iter().enumerate() {
+        let number = shot.wrapping_add(i as u16);
+        flights.0.push(Flight::new(muzzle, *dir, def, Some(number)));
+    }
     gun.next_allowed = now + 1.0 / def.rate as f64;
-    flights.0.push(Flight::new(muzzle, dir, def, Some(shot)));
     spawn_flash(&mut commands, &assets, muzzle);
     // Затвор своего оружия назад.
     for (mut slide, parent) in &mut slides {
@@ -424,9 +448,9 @@ fn receive_shots(
             let Some(gun) = catalog.get(shot.item).and_then(|d| d.gun.as_ref()) else {
                 continue;
             };
-            flights
-                .0
-                .push(Flight::new(shot.origin, shot.dir, gun, None));
+            for dir in &shot.dirs {
+                flights.0.push(Flight::new(shot.origin, *dir, gun, None));
+            }
             spawn_flash(&mut commands, &assets, shot.origin);
         }
     }

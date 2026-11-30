@@ -158,7 +158,7 @@ fn handle_fire(
         for fire in shots {
             // Номер разобран при любом исходе: клиент перестаёт считать этот
             // выстрел своим и видит патроны, как их считает сервер.
-            gunner.last_shot = fire.shot;
+            gunner.last_shot = fire.last_shot();
             let Some((item, gun)) = gun_in_hands(&inv, &catalog) else {
                 continue;
             };
@@ -169,8 +169,11 @@ fn handle_fire(
                 && gunner.next_allowed <= now + RATE_SLACK
                 && fire.origin.is_finite()
                 && fire.origin.distance(shoulder) <= MUZZLE_REACH
-                && fire.dir.is_finite()
-                && (fire.dir.length() - 1.0).abs() < 0.01;
+                && fire.dirs.len() == gun.pellets.max(1) as usize
+                && fire
+                    .dirs
+                    .iter()
+                    .all(|d| d.is_finite() && (d.length() - 1.0).abs() < 0.01);
             if !ok {
                 debug!("Выстрел {} не принят", fire.shot);
                 continue;
@@ -179,20 +182,23 @@ fn handle_fire(
             if let Some(stack) = inv.in_hands_mut() {
                 stack.loaded -= 1;
             }
-            gunner.shots.push_back(Shot {
-                shot: fire.shot,
-                origin: fire.origin,
-                velocity: fire.dir * gun.speed,
-                item,
-                at: now,
-                pierced: 0,
-                hit: Vec::new(),
-            });
+            // Каждая дробина отдельная пуля со своим номером.
+            for (i, dir) in fire.dirs.iter().enumerate() {
+                gunner.shots.push_back(Shot {
+                    shot: fire.shot.wrapping_add(i as u16),
+                    origin: fire.origin,
+                    velocity: *dir * gun.speed,
+                    item,
+                    at: now,
+                    pierced: 0,
+                    hit: Vec::new(),
+                });
+            }
             fired.push((
                 client,
                 ShotFired {
                     origin: fire.origin,
-                    dir: fire.dir,
+                    dirs: fire.dirs,
                     item,
                 },
             ));
@@ -213,7 +219,7 @@ fn handle_fire(
         };
         for (shooter, shot) in &fired {
             if *shooter != client && shot.origin.distance(me.0) <= SHOT_VISIBLE {
-                sender.send::<ShotChannel>(*shot);
+                sender.send::<ShotChannel>(shot.clone());
             }
         }
     }
