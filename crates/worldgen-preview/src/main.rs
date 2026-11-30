@@ -21,15 +21,20 @@
 //!   через 10 м. В игре пока прежний рельеф;
 //! - `landforms.png`: тот же рельеф, цвет = тип области (светло-зелёный
 //!   равнина, оливковый холмы, бежевый возвышенность, серый горы);
+//! - `world.png`: ПРЕДЛОЖЕНИЕ, план мира поверх `relief.png`: озёра и реки
+//!   (тонкие ручьи, реки толще);
 //! - `report.txt`: настройки, высоты, размер файла рельефа, дома, время.
 
 use std::path::PathBuf;
 use std::time::Instant;
 
+mod canvas;
 mod houses;
+mod layers;
 mod map;
 
 use worldgen::building::{self, HousePlan};
+use worldgen::hydro::{Stream, generate_hydro};
 use worldgen::relief::{Landform, ReliefSettings, generate_varied};
 use worldgen::terrain::{TerrainSettings, generate};
 
@@ -125,6 +130,23 @@ fn main() {
         .collect();
     let vmax = *vt.heights.iter().max().unwrap_or(&0) as f32 / 100.0;
 
+    // Предложение: реки и озёра на этом рельефе.
+    let started = Instant::now();
+    let (hydro, carved) = generate_hydro(vt);
+    let hydro_time = started.elapsed();
+    let world_base = draw_map(&carved, px, 10.0, &|_, _, h| hypso_color(h - base));
+    let mut world = canvas::Canvas::new(world_base, carved.half_size(), px);
+    layers::draw_water(&mut world, &hydro);
+    let count = |class: Stream| (0..hydro.accum.len()).filter(|&i| hydro.stream(i) == Some(class)).count();
+    let water_report = format!(
+        "озёр {}, ручьи {:.1} км, реки {:.1} км, большие реки {:.1} км, посчитано за {:.2} с",
+        hydro.lakes.len(),
+        count(Stream::Brook) as f32 * 8.0 / 1000.0,
+        count(Stream::River) as f32 * 8.0 / 1000.0,
+        count(Stream::BigRiver) as f32 * 8.0 / 1000.0,
+        hydro_time.as_secs_f32(),
+    );
+
     if let Err(e) = std::fs::create_dir_all(&args.out) {
         eprintln!("не удалось создать папку {}: {e}", args.out.display());
         std::process::exit(1);
@@ -144,7 +166,7 @@ fn main() {
         std::process::exit(1);
     }
 
-    for (name, img) in [("relief.png", &relief_map), ("landforms.png", &landform_map)] {
+    for (name, img) in [("relief.png", &relief_map), ("landforms.png", &landform_map), ("world.png", &world.img)] {
         let path = args.out.join(name);
         if let Err(e) = img.save(&path) {
             eprintln!("не удалось записать {}: {e}", path.display());
@@ -184,6 +206,7 @@ fn main() {
          Время: генерация {:.2} с, рисование {:.2} с, дома {:.3} с\n\
          Рельеф по областям (предложение, relief.png и landforms.png): {}; высоты до {vmax:.0} м, \
          построен за {:.2} с\n\
+         Вода (предложение, world.png): {water_report}\n\
          Дома ({}):\n{house_report}",
         s.seed,
         s.size,
