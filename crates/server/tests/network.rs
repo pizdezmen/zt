@@ -24,6 +24,7 @@ use shared::terrain::{Terrain, TerrainSettings, generate};
 use shared::*;
 
 const PORT: u16 = 5917;
+const WORLD_ZOMBIES_PORT: u16 = 5940;
 const ZOMBIE_PORT: u16 = 5918;
 
 /// Мир 2 км: файл рельефа больше одного куска.
@@ -36,6 +37,10 @@ fn server_app() -> App {
 }
 
 fn server_app_on(port: u16) -> App {
+    server_app_with(port, test_terrain(), Default::default())
+}
+
+fn server_app_with(port: u16, terrain: Terrain, plan: shared::terrain::Plan) -> App {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, StatesPlugin))
         .add_plugins(ServerPlugins {
@@ -43,7 +48,7 @@ fn server_app_on(port: u16) -> App {
         })
         .add_plugins((SharedPlugin, GameServerPlugin))
         .add_systems(Startup, start_server);
-    insert_terrain(app.world_mut(), test_terrain(), Default::default());
+    insert_terrain(app.world_mut(), terrain, plan);
     spawn_network_server(app.world_mut(), port);
     app.finish();
     app.cleanup();
@@ -660,4 +665,272 @@ fn zombie_attacks_player() {
     let health = server_health(&mut server);
     assert_eq!(health.deaths, 1, "{health:?}");
     assert!(health.current > 80.0, "{health:?}");
+}
+
+const MELEE_PORT: u16 = 5932;
+
+fn zombie_health(server: &mut App) -> Vec<f32> {
+    server
+        .world_mut()
+        .query_filtered::<&shared::zombie::Health, With<ZombieBody>>()
+        .iter(server.world())
+        .map(|h| h.0)
+        .collect()
+}
+
+/// Игрок с битой в руках бьёт подошедшего зомби: здоровье убывает, удар
+/// тратит выносливость, третий удар убивает.
+#[test]
+fn bat_hits_zombie() {
+    use inventory::{ItemCatalog, ItemStack};
+
+    let mut server = server_app_on(MELEE_PORT);
+    let mut client = client_app_on(MELEE_PORT);
+    run_both(&mut server, &mut client, Duration::from_secs(2));
+
+    // Бита в первом слоте, он выбран.
+    let c = ItemCatalog::builtin();
+    {
+        let mut q = server
+            .world_mut()
+            .query_filtered::<&mut inventory::Inventory, With<Player>>();
+        let mut inv = q.single_mut(server.world_mut()).unwrap();
+        inv.hotbar[0] = Some(ItemStack::new(c.by_key("bat_01").unwrap(), 1));
+        inv.selected = 0;
+    }
+    // Один зомби в 6 м перед игроком: подходит вплотную.
+    server.world_mut().insert_resource(DevMode);
+    client
+        .world_mut()
+        .query_filtered::<&mut MessageSender<DevRequest>, With<Client>>()
+        .single_mut(client.world_mut())
+        .unwrap()
+        .send::<DevChannel>(DevRequest::SpawnZombies { variant: None, count: 1 });
+    run_both(&mut server, &mut client, Duration::from_secs(3));
+    assert_eq!(zombie_health(&mut server), vec![100.0]);
+
+    // Смотрим на зомби и бьём.
+    let me = server
+        .world_mut()
+        .query_filtered::<&SimPosition, With<Player>>()
+        .single(server.world())
+        .unwrap()
+        .0;
+    let zombie = server
+        .world_mut()
+        .query_filtered::<&SimPosition, With<ZombieBody>>()
+        .single(server.world())
+        .unwrap()
+        .0;
+    let mut input = PlayerInput {
+        aim: Some((zombie - me).xz().normalize()),
+        ..default()
+    };
+    input.presses.press_action(Action::Swing);
+    client.world_mut().resource_mut::<TestInput>().0 = input.clone();
+    run_both(&mut server, &mut client, Duration::from_millis(1000));
+    let hp = zombie_health(&mut server);
+    assert_eq!(hp, vec![55.0], "бита не попала");
+    let stamina = *server
+        .world_mut()
+        .query_filtered::<&shared::needs::Stamina, With<Player>>()
+        .single(server.world())
+        .unwrap();
+    assert!(stamina.value < 100.0, "удар не потратил сил: {stamina:?}");
+
+    for _ in 0..2 {
+        input.presses.press_action(Action::Swing);
+        client.world_mut().resource_mut::<TestInput>().0 = input.clone();
+        run_both(&mut server, &mut client, Duration::from_millis(1000));
+    }
+    assert!(zombie_health(&mut server).is_empty(), "зомби не умер");
+}
+
+/// Удар без оружия в руках (или не тем ударом) зомби не ранит.
+#[test]
+fn swing_without_bat_does_nothing() {
+    let mut server = server_app_on(MELEE_PORT + 1);
+    let mut client = client_app_on(MELEE_PORT + 1);
+    run_both(&mut server, &mut client, Duration::from_secs(2));
+    server.world_mut().insert_resource(DevMode);
+    client
+        .world_mut()
+        .query_filtered::<&mut MessageSender<DevRequest>, With<Client>>()
+        .single_mut(client.world_mut())
+        .unwrap()
+        .send::<DevChannel>(DevRequest::SpawnZombies { variant: None, count: 1 });
+    run_both(&mut server, &mut client, Duration::from_secs(3));
+    let me = server
+        .world_mut()
+        .query_filtered::<&SimPosition, With<Player>>()
+        .single(server.world())
+        .unwrap()
+        .0;
+    let zombie = server
+        .world_mut()
+        .query_filtered::<&SimPosition, With<ZombieBody>>()
+        .single(server.world())
+        .unwrap()
+        .0;
+    let mut input = PlayerInput {
+        aim: Some((zombie - me).xz().normalize()),
+        ..default()
+    };
+    input.presses.press_action(Action::Swing);
+    client.world_mut().resource_mut::<TestInput>().0 = input;
+    run_both(&mut server, &mut client, Duration::from_millis(1000));
+    assert_eq!(zombie_health(&mut server), vec![100.0]);
+}
+
+/// Мир с поселениями и сохранением: зомби мира стоят записями, рядом с
+/// игроком становятся телами, издали видны стоящими, убитый пропадает
+/// насовсем, ушёл игрок = снова записи.
+#[test]
+fn world_zombies_wake_near_player() {
+    use ::server::changes::{Change, Thing, WorldChanges};
+    use ::server::population::{Population, RESIDENT_ID_BASE, Resident, SLEEP_RADIUS, WAKE_RADIUS};
+    use ::server::zombie_net::ZombieKills;
+
+    let (terrain, plan) = worldgen::plan::build_world(42, 2048);
+    let plan = shared::terrain::Plan::new(plan, &terrain);
+    let mut server = server_app_with(WORLD_ZOMBIES_PORT, Terrain::new(terrain), plan);
+    server.world_mut().insert_resource(WorldChanges::in_memory());
+    let mut client = client_app_on(WORLD_ZOMBIES_PORT);
+    client
+        .init_resource::<GotZombies>()
+        .add_systems(PreUpdate, receive_zombies.after(MessageSystems::Receive));
+    run_both(&mut server, &mut client, Duration::from_secs(3));
+
+    let player = server
+        .world_mut()
+        .query_filtered::<(Entity, &SimPosition), With<Player>>()
+        .single(server.world())
+        .map(|(e, p)| (e, p.0))
+        .unwrap();
+    // Здесь проверяем, кто где стоит: пусть мозг зомби не трогает игрока.
+    server
+        .world_mut()
+        .entity_mut(player.0)
+        .remove::<shared::player_health::PlayerHealth>();
+    let bodies = |server: &mut App| -> Vec<(u32, Vec3)> {
+        server
+            .world_mut()
+            .query_filtered::<(&ZombieBody, &SimPosition), With<Resident>>()
+            .iter(server.world())
+            .map(|(b, p)| (b.id, p.0))
+            .collect()
+    };
+    let awake = bodies(&mut server);
+    let (records, awake_count) = server.world().resource::<Population>().counts();
+    assert!(!awake.is_empty(), "у игрока никого: записей {records}");
+    assert_eq!(awake.len(), awake_count);
+    for (id, p) in &awake {
+        assert!(*id >= RESIDENT_ID_BASE);
+        assert!(p.xz().distance(player.1.xz()) <= SLEEP_RADIUS + 5.0, "{id} далеко: {p}");
+    }
+    // Клиент видит и тела, и записи до дальности видимости.
+    let got = client.world().resource::<GotZombies>();
+    assert!(got.known.len() > awake.len(), "записей не видно: {} / {}", got.known.len(), awake.len());
+    for (id, _) in &awake {
+        assert!(got.known.contains_key(id), "тела {id} нет у клиента");
+    }
+
+    // Убили одного: его нет ни телом, ни записью, и это записано в мир.
+    let victim = awake[0].0;
+    let (entity, home) = server
+        .world_mut()
+        .query::<(Entity, &ZombieBody, &Resident)>()
+        .iter(server.world())
+        .find(|(_, b, _)| b.id == victim)
+        .map(|(e, _, r)| (e, r.home))
+        .unwrap();
+    server.world_mut().despawn(entity);
+    server.world_mut().resource_mut::<ZombieKills>().0.push(victim);
+    run_both(&mut server, &mut client, Duration::from_millis(500));
+    assert!(server.world().resource::<Population>().record(victim).is_none());
+    assert_eq!(server.world().resource::<Population>().killed, 1);
+    let saved = server
+        .world_mut()
+        .resource_mut::<WorldChanges>()
+        .get(home, &Thing::Zombie((victim - RESIDENT_ID_BASE) as u64))
+        .cloned();
+    assert_eq!(saved, Some(Change::Gone), "убитый не записан в мир");
+
+    // Игрок ушёл далеко: тела снова записи (и убитый не вернулся).
+    let far = Vec3::new(player.1.x + 2.0 * SLEEP_RADIUS + WAKE_RADIUS, player.1.y, player.1.z);
+    server.world_mut().get_mut::<SimPosition>(player.0).unwrap().0 = far;
+    run_both(&mut server, &mut client, Duration::from_millis(600));
+    let now = bodies(&mut server);
+    assert!(now.iter().all(|(_, p)| p.xz().distance(far.xz()) <= SLEEP_RADIUS + 5.0));
+    assert!(now.iter().all(|(id, _)| awake.iter().all(|(old, _)| old != id)), "старые тела не уснули");
+    let pop = server.world().resource::<Population>();
+    assert!(pop.record(victim).is_none(), "убитый вернулся");
+    for (id, _) in awake.iter().skip(1) {
+        assert!(pop.record(*id).is_some(), "{id} пропал");
+    }
+}
+
+const LOAD_PORT: u16 = 5941;
+
+/// Замер для отчёта: мир 8192 м (зерно 42), игрок стоит в самом густом месте.
+/// `cargo test --release -p server --test network world_zombies_load -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn world_zombies_load() {
+    use ::server::changes::WorldChanges;
+    use ::server::population::{Population, WAKE_RADIUS};
+    use shared::zombie_net::ZOMBIE_VIEW_DISTANCE;
+
+    let (terrain, plan) = worldgen::plan::build_world(42, 8192);
+    let all = worldgen::population::populate(42, &terrain, &plan);
+    let around = |x: f32, z: f32, r: f32| {
+        all.iter().filter(|z0| (z0.x - x).powi(2) + (z0.z - z).powi(2) <= r * r).count()
+    };
+    let (densest, _) = plan
+        .houses
+        .iter()
+        .map(|h| h.center())
+        .map(|(x, z)| ((x, z), around(x, z, WAKE_RADIUS)))
+        .max_by_key(|(_, n)| *n)
+        .unwrap();
+    let wild = (-1000.0f32, 1500.0f32);
+    for (name, (x, z)) in [("место появления", plan.spawn), ("самое густое", densest), ("вне поселений", wild)] {
+        println!(
+            "{name}: телами (до {WAKE_RADIUS} м) {}, видно (до {ZOMBIE_VIEW_DISTANCE} м) {}",
+            around(x, z, WAKE_RADIUS),
+            around(x, z, ZOMBIE_VIEW_DISTANCE)
+        );
+    }
+    println!("всего зомби {}, запись {} байт", all.len(), core::mem::size_of::<::server::population::Record>());
+
+    let ground = terrain.height(densest.0, densest.1);
+    let plan = shared::terrain::Plan::new(plan, &terrain);
+    let mut server = server_app_with(LOAD_PORT, Terrain::new(terrain), plan);
+    server.world_mut().insert_resource(WorldChanges::in_memory());
+    let mut client = client_app_on(LOAD_PORT);
+    client
+        .init_resource::<GotZombies>()
+        .add_systems(PreUpdate, receive_zombies.after(MessageSystems::Receive));
+    run_both(&mut server, &mut client, Duration::from_secs(2));
+    let player = server
+        .world_mut()
+        .query_filtered::<Entity, With<Player>>()
+        .single(server.world())
+        .unwrap();
+    server.world_mut().get_mut::<SimPosition>(player).unwrap().0 = Vec3::new(densest.0, ground + 0.5, densest.1);
+    run_both(&mut server, &mut client, Duration::from_secs(4));
+    let before = client.world().resource::<GotZombies>().bytes;
+    run_both(&mut server, &mut client, Duration::from_secs(4));
+    let per_sec = (client.world().resource::<GotZombies>().bytes - before) / 4;
+    let report = server.world().resource::<PerfReport>().clone();
+    let (records, awake) = server.world().resource::<Population>().counts();
+    println!(
+        "в самом густом месте: тик {:.2} мс (макс {:.2}), движение {:.2}, физика {:.2}; телами {awake}, записями {records}; у клиента {} зомби, {:.1} КБ/с",
+        report.work.avg_ms,
+        report.work.max_ms,
+        report.part(Part::Movement).avg_ms,
+        report.part(Part::Physics).avg_ms,
+        client.world().resource::<GotZombies>().known.len(),
+        per_sec as f32 / 1024.0
+    );
 }

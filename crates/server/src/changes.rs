@@ -37,6 +37,9 @@ pub enum Thing {
     Furniture { house: u32, index: u16 },
     /// Зомби мира по его постоянному номеру.
     Zombie(u64),
+    /// Машина мира по номеру места ([`crate::world_cars::CarSpot::id`]).
+    /// `Gone`: её тронули, теперь она обычная машина в `vehicles.ron`.
+    ParkedCar(u64),
 }
 
 /// Какой вещь стала.

@@ -32,6 +32,7 @@ use shared::vehicle::{self, Vehicle, VehicleKind, VehicleState};
 use shared::{Facing, Player, SimPosition};
 
 use crate::changes::WorldChanges;
+use crate::world_cars::WorldCar;
 
 /// Как часто сохранять всё, секунд.
 pub const AUTOSAVE_SECS: f32 = 60.0;
@@ -105,6 +106,7 @@ fn save_everything(
     changes: Option<ResMut<WorldChanges>>,
     players: Query<PlayerToSave, With<Player>>,
     vehicles: Query<(&Vehicle, &VehicleState)>,
+    parked: Query<(&Vehicle, &VehicleState), Without<WorldCar>>,
     spatial: SpatialQuery,
     terrain: Option<Res<Terrain>>,
 ) {
@@ -113,8 +115,9 @@ fn save_everything(
         save_one(&dir, &p, &vehicles, &spatial, terrain.as_deref());
     }
     // Машин нет, только пока они не поставлены (никто ещё не подключился):
-    // тогда сохранённые не трогаем.
-    let cars = Vehicles(vehicles.iter().map(|(car, state)| ParkedVehicle::of(car, state)).collect());
+    // тогда сохранённые не трогаем. Нетронутые машины мира не пишутся: они
+    // каждый раз встают на свои места сами (см. [`crate::world_cars`]).
+    let cars = Vehicles(parked.iter().map(|(car, state)| ParkedVehicle::of(car, state)).collect());
     if !cars.0.is_empty()
         && let Err(e) = cars.save(&dir.vehicles())
     {

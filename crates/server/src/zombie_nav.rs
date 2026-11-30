@@ -589,8 +589,8 @@ mod tests {
         app.add_plugins((MinimalPlugins, WorldPhysicsPlugin, crate::zombie_brain::ZombieBrainPlugin))
             .insert_resource(Time::<Fixed>::from_hz(shared::TICK_HZ))
             .insert_resource(TimeUpdateStrategy::ManualDuration(shared::TICK_DURATION))
+            .insert_resource(Plan::new(plan, &terrain.0))
             .insert_resource(terrain)
-            .insert_resource(Plan::new(plan))
             .add_systems(FixedUpdate, (shared::simulate_characters, shared::crowd::push_bodies).chain());
         app.finish();
         app.cleanup();

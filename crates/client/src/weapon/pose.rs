@@ -69,7 +69,7 @@ impl GunPoints {
 /// Кости рук персонажа и насколько сейчас поза поверх анимации.
 #[derive(Component, Debug)]
 pub(super) struct ArmRig {
-    right: [Entity; 3],
+    pub(super) right: [Entity; 3],
     left: [Entity; 3],
     /// 0 = руки как в анимации, 1 = держат оружие.
     weight: f32,
@@ -238,7 +238,7 @@ pub(super) fn hold_pose(
 /// `weight` смешивает с позой из анимации. Пересчитывает мировые
 /// положения руки и всего, что на ней (оружие, дуло).
 #[allow(clippy::too_many_arguments)]
-fn place_arm(
+pub(super) fn place_arm(
     transforms: &mut Query<(&mut Transform, &mut GlobalTransform), Without<Player>>,
     parents: &Query<&ChildOf>,
     children: &Query<&Children>,
