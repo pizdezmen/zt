@@ -154,12 +154,14 @@ fn grab_cursor(
     screen: Res<Screen>,
     state: Res<State<GameState>>,
     inventory: Res<crate::inventory::InventoryOpen>,
+    dev_menu: Res<crate::dev_menu::DevMenuOpen>,
     window: Single<&Window>,
     mut cursor: Single<&mut CursorOptions>,
 ) {
     let lock = *mode == CameraMode::ThirdPerson
         && *screen == Screen::None
         && !inventory.0
+        && !dev_menu.0
         && *state.get() == GameState::InGame
         && window.focused;
     let grab_mode = if lock {

@@ -73,8 +73,10 @@ struct ZombieGltf(Handle<Gltf>);
 
 /// Модели зомби (по сцене на каждого, по имени) и граф с клипами.
 #[derive(Resource)]
-struct ZombieAssets {
-    scenes: Vec<(String, Handle<WorldAsset>)>,
+pub(crate) struct ZombieAssets {
+    /// По имени, по порядку имён: номер модели зомби = место в этом списке
+    /// (по модулю длины).
+    pub(crate) scenes: Vec<(String, Handle<WorldAsset>)>,
     graph: Handle<AnimationGraph>,
     /// Узлы графа, какие нашлись, в порядке [`CLIPS`].
     clips: Vec<AnimationNodeIndex>,

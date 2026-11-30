@@ -6,6 +6,7 @@
 //! подключившемуся, создаёт ему персонажа, ставит машину, сажает в неё и
 //! высаживает, считает движение по вводу от клиентов и рассылает результат всем.
 
+pub mod dev;
 pub mod inventory;
 pub mod weapon;
 pub mod world;
@@ -39,7 +40,7 @@ pub struct GameServerPlugin;
 impl Plugin for GameServerPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(ReplicationMetadata::new(SEND_INTERVAL))
-            .add_plugins((inventory::InventoryPlugin, weapon::WeaponPlugin))
+            .add_plugins((inventory::InventoryPlugin, weapon::WeaponPlugin, dev::DevPlugin))
             .add_observer(on_new_link)
             .add_observer(on_connected)
             .add_systems(Update, (upload_terrain, spawn_zombies, spawn_car))
@@ -49,6 +50,7 @@ impl Plugin for GameServerPlugin {
             )
             .init_resource::<zombie_net::ZombieSendClock>()
             .init_resource::<zombie_net::ZombieKills>()
+            .init_resource::<NextZombieId>()
             .add_systems(Update, zombie_net::send_zombies.after(spawn_zombies))
             .add_systems(Update, send_perf.run_if(resource_changed::<PerfReport>));
     }
@@ -246,7 +248,7 @@ fn spawn_zombies(
     zombies: Query<(Entity, &ZombieBody)>,
     terrain: Option<Res<Terrain>>,
     mut seed: Local<u64>,
-    mut next_id: Local<u32>,
+    mut next_id: ResMut<NextZombieId>,
     mut commands: Commands,
 ) {
     for (client, mut receiver) in &mut receivers {
@@ -268,33 +270,61 @@ fn spawn_zombies(
                 });
             let radius = zombie::crowd_radius(request.count);
             *seed += 1;
-            let mut rng = zombie::Rng(*seed);
             let new = wanted - existing.len();
-            for _ in 0..new {
-                let mut p = zombie::random_in_circle(&mut rng, center, radius);
-                // Не вплотную к игроку.
-                if p.distance(center) < 3.0 {
-                    p = center + (p - center).normalize_or(Vec2::X) * 3.0;
-                }
-                if let Some(t) = &terrain {
-                    p = t.clamp_to_map(p);
-                }
-                let y = terrain.as_ref().map_or(0.0, |t| t.height(p.x, p.y));
-                let position = Vec3::new(p.x, y, p.y);
-                let yaw = rng.unit() * core::f32::consts::TAU;
-                *next_id = next_id.wrapping_add(1);
-                commands.spawn((
-                    Name::new("Zombie"),
-                    ZombieBody {
-                        id: *next_id,
-                        variant: (rng.next_u64() % 256) as u8,
-                    },
-                    SimPosition(position),
-                    Facing(zombie::facing_of(yaw)),
-                ));
-            }
+            place_zombies(
+                &mut commands,
+                &mut zombie::Rng(*seed),
+                &mut next_id,
+                terrain.as_deref(),
+                center,
+                radius,
+                new,
+                None,
+            );
             info!("Зомби: поставлено {new}, всего {wanted}, круг радиусом {radius:.0} м");
         }
+    }
+}
+
+/// Номер следующего зомби (общий для всех, кто ставит зомби).
+#[derive(Resource, Default)]
+pub struct NextZombieId(pub u32);
+
+/// Поставить `count` зомби в круг радиуса `radius` вокруг `center`, не
+/// вплотную к центру. `variant`: модель, `None` = случайные.
+#[allow(clippy::too_many_arguments)]
+pub fn place_zombies(
+    commands: &mut Commands,
+    rng: &mut zombie::Rng,
+    next_id: &mut NextZombieId,
+    terrain: Option<&Terrain>,
+    center: Vec2,
+    radius: f32,
+    count: usize,
+    variant: Option<u8>,
+) {
+    for _ in 0..count {
+        let mut p = zombie::random_in_circle(rng, center, radius);
+        // Не вплотную к игроку.
+        if p.distance(center) < 3.0 {
+            p = center + (p - center).normalize_or(Vec2::X) * 3.0;
+        }
+        if let Some(t) = terrain {
+            p = t.clamp_to_map(p);
+        }
+        let y = terrain.map_or(0.0, |t| t.height(p.x, p.y));
+        let position = Vec3::new(p.x, y, p.y);
+        let yaw = rng.unit() * core::f32::consts::TAU;
+        next_id.0 = next_id.0.wrapping_add(1);
+        commands.spawn((
+            Name::new("Zombie"),
+            ZombieBody {
+                id: next_id.0,
+                variant: variant.unwrap_or((rng.next_u64() % 256) as u8),
+            },
+            SimPosition(position),
+            Facing(zombie::facing_of(yaw)),
+        ));
     }
 }
 
@@ -321,11 +351,24 @@ fn spawn_car(
         None => NetworkTarget::All,
     };
     let spawn = plan.as_ref().map_or(Vec2::ZERO, |p| Vec2::new(p.spawn.0, p.spawn.1));
-    let spot = terrain.clamp_to_map(spawn + CAR_SPOT);
+    // Перёд машины смотрит в +X.
+    place_vehicle(&mut commands, &terrain, interpolate, spawn + CAR_SPOT, -core::f32::consts::FRAC_PI_2);
+}
+
+/// Поставить машину в точку (X, Z) на земле, повернув на `yaw` вокруг
+/// вертикали (при `yaw` = 0 перёд машины смотрит в −Z). `interpolate`: кому машину интерполировать (всем, кроме хозяина
+/// одиночной игры, который видит машину сервера напрямую).
+pub fn place_vehicle(
+    commands: &mut Commands,
+    terrain: &Terrain,
+    interpolate: NetworkTarget,
+    spot: Vec2,
+    yaw: f32,
+) -> Entity {
+    let spot = terrain.clamp_to_map(spot);
     // Чуть выше, чем стоит на колёсах (центр кузова ~1.2 м над землёй): падает на подвеску.
     let position = Vec3::new(spot.x, terrain.height(spot.x, spot.y) + 1.4, spot.y);
-    // Перёд машины смотрит в +X.
-    let rotation = Quat::from_rotation_y(-core::f32::consts::FRAC_PI_2);
+    let rotation = Quat::from_rotation_y(yaw);
     let entity = commands
         .spawn((
             Name::new("Vehicle"),
@@ -336,4 +379,5 @@ fn spawn_car(
         ))
         .id();
     info!("Машина {entity:?} стоит в {position}");
+    entity
 }

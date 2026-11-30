@@ -18,6 +18,7 @@ mod foot_ik;
 mod houses;
 mod hud;
 mod input;
+mod dev_menu;
 mod inventory;
 mod net;
 mod perf_overlay;
@@ -97,6 +98,7 @@ fn main() {
     ));
     app.add_plugins(world_plan::WorldPlanPlugin);
     app.add_plugins(houses::HousesPlugin);
+    app.add_plugins(dev_menu::DevMenuPlugin);
     app.add_plugins(weapon::WeaponPlugin);
 
     if let Some(mode) = start {

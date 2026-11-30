@@ -337,8 +337,13 @@ fn sync_status(time: Res<Time<Real>>, status: Res<MyWeaponStatus>, mut gun: ResM
 
 /// Можно ли сейчас стрелять и перезаряжаться (не в меню, не в машине,
 /// инвентарь закрыт).
-fn hands_free(screen: &Screen, inventory: &crate::inventory::InventoryOpen, seated: bool) -> bool {
-    *screen == Screen::None && !inventory.0 && !seated
+fn hands_free(
+    screen: &Screen,
+    inventory: &crate::inventory::InventoryOpen,
+    dev_menu: &crate::dev_menu::DevMenuOpen,
+    seated: bool,
+) -> bool {
+    *screen == Screen::None && !inventory.0 && !dev_menu.0 && !seated
 }
 
 fn reload(
@@ -348,6 +353,7 @@ fn reload(
     settings: Res<Settings>,
     screen: Res<Screen>,
     inventory: Res<crate::inventory::InventoryOpen>,
+    dev_menu: Res<crate::dev_menu::DevMenuOpen>,
     mine: Res<MyInventory>,
     catalog: Res<ItemCatalog>,
     player: Option<Single<Has<Seated>, With<LocalPlayer>>>,
@@ -357,7 +363,7 @@ fn reload(
     let Some(seated) = player.map(|p| *p) else {
         return;
     };
-    if !hands_free(&screen, &inventory, seated)
+    if !hands_free(&screen, &inventory, &dev_menu, seated)
         || !settings
             .bindings
             .just_pressed(Control::Reload, &keys, &mouse)
@@ -402,13 +408,14 @@ fn request_reload(
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::type_complexity)]
 fn fire(
-    (time, keys, mouse, settings, screen, inventory, mine, catalog, mode): (
+    (time, keys, mouse, settings, screen, inventory, dev_menu, mine, catalog, mode): (
         Res<Time<Real>>,
         Res<ButtonInput<KeyCode>>,
         Res<ButtonInput<MouseButton>>,
         Res<Settings>,
         Res<Screen>,
         Res<crate::inventory::InventoryOpen>,
+        Res<crate::dev_menu::DevMenuOpen>,
         Res<MyInventory>,
         Res<ItemCatalog>,
         Res<CameraMode>,
@@ -433,7 +440,7 @@ fn fire(
         return;
     };
     let Some(assets) = assets else { return };
-    if !hands_free(&screen, &inventory, seated) {
+    if !hands_free(&screen, &inventory, &dev_menu, seated) {
         return;
     }
     let Some((stack, def)) = gun_in_hands(&mine, &catalog) else {

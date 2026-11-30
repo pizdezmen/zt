@@ -37,7 +37,7 @@ pub struct ButtonColors {
 }
 
 impl ButtonColors {
-    const PLAIN: Self = Self {
+    pub(crate) const PLAIN: Self = Self {
         normal: BUTTON,
         hover: BUTTON_HOVER,
         pressed: BUTTON_PRESSED,
@@ -47,7 +47,7 @@ impl ButtonColors {
         hover: Color::srgba(1.0, 1.0, 1.0, 0.08),
         pressed: Color::srgba(1.0, 1.0, 1.0, 0.14),
     };
-    const ACTIVE: Self = Self {
+    pub(crate) const ACTIVE: Self = Self {
         normal: ACCENT,
         hover: ACCENT,
         pressed: ACCENT,

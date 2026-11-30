@@ -11,6 +11,8 @@
 
 mod build;
 
+pub(crate) use build::ButtonColors;
+
 use bevy::{
     input::{
         ButtonState,
@@ -353,6 +355,7 @@ fn keyboard(
     mut error: ResMut<SessionError>,
     session: Option<Res<Session>>,
     mut inventory: ResMut<crate::inventory::InventoryOpen>,
+    mut dev_menu: ResMut<crate::dev_menu::DevMenuOpen>,
     mut commands: Commands,
 ) {
     if let Some((control, slot)) = form.rebinding {
@@ -380,6 +383,11 @@ fn keyboard(
         // Открыт инвентарь: Esc закрывает его, а не открывает паузу.
         if *screen == Screen::None && inventory.0 {
             inventory.0 = false;
+            return;
+        }
+        // То же с меню разработчика.
+        if *screen == Screen::None && dev_menu.0 {
+            dev_menu.0 = false;
             return;
         }
         if *screen == Screen::None {

@@ -147,6 +147,7 @@ pub enum Control {
     PerfOverlay,
     Inventory,
     Reload,
+    DevMenu,
     /// Быстрые слоты 1–9.
     Slot1,
     Slot2,
@@ -160,7 +161,7 @@ pub enum Control {
 }
 
 impl Control {
-    pub const ALL: [Control; 31] = [
+    pub const ALL: [Control; 32] = [
         Control::Forward,
         Control::Back,
         Control::Left,
@@ -183,6 +184,7 @@ impl Control {
         Control::PerfOverlay,
         Control::Inventory,
         Control::Reload,
+        Control::DevMenu,
         Control::Slot1,
         Control::Slot2,
         Control::Slot3,
@@ -231,6 +233,7 @@ impl Control {
             Control::PerfOverlay => "Замеры производительности",
             Control::Inventory => "Инвентарь",
             Control::Reload => "Перезарядка",
+            Control::DevMenu => "Меню разработчика",
             Control::Slot1 => "Быстрый слот 1",
             Control::Slot2 => "Быстрый слот 2",
             Control::Slot3 => "Быстрый слот 3",
@@ -301,6 +304,7 @@ impl Default for Bindings {
                     Control::PerfOverlay => [key(KeyCode::F3), None],
                     Control::Inventory => [key(KeyCode::Tab), None],
                     Control::Reload => [key(KeyCode::KeyR), None],
+                    Control::DevMenu => [key(KeyCode::F1), None],
                     Control::Slot1 => [key(KeyCode::Digit1), None],
                     Control::Slot2 => [key(KeyCode::Digit2), None],
                     Control::Slot3 => [key(KeyCode::Digit3), None],
