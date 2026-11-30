@@ -70,6 +70,12 @@ const BODY_FRICTION: f32 = 0.6;
 /// Медленнее этого (и линейно, и при вращении) машина без водителя засыпает.
 const SLEEP_SPEED: f32 = 0.05;
 
+/// Двухколёсные: наибольший наклон в повороте, рад (35°), и как быстро
+/// ездок выравнивает крен (собственная частота 15 рад/с, почти без раскачки).
+const MAX_LEAN: f32 = 0.6;
+const BALANCE_STIFFNESS: f32 = 225.0;
+const BALANCE_DAMPING: f32 = 27.0;
+
 /// С какого расстояния до кузова можно сесть, м.
 pub const ENTER_DISTANCE: f32 = 2.5;
 
@@ -366,7 +372,14 @@ pub fn step_vehicle(
     // --- Руль: на скорости поворачивается меньше ---
     let speed = state.forward_speed();
     let fast = (speed.abs() / STEER_FAST_SPEED).min(1.0);
-    let max_steer = MAX_STEER + (MAX_STEER_FAST - MAX_STEER) * fast;
+    let mut max_steer = MAX_STEER + (MAX_STEER_FAST - MAX_STEER) * fast;
+    if spec.is_two_wheeler() {
+        // Мотоцикл на скорости поворачивает не круче, чем позволяет наклон
+        // (иначе его сносит): радиус не меньше v² / (g · tg MAX_LEAN).
+        let lateral = crate::movement::GRAVITY * MAX_LEAN.tan();
+        let grip_steer = (spec.wheelbase() * lateral / (speed * speed).max(0.01)).atan();
+        max_steer = max_steer.min(grip_steer);
+    }
     let target = -input.steer * max_steer;
     let turn = (target - state.steer).clamp(-STEER_RATE * dt, STEER_RATE * dt);
     state.steer += turn;
@@ -395,7 +408,7 @@ pub fn step_vehicle(
     let wheels = spec.wheel_count();
     let mass = spec.mass;
     let wheel_mass = mass / wheels as f32;
-    let rear_wheels = (wheels - 2) as f32;
+    let rear_wheels = (wheels - spec.front_wheels()) as f32;
     let center_of_mass = spec.center_of_mass();
     let (spring_k, damper, anti_roll_k) = (spec.spring(), spec.damper(), spec.anti_roll());
     for _ in 0..SUBSTEPS {
@@ -429,8 +442,12 @@ pub fn step_vehicle(
             let rate = (state.suspension[wheel] - length) / h;
             state.suspension[wheel] = length;
             // Стабилизатор: колесо, сжатое сильнее соседа по оси, давит сильнее.
-            let other = wheel ^ 1;
-            let anti_roll = anti_roll_k * (compression[wheel] - compression[other]);
+            // У двухколёсных соседа по оси нет.
+            let anti_roll = if spec.is_two_wheeler() {
+                0.0
+            } else {
+                anti_roll_k * (compression[wheel] - compression[wheel ^ 1])
+            };
             let spring = (spring_k * compression[wheel] + damper * rate + anti_roll).max(0.0);
 
             let contact = anchor + *down * distance;
@@ -483,6 +500,9 @@ pub fn step_vehicle(
 
         state.linear += force / mass * h;
         state.angular += apply_inv_inertia(spec, state.rotation, torque) * h;
+        if spec.is_two_wheeler() {
+            balance(state, h);
+        }
         // Тело движется и вращается вокруг центра масс.
         let com = com + state.linear * h;
         let turn = state.angular * h;
@@ -504,6 +524,33 @@ pub fn step_vehicle(
             state.linear.z = 0.0;
         }
     }
+}
+
+/// Мопед и мотоцикл держит равновесие ездок: в повороте он наклоняется
+/// внутрь так, чтобы вес и центробежная сила вместе давили вдоль машины (как
+/// у настоящего мотоцикла), на месте и без ездока стоит ровно (подножка).
+/// Ездок здесь это сила, которая доводит крен до нужного, плавно, без
+/// раскачки; тангаж и рысканье не трогает.
+fn balance(state: &mut VehicleState, h: f32) {
+    let forward = state.forward();
+    // Куда тянет к центру поворота: ω × v (только вращение вокруг вертикали).
+    let turning = Vec3::Y * state.angular.y;
+    let toward_center = turning.cross(state.linear);
+    let mut wanted = Vec3::Y * crate::movement::GRAVITY + toward_center;
+    // Не круче MAX_LEAN.
+    let side = wanted - Vec3::Y * wanted.y;
+    let max_side = wanted.y.abs() * MAX_LEAN.tan();
+    if side.length() > max_side {
+        wanted = Vec3::Y * wanted.y + side.normalize_or_zero() * max_side;
+    }
+    let wanted = wanted.normalize_or(Vec3::Y);
+    let up = state.rotation * Vec3::Y;
+    // Насколько и в какую сторону крен отличается от нужного (вокруг оси вперёд).
+    let error = up.cross(wanted).dot(forward);
+    let roll_rate = state.angular.dot(forward);
+    state.angular += forward
+        * (BALANCE_STIFFNESS * error - BALANCE_DAMPING * roll_rate)
+        * h;
 }
 
 /// Углы и рёбра кузова не уходят в землю: выталкиваем и гасим скорость в землю.
@@ -984,6 +1031,37 @@ mod tests {
         }
     }
 
+    /// Мотоцикл стоит ровно сам, а в повороте наклоняется внутрь поворота.
+    #[test]
+    fn motorbike_balances_and_leans_into_turns() {
+        for kind in [VehicleKind::Moped, VehicleKind::Motorbike, VehicleKind::MotorbikeApoco] {
+            let spec = kind.spec();
+            let mut app = test_app();
+            let bike = spawn_kind(&mut app, kind, 0.0, 0.0, 0.0);
+            run(&mut app, 3.0);
+            assert!((state(&app, bike).rotation * Vec3::Y).y > 0.98, "{}: упал на месте", spec.id);
+
+            let player = spawn_player(&mut app, -1.2, 0.0);
+            run(&mut app, 0.5);
+            press_use(&mut app, player);
+            app.update();
+            assert!(app.world().get::<Seated>(player).is_some(), "{}: не сел", spec.id);
+            set_input(&mut app, player, |i| i.drive = Vec2::new(0.0, 1.0));
+            run(&mut app, 4.0);
+            // Руль влево: наклон влево (верх уходит к левому боку, -X машины).
+            set_input(&mut app, player, |i| i.drive = Vec2::new(-1.0, 1.0));
+            run(&mut app, 1.0);
+            let s = state(&app, bike);
+            let lean = -(s.rotation * Vec3::NEG_X).y;
+            assert!(lean > 0.1, "{}: не наклонился в поворот: {lean}", spec.id);
+            assert!((s.rotation * Vec3::Y).y > 0.75, "{}: упал в повороте", spec.id);
+            // Отпустил руль: выпрямился.
+            set_input(&mut app, player, |i| i.drive = Vec2::new(0.0, 1.0));
+            run(&mut app, 2.0);
+            assert!((state(&app, bike).rotation * Vec3::Y).y > 0.97, "{}: не выпрямился", spec.id);
+        }
+    }
+
     /// Места: водитель за рулём, все места внутри кузова и не совпадают.
     #[test]
     fn seats_are_inside_body() {
@@ -994,7 +1072,9 @@ mod tests {
                 let p = spec.seat_offset(seat);
                 assert!(p.x.abs() < h.x && p.y.abs() < h.y && p.z.abs() < h.z, "{}: место {seat} {p}", spec.id);
             }
-            assert!(spec.seat_offset(0).x < 0.0, "{}: водитель не слева", spec.id);
+            if !spec.is_two_wheeler() {
+                assert!(spec.seat_offset(0).x < 0.0, "{}: водитель не слева", spec.id);
+            }
         }
     }
 }
