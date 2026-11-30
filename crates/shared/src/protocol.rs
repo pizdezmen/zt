@@ -48,6 +48,9 @@ impl Plugin for ProtocolPlugin {
         // Стрельба (см. `weapon`).
         crate::weapon::register(app);
 
+        // Меню разработчика (см. `dev`).
+        crate::dev::register(app);
+
         app.component::<Player>().replicate();
         // Машины (см. `vehicle`): у водителя предсказываются, у остальных
         // интерполируются. Кто где сидит, решает сервер.

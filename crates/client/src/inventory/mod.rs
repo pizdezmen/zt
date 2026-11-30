@@ -92,10 +92,15 @@ fn toggle(
     screen: Res<Screen>,
     state: Res<State<GameState>>,
     mut open: ResMut<InventoryOpen>,
+    mut dev_menu: ResMut<crate::dev_menu::DevMenuOpen>,
 ) {
     let in_game = *screen == Screen::None && *state.get() == GameState::InGame;
     if in_game && settings.bindings.just_pressed(Control::Inventory, &keys, &mouse) {
         open.0 = !open.0;
+        // Два окна сразу не открываем.
+        if open.0 && dev_menu.0 {
+            dev_menu.0 = false;
+        }
     }
 }
 

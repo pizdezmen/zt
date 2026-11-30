@@ -3,6 +3,7 @@
 //! Запуск: `cargo run --release -p server` (порт 5000)
 //! или `cargo run --release -p server -- --port 6000`.
 //! Мир: `--new-world имя --size 4096 --seed 123` или `--world имя` (см. [`server::world`]).
+//! `--dev`: меню разработчика работает у всех игроков (см. [`shared::dev`]).
 
 use bevy::{app::ScheduleRunnerPlugin, log::LogPlugin, prelude::*, state::app::StatesPlugin};
 use lightyear::prelude::server::ServerPlugins;
@@ -32,6 +33,10 @@ fn main() {
     let (terrain, plan) = world::load_or_create(&args);
     app.insert_resource(server::inventory::PlayerSaves::for_world(&args.name));
     insert_terrain(app.world_mut(), terrain, plan);
+    if std::env::args().any(|a| a == "--dev") {
+        app.insert_resource(shared::dev::DevMode);
+        warn!("Режим разработчика (--dev): меню разработчика работает у всех игроков");
+    }
     spawn_network_server(app.world_mut(), port);
     info!("Сервер слушает UDP-порт {port}");
     app.run();

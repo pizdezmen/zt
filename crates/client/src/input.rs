@@ -54,6 +54,7 @@ fn read_input(
     settings: Res<Settings>,
     screen: Res<Screen>,
     inventory: Res<crate::inventory::InventoryOpen>,
+    dev_menu: Res<crate::dev_menu::DevMenuOpen>,
     window: Single<&Window>,
     mode: Res<CameraMode>,
     camera: Single<(&Camera, &GlobalTransform, &GameCamera)>,
@@ -80,7 +81,7 @@ fn read_input(
     let pressed = |c| b.pressed(c, &keys, &mouse);
     // С открытым инвентарём можно ходить, но мышь и разовые действия
     // (удар, прыжок, сесть в машину) заняты экраном.
-    let busy = inventory.0;
+    let busy = inventory.0 || dev_menu.0;
     let just = |c| !busy && b.just_pressed(c, &keys, &mouse);
 
     // dir.x: вправо, dir.y: вперёд (от камеры).
