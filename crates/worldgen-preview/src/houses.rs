@@ -123,6 +123,30 @@ pub fn draw_houses(plans: &[HousePlan]) -> image::RgbImage {
                 edge(&mut img, px, py, px + cell, py, plan.edge_z(x, z), bg);
             }
         }
+        let fill = |img: &mut image::RgbImage, x0: i64, y0: i64, x1: i64, y1: i64, c: [u8; 3]| {
+            for y in y0.min(y1)..y0.max(y1) {
+                for x in x0.min(x1)..x0.max(x1) {
+                    if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() {
+                        img.put_pixel(x as u32, y as u32, image::Rgb(c));
+                    }
+                }
+            }
+        };
+        // Мебель (worldgen::furniture): цвет из assets/furniture.ron, у хранилищ тёмная рамка.
+        let catalog = worldgen::furniture::FurnitureCatalog::builtin();
+        for f in worldgen::furniture::furnish(plan) {
+            let def = &catalog.kinds[f.kind as usize];
+            let px = |m: f32| (m * HOUSE_SCALE).round() as i64;
+            let (x0, x1) = (ox + px(f.x - f.size_x / 2.0), ox + px(f.x + f.size_x / 2.0));
+            let (y0, y1) = (oy - px(f.z - f.size_z / 2.0), oy - px(f.z + f.size_z / 2.0));
+            let c = [def.color.0, def.color.1, def.color.2].map(|v| (v * 255.0) as u8);
+            if def.cells > 0 {
+                fill(&mut img, x0, y0, x1, y1, [40, 40, 40]);
+                fill(&mut img, x0 + 2, y0 - 2, x1 - 2, y1 + 2, c);
+            } else {
+                fill(&mut img, x0, y0, x1, y1, c);
+            }
+        }
     }
     img
 }

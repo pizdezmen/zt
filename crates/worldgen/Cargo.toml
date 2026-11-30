@@ -9,3 +9,4 @@ version.workspace = true
 glam = { version = "0.33", features = ["serde"] }
 serde = { workspace = true }
 miniz_oxide = "0.8"
+ron = "0.12"

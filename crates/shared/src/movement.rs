@@ -18,6 +18,7 @@ use lightyear::prelude::input::native::ActionState;
 use serde::{Deserialize, Serialize};
 
 use crate::input::{HandledPresses, NewPresses, PlayerInput};
+use crate::needs::Stamina;
 use crate::physics::GameLayer;
 use crate::terrain::Terrain;
 use crate::seat::Seated;
@@ -216,7 +217,7 @@ pub struct Character;
 /// Персонаж игрока. Создаёт его сервер, клиентам он приходит по сети.
 /// Ввод приходит от игрока по сети (`ActionState<PlayerInput>`).
 #[derive(Component, Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[require(Character)]
+#[require(Character, crate::weapon::AimPose)]
 pub struct Player;
 
 /// Ввод персонажа, которым управляет не человек, а сервер (зомби).
@@ -377,6 +378,7 @@ pub fn simulate_characters(
             &mut SimPosition,
             &mut PreviousSim,
             &mut HandledPresses,
+            Option<&mut Stamina>,
         ),
         // Сидящий в машине не ходит (см. `seat`).
         (With<Character>, Without<Interpolated>, Without<Seated>),
@@ -392,92 +394,128 @@ pub fn simulate_characters(
         filter: body_filter(),
     };
     let terrain = terrain.as_deref();
-    for (
-        player_input,
-        bot_input,
-        mut rest,
-        mut state,
-        mut facing,
-        mut velocity,
-        mut position,
-        mut previous,
-        mut handled,
-    ) in &mut characters
-    {
+    let delta = time.delta();
+    // Каждый персонаж считается сам по себе: читает только мир физики и
+    // пишет только своё. Поэтому персонажи идут по всем ядрам сразу, а
+    // результат тот же, что по одному.
+    characters.par_iter_mut().for_each(|item| {
+        let (player_input, bot_input, rest, state, facing, velocity, position, previous, handled, stamina) = item;
         // Ввод игрока или ввод от сервера. Нет ни того, ни другого: не считаем.
         let input = match (player_input, bot_input) {
             (Some(input), _) => &input.0,
             (None, Some(input)) => &input.0,
-            (None, None) => continue,
+            (None, None) => return,
         };
         let idle = bot_input.is_some_and(BotInput::is_idle);
-        if stays_asleep(rest.as_mut(), idle, &mut previous, position.0, facing.0) {
-            continue;
-        }
-        *previous = PreviousSim {
-            position: position.0,
-            facing: facing.0,
-        };
-        let state = &mut *state;
-        let facing = &mut *facing;
+        step_character(
+            &world,
+            terrain,
+            dt,
+            delta,
+            input,
+            idle,
+            rest,
+            state,
+            facing,
+            velocity,
+            position,
+            previous,
+            handled,
+            stamina,
+        );
+    });
+}
 
-        // --- Стоим ли на земле ---
-        let ground = world
-            .find_ground(state, facing.0, position.0, GROUND_PROBE)
-            .filter(|_| velocity.0.y <= 0.0);
-        let on_ground = ground.is_some();
+/// Один тик одного персонажа.
+#[allow(clippy::too_many_arguments)]
+fn step_character(
+    world: &BodyWorld,
+    terrain: Option<&Terrain>,
+    dt: f32,
+    delta: core::time::Duration,
+    input: &PlayerInput,
+    idle: bool,
+    mut rest: Option<Mut<Rest>>,
+    mut state: Mut<MotionState>,
+    mut facing: Mut<Facing>,
+    mut velocity: Mut<Velocity>,
+    mut position: Mut<SimPosition>,
+    mut previous: Mut<PreviousSim>,
+    mut handled: Mut<HandledPresses>,
+    mut stamina: Option<Mut<Stamina>>,
+) {
+    if stays_asleep(rest.as_mut(), idle, &mut previous, position.0, facing.0) {
+        return;
+    }
+    *previous = PreviousSim {
+        position: position.0,
+        facing: facing.0,
+    };
+    let state = &mut *state;
+    let facing = &mut *facing;
 
-        let fresh = handled.take_new(input.presses);
-        let move_dir = input.move_dir.clamp_length_max(1.0);
-        let has_move = move_dir.length_squared() > 0.01;
-        let sprinting = has_move
-            && input.sprint
-            && state.stance == Stance::Standing
-            && state.action.is_none()
-            && on_ground;
+    // --- Стоим ли на земле ---
+    let ground = world
+        .find_ground(state, facing.0, position.0, GROUND_PROBE)
+        .filter(|_| velocity.0.y <= 0.0);
+    let on_ground = ground.is_some();
 
-        // --- Позы и разовые действия ---
-        if on_ground {
-            change_stance(&world, state, facing, &fresh, sprinting, move_dir, position.0);
-            start_requested_action(state, facing, &fresh, move_dir);
-        }
-        let takeoff = advance_action(state, dt, has_move);
+    let fresh = handled.take_new(input.presses);
+    let move_dir = input.move_dir.clamp_length_max(1.0);
+    let has_move = move_dir.length_squared() > 0.01;
+    let sprinting = has_move
+        && input.sprint
+        && !input.aiming
+        && state.stance == Stance::Standing
+        && state.action.is_none()
+        && on_ground
+        // Выдохся: бежать не может, идёт обычным шагом.
+        && stamina.as_ref().is_none_or(|s| s.can_sprint());
+    if let Some(stamina) = &mut stamina {
+        stamina.tick(sprinting, dt);
+    }
 
-        // --- Куда хочет идти (по горизонтали) ---
-        let intent = wanted_motion(state, facing.0, input, sprinting, move_dir, has_move);
-        facing.0 = turn_towards(facing.0, intent.facing, intent.turn_rate * dt).normalize_or(facing.0);
-        let accel = if on_ground { ACCELERATION } else { AIR_ACCELERATION };
-        let blend = 1.0 - (-accel * dt).exp();
-        let horizontal = velocity.0.xz().lerp(intent.velocity, blend);
+    // --- Позы и разовые действия ---
+    if on_ground {
+        change_stance(&world, state, facing, &fresh, sprinting, move_dir, position.0);
+        start_requested_action(state, facing, &fresh, move_dir);
+    }
+    let takeoff = advance_action(state, dt, has_move);
 
-        // --- Вверх и вниз ---
-        let vertical = vertical_motion(takeoff, on_ground, velocity.0.y, dt);
+    // --- Куда хочет идти (по горизонтали) ---
+    let intent = wanted_motion(state, facing.0, input, sprinting, move_dir, has_move);
+    facing.0 = turn_towards(facing.0, intent.facing, intent.turn_rate * dt).normalize_or(facing.0);
+    let accel = if on_ground { ACCELERATION } else { AIR_ACCELERATION };
+    let blend = 1.0 - (-accel * dt).exp();
+    let horizontal = velocity.0.xz().lerp(intent.velocity, blend);
 
-        // --- Протаскиваем тело по миру ---
-        let body = body_shape(state.stance, state.action.map(|a| a.action), facing.0, state.ground_up);
-        let (mut feet, mut new_velocity) =
-            world.slide(&body, position.0, ground, horizontal, vertical, time.delta());
-        if let Some(terrain) = terrain {
-            stay_on_terrain(terrain, &mut feet, &mut new_velocity);
-        }
-        position.0 = feet;
-        velocity.0 = new_velocity;
+    // --- Вверх и вниз ---
+    let vertical = vertical_motion(takeoff, on_ground, velocity.0.y, dt);
 
-        // --- Итог тика и сон ---
-        let airborne = world.settle(&body, terrain, state, feet, velocity.0, dt);
-        state.moving = intent.moving;
-        if let Some(rest) = &mut rest
-            && idle
-            && !airborne
-            && state.action.is_none()
-            && velocity.0.length_squared() < 1e-6
-        {
-            // Встал на землю и замер: засыпает до следующего ввода.
-            velocity.0 = Vec3::ZERO;
-            state.speed = 0.0;
-            rest.asleep = true;
-            rest.fresh = true;
-        }
+    // --- Протаскиваем тело по миру ---
+    let body = body_shape(state.stance, state.action.map(|a| a.action), facing.0, state.ground_up);
+    let (mut feet, mut new_velocity) =
+        world.slide(&body, position.0, ground, horizontal, vertical, delta);
+    if let Some(terrain) = terrain {
+        stay_on_terrain(terrain, &mut feet, &mut new_velocity);
+    }
+    position.0 = feet;
+    velocity.0 = new_velocity;
+
+    // --- Итог тика и сон ---
+    let airborne = world.settle(&body, terrain, state, feet, velocity.0, dt);
+    state.moving = intent.moving;
+    if let Some(rest) = &mut rest
+        && idle
+        && !airborne
+        && state.action.is_none()
+        && velocity.0.length_squared() < 1e-6
+    {
+        // Встал на землю и замер: засыпает до следующего ввода.
+        velocity.0 = Vec3::ZERO;
+        state.speed = 0.0;
+        rest.asleep = true;
+        rest.fresh = true;
     }
 }
 

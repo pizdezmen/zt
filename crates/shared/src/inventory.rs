@@ -93,6 +93,12 @@ pub struct ItemDef {
     /// Огнестрельное оружие: как стреляет (см. [`crate::weapon`]).
     #[serde(default)]
     pub gun: Option<GunDef>,
+    /// Сколько сытости даёт, если съесть (см. [`crate::needs`]).
+    #[serde(default)]
+    pub food: f32,
+    /// Сколько воды даёт, если выпить.
+    #[serde(default)]
+    pub water: f32,
 }
 
 fn one() -> u16 {

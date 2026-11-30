@@ -9,6 +9,7 @@
 pub mod changes;
 pub mod dev;
 pub mod inventory;
+pub mod needs;
 pub mod saves;
 pub mod vehicle_wear;
 pub mod weapon;
@@ -29,6 +30,7 @@ use lightyear::prelude::*;
 use shared::perf::{Part, PerfChannel, PerfReport};
 use shared::terrain::{PIECE_SIZE, Plan, Terrain, TerrainChannel, TerrainPiece, pack_world};
 use shared::inventory_net::Outfit;
+use shared::needs::{Needs, Stamina};
 use shared::player_health::PlayerHealth;
 use shared::vehicle::{self, HandledUse, Vehicle, VehicleKind, VehicleState};
 use shared::zombie::{self, ZombieBody};
@@ -46,6 +48,7 @@ impl Plugin for GameServerPlugin {
         app.insert_resource(ReplicationMetadata::new(SEND_INTERVAL))
             .add_plugins((
                 inventory::InventoryPlugin,
+                needs::NeedsPlugin,
                 weapon::WeaponPlugin,
                 dev::DevPlugin,
                 zombie_brain::ZombieBrainPlugin,
@@ -255,6 +258,8 @@ fn on_connected(
             SimPosition(position),
             facing,
             HandledUse::default(),
+            Stamina::default(),
+            Needs::default(),
             PlayerHealth::default(),
             Outfit::of(&inv),
             inv,
