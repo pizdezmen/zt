@@ -52,3 +52,35 @@ pub fn value_noise_f64(seed: u64, x: f64, z: f64) -> f64 {
     let cd = unit(ix, iz + 1) + (unit(ix + 1, iz + 1) - unit(ix, iz + 1)) * fx;
     ab + (cd - ab) * fz
 }
+
+/// Простой генератор случайных чисел по зерну (splitmix64). Только целые
+/// числа: одно зерно даёт одну и ту же последовательность на любом процессоре.
+#[derive(Clone, Debug)]
+pub struct Rng(u64);
+
+impl Rng {
+    pub fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    pub fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut x = self.0;
+        x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        x ^ (x >> 31)
+    }
+
+    /// Целое от `lo` до `hi` включительно.
+    pub fn range(&mut self, lo: u32, hi: u32) -> u32 {
+        if hi <= lo {
+            return lo;
+        }
+        lo + (self.next_u64() % (hi - lo + 1) as u64) as u32
+    }
+
+    /// `true` с вероятностью `percent` из 100.
+    pub fn chance(&mut self, percent: u32) -> bool {
+        self.range(0, 99) < percent
+    }
+}
