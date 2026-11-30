@@ -15,9 +15,9 @@ use shared::zombie::ZombieBody;
 use crate::population::{self, Population};
 use crate::zombie_brain::ZombieMind;
 use shared::zombie_net::{
-    ENTRIES_PER_MESSAGE, ENTRY_BYTES, LEFT_PER_MESSAGE, REFRESH_SECS, REPEATS,
+    ENTRIES_PER_MESSAGE, ENTRY_BYTES, FAR_EVERY, MID_EVERY, LEFT_PER_MESSAGE, REFRESH_SECS, REPEATS,
     ZOMBIE_SEND_INTERVAL, ZOMBIE_VIEW_DISTANCE, ZombieState, ZombieUpdate, ZombieUpdateChannel,
-    quantize, write_entry,
+    quantize, sends_every, write_entry,
 };
 use shared::seat::Seated;
 use shared::vehicle::{Vehicle, VehicleState, occupant_place};
@@ -27,6 +27,8 @@ use shared::{Facing, MotionState, Player, SimPosition};
 const CELL: f32 = 64.0;
 /// Сколько рассылок между обязательными повторами одного зомби.
 const REFRESH_SENDS: u32 = (REFRESH_SECS / (ZOMBIE_SEND_INTERVAL.as_millis() as f32 / 1000.0)) as u32;
+// Обязательный повтор попадает в рассылку, когда дальнего зомби можно слать.
+const _: () = assert!(REFRESH_SENDS % FAR_EVERY == 0 && REFRESH_SENDS % MID_EVERY == 0);
 
 /// Что уже отправлено одному игроку.
 #[derive(Component, Default)]
@@ -116,19 +118,23 @@ pub fn send_zombies(
 
         let mut visible = HashSet::new();
         let mut out: Vec<(u32, ZombieState)> = Vec::new();
-        let mut see = |id: u32, state: ZombieState| {
+        let mut see = |id: u32, state: ZombieState, distance: f32| {
             visible.insert(id);
+            // Дальних шлём реже (см. `sends_every`): между пакетами клиент
+            // ведёт их сам. Смену темпа, удара или прыжка шлём сразу.
+            let due = id.wrapping_add(seq) % sends_every(distance) == 0;
             let send = match sync.sent.get_mut(&id) {
                 None => {
                     sync.sent.insert(id, (state, REPEATS));
                     true
                 }
-                Some((last, repeats)) if *last != state => {
+                Some((last, repeats)) if *last != state && (due || last.flags != state.flags) => {
                     *last = state;
                     *repeats = REPEATS;
                     true
                 }
-                Some((_, repeats)) if *repeats > 0 => {
+                Some((last, _)) if *last != state => false,
+                Some((_, repeats)) if due && *repeats > 0 => {
                     *repeats -= 1;
                     true
                 }
@@ -146,10 +152,11 @@ pub fn send_zombies(
                 };
                 for &i in cell {
                     let (id, state, p) = zombies[i];
-                    if p.xz().distance(center.xz()) > ZOMBIE_VIEW_DISTANCE {
+                    let distance = p.xz().distance(center.xz());
+                    if distance > ZOMBIE_VIEW_DISTANCE {
                         continue;
                     }
-                    see(id, state);
+                    see(id, state, distance);
                 }
             }
         }
@@ -160,8 +167,9 @@ pub fn send_zombies(
             for dz in -reach..=reach {
                 for dx in -reach..=reach {
                     for r in population.in_cell(home + IVec2::new(dx, dz)) {
-                        if r.feet.xz().distance(center.xz()) <= ZOMBIE_VIEW_DISTANCE {
-                            see(r.id, r.state);
+                        let distance = r.feet.xz().distance(center.xz());
+                        if distance <= ZOMBIE_VIEW_DISTANCE {
+                            see(r.id, r.state, distance);
                         }
                     }
                 }

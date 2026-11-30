@@ -11,7 +11,10 @@
 //!
 //! Шлётся не всё подряд, а только то, что нужно:
 //! - зомби, у которого что-то поменялось, и ещё [`REPEATS`] раза после
-//!   последнего изменения (вдруг пакет потерялся);
+//!   последнего изменения (вдруг пакет потерялся). Дальние реже: ближе
+//!   [`NEAR_DISTANCE`] каждую рассылку, до [`MID_DISTANCE`] 5 раз в секунду,
+//!   дальше раз в секунду (см. [`sends_every`]); между пакетами клиент ведёт
+//!   зомби сам по скорости и взгляду. Смена темпа, удара или прыжка идёт сразу;
 //! - остальные видимые зомби по очереди, каждый раз в [`REFRESH_SECS`], чтобы
 //!   клиент точно знал, что они всё ещё там;
 //! - номера зомби, которые ушли из дальности видимости (или исчезли);
@@ -35,6 +38,31 @@ pub const ZOMBIE_SEND_INTERVAL: Duration = Duration::from_millis(50);
 pub const ZOMBIE_VIEW_DISTANCE: f32 = 1000.0;
 /// Сколько раз повторить изменение после последнего изменения.
 pub const REPEATS: u8 = 3;
+/// Ближе этого (м) зомби шлётся каждую рассылку (20 раз в секунду).
+pub const NEAR_DISTANCE: f32 = 100.0;
+/// От [`NEAR_DISTANCE`] до этого (м) раз в [`MID_EVERY`] рассылок, дальше раз
+/// в [`FAR_EVERY`].
+pub const MID_DISTANCE: f32 = 300.0;
+/// 5 раз в секунду.
+pub const MID_EVERY: u32 = 4;
+/// Раз в секунду.
+pub const FAR_EVERY: u32 = 20;
+/// Дольше этого клиент не ведёт зомби сам по скорости и взгляду (вдруг
+/// пакет потерялся), с.
+pub const MAX_EXTRAPOLATION: f32 = 1.5;
+
+/// Раз в сколько рассылок шлётся меняющийся зомби на расстоянии `distance`
+/// (м) от игрока. Между пакетами клиент ведёт его по скорости и взгляду.
+pub fn sends_every(distance: f32) -> u32 {
+    if distance < NEAR_DISTANCE {
+        1
+    } else if distance < MID_DISTANCE {
+        MID_EVERY
+    } else {
+        FAR_EVERY
+    }
+}
+
 /// Раз в сколько секунд каждый видимый зомби приходит, даже если не менялся.
 pub const REFRESH_SECS: f32 = 2.0;
 /// Если зомби столько не приходил, клиент его убирает, с.
@@ -194,6 +222,10 @@ pub struct ZombieUpdateChannel;
 pub fn register(app: &mut App) {
     app.add_channel::<ZombieUpdateChannel>(ChannelSettings {
         mode: ChannelMode::UnorderedUnreliable,
+        // Если трафик упёрся в потолок, сначала идут игроки и машины, а
+        // зомби, что не влезли, не ждут: через 50 мс будет свежее.
+        priority: 0.5,
+        retry_unsent_messages: false,
         ..default()
     })
     .add_direction(NetworkDirection::ServerToClient);

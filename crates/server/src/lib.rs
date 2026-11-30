@@ -206,10 +206,20 @@ pub fn start_server(mut commands: Commands, server: Single<Entity, With<Server>>
 }
 
 /// Новый клиент стучится: готовим отправку ему состояния мира.
-fn on_new_link(trigger: On<Add<LinkOf>>, mut commands: Commands) {
-    commands
-        .entity(trigger.entity)
-        .insert((ReplicationSender, Name::new("Client")));
+///
+/// Сетевому клиенту ставим потолок трафика [`shared::LINK_BYTES_PER_SEC`]:
+/// если всё не влезает, lightyear шлёт сначала важное (по приоритету
+/// каналов), а устаревшие пакеты зомби выбрасывает (см.
+/// `shared::zombie_net::register`), вместо того чтобы копить очередь.
+/// Свой клиент в одиночной игре (в том же процессе) без потолка.
+fn on_new_link(trigger: On<Add<LinkOf>>, local: Query<(), With<Client>>, mut commands: Commands) {
+    let mut link = commands.entity(trigger.entity);
+    link.insert((ReplicationSender, Name::new("Client")));
+    if !local.contains(trigger.entity) {
+        // Заменяем целиком (убрать и поставить заново): так lightyear
+        // заново заводит каналы и размер кусков под это соединение.
+        link.remove::<Transport>().insert(Transport::new(shared::link_budget()));
+    }
 }
 
 /// Клиент подключился: отправляем ему рельеф и создаём персонажа.
