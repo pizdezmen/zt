@@ -191,7 +191,7 @@ impl Command for LeaveGame {
 fn start_local(world: &mut World, args: &world::WorldArgs) -> Result<(), String> {
     let (terrain, plan) = world::try_load_or_create(args)?;
     insert_terrain(world, terrain, plan);
-    world.insert_resource(::server::inventory::PlayerSaves::for_world(&args.name));
+    ::server::saves::insert_saves(world, &args.name);
     // Steam открыт: друзья тоже могут подключиться (через сеть Steam).
     // Иначе сервер слушает только этот компьютер.
     let steam_host = world.get_resource::<Steam>().map(|s| s.my_id);
@@ -321,6 +321,8 @@ fn start_steam(world: &mut World, host: u64) -> Result<(), String> {
 
 /// Останавливает сервер и клиент, убирает всё, что относится к миру.
 fn leave(world: &mut World) {
+    // Своя игра: сохранить мир, пока персонажи и машины на месте.
+    ::server::saves::save_all(world);
     if let Some(session) = world.remove_resource::<Session>() {
         if world.get_entity(session.client).is_ok() {
             world.trigger(Disconnect {

@@ -699,7 +699,7 @@ pub fn seat_requests(
 
 /// Куда встаёт вышедший: у своей двери, если там свободно, иначе с другой
 /// стороны, спереди, сзади; если всё занято, на крышу.
-fn exit_spot(state: &VehicleState, seat: u8, spatial: &SpatialQuery, terrain: Option<&Terrain>) -> Vec3 {
+pub fn exit_spot(state: &VehicleState, seat: u8, spatial: &SpatialQuery, terrain: Option<&Terrain>) -> Vec3 {
     let side = if seat % 2 == 0 { -1.0 } else { 1.0 };
     let z = seat_offset(seat).z;
     let out = BODY_SIZE.x / 2.0 + 0.6;
