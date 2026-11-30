@@ -1,5 +1,6 @@
 //! Слои плана мира поверх карты: вода, поселения, дороги, позже леса.
 
+use worldgen::cover::Cover;
 use worldgen::hydro::{Hydro, Stream};
 use worldgen::roads::{RoadClass, RoadNet};
 use worldgen::settlements::{Settlement, SettlementKind};
@@ -82,5 +83,31 @@ pub fn draw_roads(c: &mut Canvas, net: &RoadNet) {
     }
     for &(x, z, _) in &net.bridges {
         c.square(x, z, 24.0, [20, 20, 20], 1.0);
+    }
+}
+
+/// Цвет покрытия земли.
+pub fn cover_color(c: Cover) -> [f32; 3] {
+    match c {
+        Cover::Forest => [0.20, 0.40, 0.20],
+        Cover::Meadow => [0.56, 0.74, 0.40],
+        Cover::Field => [0.86, 0.80, 0.46],
+        Cover::Fallow => [0.66, 0.55, 0.38],
+        Cover::Swamp => [0.42, 0.56, 0.50],
+        Cover::Rock => [0.62, 0.60, 0.58],
+        Cover::Built => [0.62, 0.52, 0.50],
+    }
+}
+
+/// Только точки в центрах поселений (для карты покрытия, где застройка уже видна).
+pub fn draw_settlement_marks(c: &mut Canvas, list: &[Settlement]) {
+    for s in list {
+        c.disk(
+            s.x,
+            s.z,
+            (s.radius * 0.12).max(c.px * 1.5),
+            settlement_color(s.kind),
+            1.0,
+        );
     }
 }

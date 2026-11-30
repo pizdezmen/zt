@@ -25,6 +25,9 @@
 //!   (тонкие ручьи, реки толще) и поселения: тёмно-красные города,
 //!   красные городки, оранжевые сёла, жёлтые хутора; дороги: тёмные
 //!   трассы, светлые дороги, коричневые грунтовки, чёрные квадраты мосты;
+//! - `cover.png`: ПРЕДЛОЖЕНИЕ, что покрывает землю: тёмно-зелёный лес,
+//!   светло-зелёные луга, жёлтые поля, коричневая пашня, серо-зелёные
+//!   болота, серые скалы, розовато-серая застройка; поверх вода и дороги;
 //! - `report.txt`: настройки, высоты, размер файла рельефа, дома, время.
 
 use std::path::PathBuf;
@@ -36,6 +39,7 @@ mod layers;
 mod map;
 
 use worldgen::building::{self, HousePlan};
+use worldgen::cover::{Cover, land_cover};
 use worldgen::hydro::{Stream, generate_hydro};
 use worldgen::relief::{Landform, ReliefSettings, generate_varied};
 use worldgen::roads::{RoadClass, build_roads};
@@ -149,6 +153,24 @@ fn main() {
     let net = build_roads(&carved, &hydro, &varied.landforms, &towns);
     let roads_time = started.elapsed();
     layers::draw_roads(&mut world, &net);
+
+    // Предложение: леса, поля, луга, болота.
+    let started = Instant::now();
+    let cover = land_cover(args.seed, &carved, &hydro, &varied.landforms, &towns);
+    let cover_time = started.elapsed();
+    let cover_at = |x: f32, z: f32| cover[hydro.index_at(x, z)];
+    let cover_base = draw_map(&carved, px, 10.0, &|x, z, _| layers::cover_color(cover_at(x, z)));
+    let mut cover_map = canvas::Canvas::new(cover_base, carved.half_size(), px);
+    layers::draw_water(&mut cover_map, &hydro);
+    layers::draw_roads(&mut cover_map, &net);
+    layers::draw_settlement_marks(&mut cover_map, &towns);
+    let cover_report: Vec<String> = Cover::ALL
+        .iter()
+        .map(|&k| {
+            let share = cover.iter().filter(|&&c| c == k).count() as f32 / cover.len().max(1) as f32;
+            format!("{} {:.0}%", cover_name(k), 100.0 * share)
+        })
+        .collect();
     let roads_report = format!(
         "трассы {:.1} км, дороги {:.1} км, грунтовки {:.1} км, мостов {}, проложены за {:.2} с",
         net.length(RoadClass::Highway) / 1000.0,
@@ -190,7 +212,7 @@ fn main() {
         std::process::exit(1);
     }
 
-    for (name, img) in [("relief.png", &relief_map), ("landforms.png", &landform_map), ("world.png", &world.img)] {
+    for (name, img) in [("relief.png", &relief_map), ("landforms.png", &landform_map), ("world.png", &world.img), ("cover.png", &cover_map.img)] {
         let path = args.out.join(name);
         if let Err(e) = img.save(&path) {
             eprintln!("не удалось записать {}: {e}", path.display());
@@ -233,6 +255,7 @@ fn main() {
          Вода (предложение, world.png): {water_report}\n\
          Поселения (предложение, world.png): {}, расставлены за {:.2} с\n\
          Дороги (предложение, world.png): {roads_report}\n\
+         Покрытие (предложение, cover.png): {}, посчитано за {:.2} с\n\
          Дома ({}):\n{house_report}",
         s.seed,
         s.size,
@@ -254,6 +277,8 @@ fn main() {
         varied_time.as_secs_f32(),
         towns_report.join(", "),
         towns_time.as_secs_f32(),
+        cover_report.join(", "),
+        cover_time.as_secs_f32(),
         plans.len(),
     );
     let report_path = args.out.join("report.txt");
@@ -281,6 +306,18 @@ fn settlement_name(k: SettlementKind) -> &'static str {
         SettlementKind::Town => "городки",
         SettlementKind::Village => "сёла",
         SettlementKind::Hamlet => "хутора",
+    }
+}
+
+fn cover_name(c: Cover) -> &'static str {
+    match c {
+        Cover::Forest => "лес",
+        Cover::Meadow => "луга",
+        Cover::Field => "поля",
+        Cover::Fallow => "пашня и пар",
+        Cover::Swamp => "болота",
+        Cover::Rock => "скалы",
+        Cover::Built => "застройка",
     }
 }
 

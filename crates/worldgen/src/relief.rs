@@ -114,7 +114,7 @@ fn rotate(layer: u32, x: f64, z: f64) -> (f64, f64) {
 }
 
 /// Сумма слоёв шума −1..1: `octaves` слоёв, каждый вдвое мельче и слабее.
-fn fbm(seed: u64, x: f64, z: f64, scale: f64, octaves: u32, gain: f64) -> f64 {
+pub(crate) fn fbm(seed: u64, x: f64, z: f64, scale: f64, octaves: u32, gain: f64) -> f64 {
     let mut sum = 0.0;
     let mut amp = 1.0;
     let mut norm = 0.0;
