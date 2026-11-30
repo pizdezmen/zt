@@ -24,6 +24,9 @@ if (-not (Test-Path "assets\characters\player.glb")) {
 if (-not (Test-Path "assets\characters\zombies.glb")) {
     Write-Host "Нет assets\characters\zombies.glb: зомби в папке не будет" -ForegroundColor Yellow
 }
+if (-not (Test-Path "assets\vehicles\car.glb")) {
+    Write-Host "Нет assets\vehicles\car.glb: машина будет коробкой" -ForegroundColor Yellow
+}
 
 Step "2. Сборка release (первый раз 10-20 минут, дальше быстро)"
 # +crt-static: библиотека C++ (VCRUNTIME140.dll) зашивается в exe,
@@ -49,13 +52,17 @@ $dll = Get-ChildItem (Join-Path $release "build") -Recurse -Filter steam_api64.d
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $dll) { throw "Не нашёл steam_api64.dll в $release\build" }
 Copy-Item $dll.FullName $out -Force
-# Только то, что игра грузит: шрифты и две модели. Остальное в assets\
+# Только то, что игра грузит: шрифты и модели. Остальное в assets\
 # (архивы наборов, старые модели) в папку игры не попадает.
 if (Test-Path "$out\assets") { Remove-Item "$out\assets" -Recurse -Force }
 New-Item -ItemType Directory -Force "$out\assets\characters" | Out-Null
 Copy-Item "assets\fonts" "$out\assets\fonts" -Recurse
 foreach ($model in "player.glb", "zombies.glb") {
     if (Test-Path "assets\characters\$model") { Copy-Item "assets\characters\$model" "$out\assets\characters" }
+}
+if (Test-Path "assets\vehicles\car.glb") {
+    New-Item -ItemType Directory -Force "$out\assets\vehicles" | Out-Null
+    Copy-Item "assets\vehicles\car.glb" "$out\assets\vehicles"
 }
 $size = (Get-ChildItem $out -Recurse -File | Measure-Object Length -Sum).Sum / 1MB
 Write-Host ("Готово: {0} ({1:N0} МБ)" -f $out, $size) -ForegroundColor Green

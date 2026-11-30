@@ -305,7 +305,8 @@ fn spawn_car(
         None => NetworkTarget::All,
     };
     let spot = terrain.clamp_to_map(CAR_SPOT);
-    let position = Vec3::new(spot.x, terrain.height(spot.x, spot.y) + 1.0, spot.y);
+    // Чуть выше, чем стоит на колёсах (центр кузова ~1.2 м над землёй): падает на подвеску.
+    let position = Vec3::new(spot.x, terrain.height(spot.x, spot.y) + 1.4, spot.y);
     // Перёд машины смотрит в +X.
     let rotation = Quat::from_rotation_y(-core::f32::consts::FRAC_PI_2);
     let entity = commands
