@@ -12,12 +12,16 @@
 В glb подвижные части оружия отдельными узлами, игра двигает их сама:
   Body      корпус,
   Slide     затвор (откатывается назад при выстреле),
-  Magazine  магазин (прячется при перезарядке),
+  Magazine  магазин,
   Trigger   спуск.
+И пустые точки для рук (см. client/src/weapon/pose.rs):
+  MuzzlePoint   дуло,
+  SupportPoint  куда левую руку (цевьё, у пистолета под рукоять),
+  StockPoint    приклад (у длинных стволов, упирается в плечо).
 Обвесы из набора (глушитель, приклад) не берутся.
 Координаты как у оружия в игре: ствол смотрит в -Z, вверх +Y, метры.
 Начало координат там, где оружие держит рука (верх рукояти), как в наборе.
-В конце скрипт печатает, где дуло: это `muzzle` в client/src/weapon.rs.
+В конце скрипт печатает, где дуло (для проверки).
 
 Ассеты Synty в открытый репозиторий не кладём: glb собирается только локально.
 """
@@ -37,10 +41,38 @@ TEXTURE = ROOT + "Textures/PolygonApocalypse_Texture_01_A.png"
 
 # Имя файла в игре -> модель в наборе и какие части взять (суффикс узла FBX
 # после имени модели -> имя узла в glb).
+# Третье поле: длинный ли ствол (держат двумя руками у плеча).
 WEAPONS = {
     "pistol_01": (
         "SM_Wep_Pistol_01",
         {"": "Body", "_Slide_01": "Slide", "_Magazine_01": "Magazine", "_Trigger_01": "Trigger"},
+        False,
+    ),
+    "revolver_01": (
+        "SM_Wep_Revolver_01",
+        {"": "Body", "_Cylinder_01": "Frame", "_Cylinder_Spin_01": "Cylinder",
+         "_Hammer_01": "Hammer", "_Trigger_01": "Trigger"},
+        False,
+    ),
+    "smg_01": (
+        "SM_Wep_SubMGun_01",
+        {"": "Body", "_Slide_01": "Slide", "_Magazine_01": "Magazine", "_Trigger_01": "Trigger"},
+        True,
+    ),
+    "rifle_01": (
+        "SM_Wep_AssaultRifle_01",
+        {"": "Body", "_Slide_01": "Slide", "_Magazine_01": "Magazine", "_Trigger_01": "Trigger"},
+        True,
+    ),
+    "hunting_rifle_01": (
+        "SM_Wep_HuntingRifle_01",
+        {"": "Body", "_Bolt_01": "Bolt", "_Scope_01": "Scope", "_Trigger_01": "Trigger"},
+        True,
+    ),
+    "shotgun_01": (
+        "SM_Wep_Shotgun_01",
+        {"": "Body", "_Handle_01": "Grip", "_Trigger_01": "Trigger"},
+        True,
     ),
 }
 
@@ -63,7 +95,7 @@ def find_package(path: str) -> str:
 
 
 def extract(package: str, wanted: list[str], dest: str) -> dict[str, str]:
-    """Достаёт файлы из .unitypackage по их пути в Unity (см. convert_synty_car.py)."""
+    """Достаёт файлы из .unitypackage по их пути в Unity (см. convert_synty_vehicles.py)."""
     paths, assets = {}, {}
     with tarfile.open(package, "r:gz") as tar:
         for m in tar:
@@ -85,7 +117,7 @@ def extract(package: str, wanted: list[str], dest: str) -> dict[str, str]:
     return out
 
 
-def convert(fbx: str, model: str, parts: dict[str, str], texture: str, out: str):
+def convert(fbx: str, model: str, parts: dict[str, str], long: bool, texture: str, out: str):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.fbx(filepath=fbx)
 
@@ -132,6 +164,23 @@ def convert(fbx: str, model: str, parts: dict[str, str], texture: str, out: str)
     tip_y = max(v.y for v in verts)
     near = [v for v in verts if v.y > tip_y - 0.01]
     tip_z = sum(v.z for v in near) / len(near)
+    body = [v.co for v in keep["Body"][0].data.vertices]
+    if long:
+        # Приклад: задний край корпуса. Цевьё: низ корпуса на середине ствола.
+        back_y = min(v.y for v in body)
+        back = [v for v in body if v.y < back_y + 0.02]
+        stock = (0.0, back_y, sum(v.z for v in back) / len(back))
+        mid_y = tip_y * 0.55
+        under = [v.z for v in body if abs(v.y - mid_y) < 0.03] or [0.0]
+        support = (0.0, mid_y, min(under) + 0.015)
+    else:
+        # Короткий: левая ладонь под рукоятью слева, приклада нет.
+        stock = (0.0, 0.0, 0.0)
+        support = (-0.03, -0.01, -0.07)
+    for name, at in (("MuzzlePoint", (0.0, tip_y, tip_z)), ("SupportPoint", support), ("StockPoint", stock)):
+        empty = bpy.data.objects.new(name, None)
+        empty.location = at
+        bpy.context.scene.collection.objects.link(empty)
 
     bpy.ops.export_scene.gltf(
         filepath=out,
@@ -148,10 +197,10 @@ def main():
     src, out_dir = args()
     os.makedirs(out_dir, exist_ok=True)
     tmp = tempfile.mkdtemp()
-    models = {key: ROOT + f"Models/{model}.fbx" for key, (model, _) in WEAPONS.items()}
+    models = {key: ROOT + f"Models/{model}.fbx" for key, (model, _, _) in WEAPONS.items()}
     files = extract(find_package(src), list(models.values()) + [TEXTURE], tmp)
-    for key, (model, parts) in WEAPONS.items():
-        convert(files[models[key]], model, parts, files[TEXTURE], os.path.join(out_dir, f"{key}.glb"))
+    for key, (model, parts, long) in WEAPONS.items():
+        convert(files[models[key]], model, parts, long, files[TEXTURE], os.path.join(out_dir, f"{key}.glb"))
     print(f"Готово: {out_dir}")
 
 

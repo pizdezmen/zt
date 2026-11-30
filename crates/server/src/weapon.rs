@@ -19,6 +19,7 @@ use lightyear::prelude::*;
 use shared::inventory::{Inventory, ItemCatalog, ItemId};
 use shared::inventory_net::InventoryChannel;
 use shared::seat::Seated;
+use shared::sound::{HEAR_RANGE, SoundAt, SoundChannel, SoundKind};
 use shared::obstacle::Obstacles;
 use shared::weapon::{
     BULLET_MAX_TIME, Fire, GunDef, HitClaim, HitZone, PIERCE_FALLOFF, Reload,
@@ -158,7 +159,7 @@ fn handle_fire(
         for fire in shots {
             // Номер разобран при любом исходе: клиент перестаёт считать этот
             // выстрел своим и видит патроны, как их считает сервер.
-            gunner.last_shot = fire.shot;
+            gunner.last_shot = fire.last_shot();
             let Some((item, gun)) = gun_in_hands(&inv, &catalog) else {
                 continue;
             };
@@ -169,8 +170,11 @@ fn handle_fire(
                 && gunner.next_allowed <= now + RATE_SLACK
                 && fire.origin.is_finite()
                 && fire.origin.distance(shoulder) <= MUZZLE_REACH
-                && fire.dir.is_finite()
-                && (fire.dir.length() - 1.0).abs() < 0.01;
+                && fire.dirs.len() == gun.pellets.max(1) as usize
+                && fire
+                    .dirs
+                    .iter()
+                    .all(|d| d.is_finite() && (d.length() - 1.0).abs() < 0.01);
             if !ok {
                 debug!("Выстрел {} не принят", fire.shot);
                 continue;
@@ -179,20 +183,23 @@ fn handle_fire(
             if let Some(stack) = inv.in_hands_mut() {
                 stack.loaded -= 1;
             }
-            gunner.shots.push_back(Shot {
-                shot: fire.shot,
-                origin: fire.origin,
-                velocity: fire.dir * gun.speed,
-                item,
-                at: now,
-                pierced: 0,
-                hit: Vec::new(),
-            });
+            // Каждая дробина отдельная пуля со своим номером.
+            for (i, dir) in fire.dirs.iter().enumerate() {
+                gunner.shots.push_back(Shot {
+                    shot: fire.shot.wrapping_add(i as u16),
+                    origin: fire.origin,
+                    velocity: *dir * gun.speed,
+                    item,
+                    at: now,
+                    pierced: 0,
+                    hit: Vec::new(),
+                });
+            }
             fired.push((
                 client,
                 ShotFired {
                     origin: fire.origin,
-                    dir: fire.dir,
+                    dirs: fire.dirs,
                     item,
                 },
             ));
@@ -213,7 +220,7 @@ fn handle_fire(
         };
         for (shooter, shot) in &fired {
             if *shooter != client && shot.origin.distance(me.0) <= SHOT_VISIBLE {
-                sender.send::<ShotChannel>(*shot);
+                sender.send::<ShotChannel>(shot.clone());
             }
         }
     }
@@ -349,15 +356,19 @@ fn check_hit(
 fn handle_reload(
     time: Res<Time>,
     catalog: Res<ItemCatalog>,
-    mut receivers: Query<(&mut MessageReceiver<Reload>, Option<&PlayerEntity>), With<ClientOf>>,
-    mut players: Query<(&Inventory, &mut Gunner, Has<Seated>)>,
+    mut receivers: Query<(Entity, &mut MessageReceiver<Reload>, Option<&PlayerEntity>), With<ClientOf>>,
+    mut players: Query<(&SimPosition, &Inventory, &mut Gunner, Has<Seated>)>,
+    mut hearers: Query<(Entity, &mut MessageSender<SoundAt>, Option<&PlayerEntity>), With<ClientOf>>,
 ) {
     let now = time.elapsed_secs_f64();
-    for (mut receiver, me) in &mut receivers {
+    let mut started: Vec<(Entity, Vec3)> = Vec::new();
+    for (client, mut receiver, me) in &mut receivers {
         if receiver.receive().count() == 0 {
             continue;
         }
-        let Some((inv, mut gunner, seated)) = me.and_then(|me| players.get_mut(me.0).ok()) else {
+        let Some((position, inv, mut gunner, seated)) =
+            me.and_then(|me| players.get_mut(me.0).ok())
+        else {
             continue;
         };
         let Some((item, gun)) = gun_in_hands(inv, &catalog) else {
@@ -373,6 +384,25 @@ fn handle_reload(
             continue;
         }
         gunner.reload = Some((inv.selected, item, now + gun.reload as f64));
+        started.push((client, position.0 + Vec3::Y * SHOULDER));
+    }
+
+    // Остальным игрокам рядом: звук перезарядки.
+    if started.is_empty() {
+        return;
+    }
+    for (client, mut sender, me) in &mut hearers {
+        let Some((me, ..)) = me.and_then(|me| players.get(me.0).ok()) else {
+            continue;
+        };
+        for &(who, at) in &started {
+            if who != client && at.distance(me.0) <= HEAR_RANGE {
+                sender.send::<SoundChannel>(SoundAt {
+                    kind: SoundKind::Reload,
+                    at,
+                });
+            }
+        }
     }
 }
 

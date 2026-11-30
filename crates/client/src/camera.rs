@@ -7,6 +7,7 @@
 //! В машине камера смотрит на машину издалека и выше. Мышью её можно крутить;
 //! если мышь не трогать, на ходу она сама заходит за машину.
 
+use shared::weapon::AimPose;
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
     prelude::*,
@@ -33,6 +34,9 @@ pub enum CameraMode {
 const SHOULDER_HEIGHT: f32 = 1.55;
 /// Сдвиг вправо, чтобы персонаж был не по центру, а слева от прицела.
 const SHOULDER_OFFSET: f32 = 0.6;
+/// Целится: камера на таком расстоянии за плечом, м, и как быстро подходит.
+const AIM_DISTANCE: f32 = 1.4;
+const AIM_SHARPNESS: f32 = 12.0;
 const TP_MIN_DISTANCE: f32 = 1.5;
 const TP_MAX_DISTANCE: f32 = 7.0;
 /// Камера не ближе этого к стене, в которую упёрлась, м.
@@ -73,6 +77,8 @@ pub struct GameCamera {
     mouse_idle: f32,
     /// Сглаженная точка, за которой следим.
     focus: Vec3,
+    /// Насколько камера подошла к плечу для прицеливания (0..1, плавно).
+    aim: f32,
 }
 
 impl GameCamera {
@@ -124,6 +130,7 @@ fn spawn_camera(mut commands: Commands) {
             car_distance: 7.5,
             mouse_idle: 0.0,
             focus: Vec3::Y * SHOULDER_HEIGHT,
+            aim: 0.0,
         },
         Transform::from_xyz(0.0, 2.5, 4.0).looking_at(Vec3::Y, Vec3::Y),
     ));
@@ -210,17 +217,24 @@ fn follow_player(
     time: Res<Time>,
     mode: Res<CameraMode>,
     terrain: Option<Res<Terrain>>,
-    player: Single<(&Transform, Option<&Seated>), (With<LocalPlayer>, Without<GameCamera>)>,
-    cars: Query<(&Transform, &VehicleState), (With<Vehicle>, Without<GameCamera>)>,
+    player: Single<
+        (&Transform, Option<&Seated>, Option<&AimPose>),
+        (With<LocalPlayer>, Without<GameCamera>),
+    >,
+    cars: Query<(&Transform, &Vehicle, &VehicleState), Without<GameCamera>>,
     camera: Single<(&mut Transform, &mut GameCamera)>,
     spatial: SpatialQuery,
 ) {
     let (mut cam_tf, mut cam) = camera.into_inner();
     let blend = 1.0 - (-FOLLOW_SHARPNESS * time.delta_secs()).exp();
-    let (player, seated) = *player;
+    let (player, seated, pose) = *player;
+    let aiming = pose.is_some_and(|p| p.raised) as i32 as f32;
+    cam.aim += (aiming - cam.aim) * (1.0 - (-AIM_SHARPNESS * time.delta_secs()).exp());
     let car = seated.and_then(|s| cars.get(s.vehicle).ok());
 
-    if let Some((car_tf, state)) = car {
+    if let Some((car_tf, vehicle, state)) = car {
+        // Длинные машины (автобус, тягач) камера видит издальше.
+        let extra = (vehicle.spec().body.z - 5.0).max(0.0) * 0.8;
         // На ходу без мыши камера заходит за машину (по ходу движения).
         let forward = state.forward();
         let speed = state.forward_speed();
@@ -240,7 +254,7 @@ fn follow_player(
         match *mode {
             CameraMode::ThirdPerson => {
                 let rotation = Quat::from_euler(EulerRot::YXZ, cam.yaw, cam.pitch, 0.0);
-                cam_tf.translation = cam.focus + rotation * Vec3::new(0.0, 0.0, cam.car_distance);
+                cam_tf.translation = cam.focus + rotation * Vec3::new(0.0, 0.0, cam.car_distance + extra);
                 let ground = terrain
                     .as_ref()
                     .map_or(0.0, |t| t.height(cam_tf.translation.x, cam_tf.translation.z));
@@ -262,7 +276,9 @@ fn follow_player(
             cam.focus = cam.focus.lerp(target, blend);
             // Поворот камеры не сглаживаем, иначе прицел «плывёт».
             let rotation = Quat::from_euler(EulerRot::YXZ, cam.yaw, cam.pitch, 0.0);
-            let offset = Vec3::new(SHOULDER_OFFSET, 0.0, cam.third_person_distance);
+            // Целится: камера ближе, над правым плечом.
+            let distance = cam.third_person_distance.min(AIM_DISTANCE.lerp(cam.third_person_distance, 1.0 - cam.aim));
+            let offset = Vec3::new(SHOULDER_OFFSET, 0.0, distance);
             cam_tf.translation = cam.focus + rotation * offset;
             // Стена (дома и т. п.) между игроком и камерой: камера ближе к игроку.
             let to_cam = cam_tf.translation - cam.focus;
