@@ -128,7 +128,7 @@ impl Plugin for SharedPlugin {
             )
             .add_systems(
                 FixedUpdate,
-                (simulate_characters, crowd::push_bodies)
+                (simulate_characters, crowd::push_bodies, weapon::update_aim_pose)
                     .chain()
                     .after(vehicle::VehicleSystems::Drive),
             );
