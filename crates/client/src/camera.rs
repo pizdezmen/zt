@@ -223,7 +223,7 @@ fn follow_player(
         (&Transform, Option<&Seated>, Option<&AimPose>),
         (With<LocalPlayer>, Without<GameCamera>),
     >,
-    cars: Query<(&Transform, &VehicleState), (With<Vehicle>, Without<GameCamera>)>,
+    cars: Query<(&Transform, &Vehicle, &VehicleState), Without<GameCamera>>,
     camera: Single<(&mut Transform, &mut GameCamera)>,
     spatial: SpatialQuery,
 ) {
@@ -234,7 +234,9 @@ fn follow_player(
     cam.aim += (aiming - cam.aim) * (1.0 - (-AIM_SHARPNESS * time.delta_secs()).exp());
     let car = seated.and_then(|s| cars.get(s.vehicle).ok());
 
-    if let Some((car_tf, state)) = car {
+    if let Some((car_tf, vehicle, state)) = car {
+        // Длинные машины (автобус, тягач) камера видит издальше.
+        let extra = (vehicle.spec().body.z - 5.0).max(0.0) * 0.8;
         // На ходу без мыши камера заходит за машину (по ходу движения).
         let forward = state.forward();
         let speed = state.forward_speed();
@@ -254,7 +256,7 @@ fn follow_player(
         match *mode {
             CameraMode::ThirdPerson => {
                 let rotation = Quat::from_euler(EulerRot::YXZ, cam.yaw, cam.pitch, 0.0);
-                cam_tf.translation = cam.focus + rotation * Vec3::new(0.0, 0.0, cam.car_distance);
+                cam_tf.translation = cam.focus + rotation * Vec3::new(0.0, 0.0, cam.car_distance + extra);
                 let ground = terrain
                     .as_ref()
                     .map_or(0.0, |t| t.height(cam_tf.translation.x, cam_tf.translation.z));

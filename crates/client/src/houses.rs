@@ -5,6 +5,7 @@
 //! больше [`MAX_BUILD_PER_FRAME`] за кадр, чтобы не было рывков) и убираются,
 //! когда камера ушла далеко.
 //! Крыша плоская, видна всегда (и когда игрок внутри).
+//! Мебели в сетке дома нет: её ставит [`crate::interior`] у ближних домов.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -56,7 +57,7 @@ fn color(kind: BlockKind) -> [f32; 4] {
     let c = match kind {
         BlockKind::Wall => [0.80, 0.76, 0.68],
         BlockKind::Roof => [0.36, 0.33, 0.31],
-        BlockKind::Furniture(k) => shared::houses::furniture_def(k).map_or([1.0, 0.0, 1.0], |d| [d.color.0, d.color.1, d.color.2]),
+        BlockKind::Furniture(_) => unreachable!("мебель не в сетке дома"),
         BlockKind::Foundation | BlockKind::Ramp | BlockKind::Stairs => [0.50, 0.49, 0.47],
         BlockKind::Floor(room) => match room {
             RoomKind::Kitchen => [0.62, 0.60, 0.55],
@@ -78,7 +79,7 @@ fn house_mesh(blocks: &[Block]) -> Mesh {
     let mut normal = Vec::with_capacity(blocks.len() * 24);
     let mut col = Vec::with_capacity(blocks.len() * 24);
     let mut idx = Vec::with_capacity(blocks.len() * 36);
-    for b in blocks {
+    for b in blocks.iter().filter(|b| !matches!(b.kind, BlockKind::Furniture(_))) {
         let c = color(b.kind);
         for axis in 0..3 {
             for sign in [-1.0f32, 1.0] {
