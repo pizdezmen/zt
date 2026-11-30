@@ -17,6 +17,7 @@ mod camera;
 mod foot_ik;
 mod hud;
 mod input;
+mod inventory;
 mod net;
 mod perf_overlay;
 mod player;
@@ -89,6 +90,7 @@ fn main() {
         zombie::ZombiePlugin,
         zombie_net::ZombieNetPlugin,
         vehicle::VehiclePlugin,
+        inventory::InventoryUiPlugin,
     ));
 
     if let Some(mode) = start {

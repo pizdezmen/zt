@@ -52,6 +52,7 @@ fn read_input(
     mouse: Res<ButtonInput<MouseButton>>,
     settings: Res<Settings>,
     screen: Res<Screen>,
+    inventory: Res<crate::inventory::InventoryOpen>,
     window: Single<&Window>,
     mode: Res<CameraMode>,
     camera: Single<(&Camera, &GlobalTransform, &GameCamera)>,
@@ -74,7 +75,10 @@ fn read_input(
     }
     let b = &settings.bindings;
     let pressed = |c| b.pressed(c, &keys, &mouse);
-    let just = |c| b.just_pressed(c, &keys, &mouse);
+    // С открытым инвентарём можно ходить, но мышь и разовые действия
+    // (удар, прыжок, сесть в машину) заняты экраном.
+    let busy = inventory.0;
+    let just = |c| !busy && b.just_pressed(c, &keys, &mouse);
 
     // dir.x: вправо, dir.y: вперёд (от камеры).
     let mut dir = Vec2::ZERO;

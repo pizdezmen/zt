@@ -144,16 +144,18 @@ fn switch_mode(
     }
 }
 
-/// Курсор спрятан и захвачен только в игре, без меню, в виде из-за спины.
+/// Курсор спрятан и захвачен только в игре, без меню и инвентаря, в виде из-за спины.
 fn grab_cursor(
     mode: Res<CameraMode>,
     screen: Res<Screen>,
     state: Res<State<GameState>>,
+    inventory: Res<crate::inventory::InventoryOpen>,
     window: Single<&Window>,
     mut cursor: Single<&mut CursorOptions>,
 ) {
     let lock = *mode == CameraMode::ThirdPerson
         && *screen == Screen::None
+        && !inventory.0
         && *state.get() == GameState::InGame
         && window.focused;
     let grab_mode = if lock {
