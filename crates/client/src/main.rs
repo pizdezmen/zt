@@ -19,6 +19,7 @@ mod houses;
 mod hud;
 mod input;
 mod inventory;
+mod minimap;
 mod net;
 mod perf_overlay;
 mod player;
@@ -96,6 +97,7 @@ fn main() {
         inventory::InventoryUiPlugin,
     ));
     app.add_plugins(world_plan::WorldPlanPlugin);
+    app.add_plugins(minimap::MinimapPlugin);
     app.add_plugins(houses::HousesPlugin);
     app.add_plugins(weapon::WeaponPlugin);
 
