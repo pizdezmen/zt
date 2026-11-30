@@ -14,6 +14,7 @@ pub mod population;
 pub mod saves;
 pub mod weapon;
 pub mod world;
+pub mod world_cars;
 pub mod zombie_brain;
 pub mod zombie_nav;
 pub mod zombie_net;
@@ -54,6 +55,7 @@ impl Plugin for GameServerPlugin {
                 zombie_brain::ZombieBrainPlugin,
                 saves::SavesPlugin,
                 population::PopulationPlugin,
+                world_cars::WorldCarsPlugin,
             ))
             .add_observer(on_new_link)
             .add_observer(on_connected)
@@ -321,12 +323,12 @@ pub fn place_zombies(
 }
 
 /// Где стоит первая машина: перед местом появления игроков, боком к ним.
-const CAR_SPOT: Vec2 = Vec2::new(0.0, -8.0);
+const CAR_SPOT: Vec2 = world_cars::FIRST_CAR_SPOT;
 
 /// Первая машина. Ставится, когда подключился первый игрок (в одиночной игре
 /// свой игрок подключён к серверу напрямую и получает её как есть, без сети).
 fn spawn_car(
-    vehicles: Query<(), With<Vehicle>>,
+    vehicles: Query<(), (With<Vehicle>, Without<world_cars::WorldCar>)>,
     saved: Option<Res<saves::Vehicles>>,
     clients: Query<(&RemoteId, Has<HostClient>), (With<ClientOf>, With<Connected>)>,
     terrain: Option<Res<Terrain>>,
