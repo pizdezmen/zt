@@ -24,8 +24,8 @@ if (-not (Test-Path "assets\characters\player.glb")) {
 if (-not (Test-Path "assets\characters\zombies.glb")) {
     Write-Host "Нет assets\characters\zombies.glb: зомби в папке не будет" -ForegroundColor Yellow
 }
-if (-not (Test-Path "assets\vehicles\car.glb")) {
-    Write-Host "Нет assets\vehicles\car.glb: машина будет коробкой" -ForegroundColor Yellow
+if (-not (Get-ChildItem "assets\vehicles\*.glb" -ErrorAction SilentlyContinue)) {
+    Write-Host "Нет моделей машин в assets\vehicles: машины будут коробками" -ForegroundColor Yellow
 }
 if (-not (Test-Path "assets\furniture\furniture.glb")) {
     Write-Host "Нет assets\furniture\furniture.glb: мебель будет коробками" -ForegroundColor Yellow
@@ -55,17 +55,20 @@ $dll = Get-ChildItem (Join-Path $release "build") -Recurse -Filter steam_api64.d
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $dll) { throw "Не нашёл steam_api64.dll в $release\build" }
 Copy-Item $dll.FullName $out -Force
-# Только то, что игра грузит: шрифты и модели. Остальное в assets\
+# Только то, что игра грузит: шрифты, звуки и модели. Остальное в assets\
 # (архивы наборов, старые модели) в папку игры не попадает.
 if (Test-Path "$out\assets") { Remove-Item "$out\assets" -Recurse -Force }
 New-Item -ItemType Directory -Force "$out\assets\characters" | Out-Null
 Copy-Item "assets\fonts" "$out\assets\fonts" -Recurse
+Copy-Item "assets\sounds" "$out\assets\sounds" -Recurse
 foreach ($model in "player.glb", "zombies.glb") {
     if (Test-Path "assets\characters\$model") { Copy-Item "assets\characters\$model" "$out\assets\characters" }
 }
-if (Test-Path "assets\vehicles\car.glb") {
+# Модели машин: по файлу на вид (car.glb от прежней сборки игра уже не грузит).
+$cars = Get-ChildItem "assets\vehicles\*.glb" -ErrorAction SilentlyContinue | Where-Object Name -ne "car.glb"
+if ($cars) {
     New-Item -ItemType Directory -Force "$out\assets\vehicles" | Out-Null
-    Copy-Item "assets\vehicles\car.glb" "$out\assets\vehicles"
+    $cars | Copy-Item -Destination "$out\assets\vehicles"
 }
 if (Test-Path "assets\furniture\furniture.glb") {
     New-Item -ItemType Directory -Force "$out\assets\furniture" | Out-Null

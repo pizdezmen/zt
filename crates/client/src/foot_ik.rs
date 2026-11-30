@@ -27,12 +27,17 @@ use shared::{Action, MotionState, Stance};
 
 pub struct FootIkPlugin;
 
+/// IK ног (после него можно двигать другие кости, например руки).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct FootIkSystems;
+
 impl Plugin for FootIkPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             PostUpdate,
             (find_leg_bones, solve_feet)
                 .chain()
+                .in_set(FootIkSystems)
                 .after(TransformSystems::Propagate),
         );
     }

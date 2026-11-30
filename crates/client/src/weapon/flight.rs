@@ -141,6 +141,7 @@ pub(super) fn fly_bullets(
                 8,
                 &mut seed,
             );
+            commands.write_message(PlaySfx::at(Sfx::HitFlesh, point));
             if let Some(shot) = f.shot {
                 let zone = HitZone::at_height((point.y - feet.y).clamp(0.0, STANDING_HEIGHT));
                 for mut sender in &mut senders {
@@ -165,6 +166,7 @@ pub(super) fn fly_bullets(
                     let point = a.lerp(b, k);
                     if f.pierce > 0 {
                         spawn_burst(&mut commands, &assets.dust, point, Vec3::Y, 6, &mut seed);
+                        commands.write_message(PlaySfx::at(Sfx::HitGround, point));
                     }
                 }
                 true
