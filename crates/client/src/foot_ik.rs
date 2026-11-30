@@ -25,6 +25,8 @@ use shared::seat::Seated;
 use shared::zombie::Zombie;
 use shared::{Action, MotionState, Stance};
 
+use crate::zombie::ZombieLod;
+
 pub struct FootIkPlugin;
 
 /// IK ног (после него можно двигать другие кости, например руки).
@@ -168,26 +170,50 @@ fn solve_feet(
     time: Res<Time>,
     terrain: Option<Res<Terrain>>,
     spatial: SpatialQuery,
-    mut rigs: Query<(&Transform, Option<&MotionState>, Option<&Zombie>, Has<Seated>, &mut FootIk)>,
+    mut rigs: Query<(
+        &Transform,
+        Option<&MotionState>,
+        Option<&Zombie>,
+        Option<&ZombieLod>,
+        Has<Seated>,
+        &mut FootIk,
+    )>,
     mut transforms: Query<(&mut Transform, &mut GlobalTransform), Without<FootIk>>,
     parents: Query<&ChildOf>,
     children: Query<&Children>,
 ) {
     let dt = time.delta_secs();
     let filter = SpatialQueryFilter::from_mask(GameLayer::World);
-    for (root_tf, state, zombie, seated, mut ik) in &mut rigs {
-        let wanted = match (state, zombie) {
-            // В машине ноги не на земле.
-            _ if seated => false,
-            (Some(state), _) => wants_ik(state),
-            (None, Some(zombie)) => !zombie.airborne,
-            // Пробный зомби у клиента всегда стоит на земле.
-            (None, None) => true,
-        };
+    for (root_tf, state, zombie, lod, seated, mut ik) in &mut rigs {
+        // Кости зомби в этом кадре не считались (далеко или не видно):
+        // ноги остаются как были.
+        if lod.is_some_and(|l| !l.animated) {
+            continue;
+        }
+        let near = lod.is_none_or(|l| l.ik);
+        let wanted = near
+            && match (state, zombie) {
+                // В машине ноги не на земле.
+                _ if seated => false,
+                (Some(state), _) => wants_ik(state),
+                (None, Some(zombie)) => !zombie.airborne,
+                // Пробный зомби у клиента всегда стоит на земле.
+                (None, None) => true,
+            };
         let target_weight = if wanted { 1.0 } else { 0.0 };
         ik.weight += (target_weight - ik.weight) * (1.0 - (-WEIGHT_SPEED * dt).exp());
         if seated {
             ik.weight = 0.0;
+        }
+        // IK выключился совсем: лучи в землю не нужны, таз на место.
+        if !wanted && ik.weight < 0.001 {
+            if ik.pelvis != 0.0 {
+                ik.pelvis = 0.0;
+                if let Ok((mut model_tf, _)) = transforms.get_mut(ik.model) {
+                    model_tf.translation.y = 0.0;
+                }
+            }
+            continue;
         }
         let root_y = root_tf.translation.y;
         // Модель смотрит в свою +Z, значит её «вправо» это -X.
