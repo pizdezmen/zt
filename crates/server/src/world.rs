@@ -2,7 +2,8 @@
 //!
 //! ```text
 //! saves/<имя>/
-//!   world.ron      зерно, размер и настройки рельефа, чтобы их можно было прочитать
+//!   world.ron      зерно, размер и настройки рельефа, чтобы их можно было прочитать,
+//!                  и версия генератора (`generator`), см. [`settle_generator`]
 //!   terrain.bin    рельеф: настройки и сжатая сетка высот
 //!   plan.bin       план мира: озёра, реки, дороги, место появления
 //!                  (у миров, созданных до него, файла нет: вода и дороги пустые)
@@ -76,10 +77,19 @@ impl WorldArgs {
     }
 }
 
-#[derive(serde::Serialize)]
-struct WorldInfo<'a> {
-    name: &'a str,
-    terrain: &'a TerrainSettings,
+/// `world.ron`.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct WorldInfo {
+    name: String,
+    terrain: TerrainSettings,
+    /// [`worldgen::GENERATOR_VERSION`], которой сделаны изменения мира. У
+    /// миров, созданных до этого поля, первая версия.
+    #[serde(default = "first_generator")]
+    generator: u32,
+}
+
+fn first_generator() -> u32 {
+    1
 }
 
 /// Папка `saves/`: рядом с exe у собранной игры, см. [`shared::data_dir`].
@@ -221,8 +231,9 @@ pub fn world_exists(name: &str) -> bool {
 pub fn save(dir: &Path, name: &str, terrain: &TerrainData, plan: &WorldPlan) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let info = WorldInfo {
-        name,
-        terrain: &terrain.settings,
+        name: name.to_string(),
+        terrain: terrain.settings.clone(),
+        generator: worldgen::GENERATOR_VERSION,
     };
     let text = ron::ser::to_string_pretty(&info, ron::ser::PrettyConfig::default())
         .map_err(std::io::Error::other)?;
@@ -232,6 +243,16 @@ pub fn save(dir: &Path, name: &str, terrain: &TerrainData, plan: &WorldPlan) -> 
 }
 
 pub fn load(dir: &Path) -> Result<(Terrain, Plan), Box<dyn std::error::Error>> {
+    match settle_generator(dir) {
+        Ok(Some(GeneratorChange { from, kept })) => warn!(
+            "Мир создан генератором версии {from}, сейчас {}: взятый лут, убитые зомби и \
+             тронутые машины начинаются заново, старые изменения лежат в {}",
+            worldgen::GENERATOR_VERSION,
+            kept.map_or_else(|| "(их не было)".to_string(), |p| p.display().to_string()),
+        ),
+        Ok(None) => {}
+        Err(e) => warn!("Версия генератора мира не проверена: {e}"),
+    }
     let bytes = std::fs::read(dir.join("terrain.bin"))?;
     let terrain = Terrain::new(TerrainData::from_bytes(&bytes)?);
     // Мир, созданный до плана: без воды и дорог.
@@ -259,6 +280,53 @@ pub fn load(dir: &Path) -> Result<(Terrain, Plan), Box<dyn std::error::Error>> {
     }
     let plan = Plan::new(plan, &terrain);
     Ok((terrain, plan))
+}
+
+/// Мир сменил версию генератора: с какой и куда отложены старые изменения.
+#[derive(Debug, PartialEq)]
+pub struct GeneratorChange {
+    pub from: u32,
+    pub kept: Option<PathBuf>,
+}
+
+/// Изменения мира (`changes/`) ссылаются на вещи по номерам: мебель N в доме,
+/// зомби N, место машины N. Эти номера считает генератор на лету, и у другой
+/// версии генератора ([`worldgen::GENERATOR_VERSION`]) они указывают на другие
+/// вещи. Поэтому, если мир записан другой версией, папка изменений не
+/// удаляется, а переименовывается в `changes-v<старая версия>` (лут, убитые
+/// зомби и тронутые машины мира начинаются заново), а в `world.ron` пишется
+/// новая версия. Рельеф, план, игроки с инвентарём и их машины
+/// (`vehicles.ron`) остаются как были.
+pub fn settle_generator(dir: &Path) -> std::io::Result<Option<GeneratorChange>> {
+    let path = dir.join("world.ron");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut info: WorldInfo = ron::from_str(&text).map_err(std::io::Error::other)?;
+    let from = info.generator;
+    if from == worldgen::GENERATOR_VERSION {
+        return Ok(None);
+    }
+    let changes = dir.join("changes");
+    let kept = if changes.exists() {
+        let mut target = dir.join(format!("changes-v{from}"));
+        let mut n = 2;
+        while target.exists() {
+            target = dir.join(format!("changes-v{from}-{n}"));
+            n += 1;
+        }
+        std::fs::rename(&changes, &target)?;
+        Some(target)
+    } else {
+        None
+    };
+    info.generator = worldgen::GENERATOR_VERSION;
+    let text = ron::ser::to_string_pretty(&info, ron::ser::PrettyConfig::default())
+        .map_err(std::io::Error::other)?;
+    write_atomic(&path, text.as_bytes())?;
+    Ok(Some(GeneratorChange { from, kept }))
 }
 
 /// Сначала во временный файл, потом переименование: если игра упадёт посреди
@@ -315,6 +383,47 @@ mod tests {
         std::fs::remove_file(dir.join("plan.bin")).unwrap();
         assert_eq!(*load(&dir).unwrap().1, WorldPlan::default());
         assert!(std::fs::read_to_string(dir.join("world.ron")).unwrap().contains("seed: 9"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn other_generator_keeps_changes_aside() {
+        let dir = std::env::temp_dir().join(format!("zt-world-gen-{}", std::process::id()));
+        let (terrain, plan) = worldgen::plan::build_world(9, 512);
+        save(&dir, "test", &terrain, &plan).unwrap();
+        assert!(
+            std::fs::read_to_string(dir.join("world.ron"))
+                .unwrap()
+                .contains(&format!("generator: {}", worldgen::GENERATOR_VERSION))
+        );
+        // Та же версия: ничего не трогаем.
+        std::fs::create_dir_all(dir.join("changes")).unwrap();
+        std::fs::write(dir.join("changes/0_0.ron"), "()").unwrap();
+        assert_eq!(settle_generator(&dir).unwrap(), None);
+        assert!(dir.join("changes/0_0.ron").exists());
+
+        // Мир от старой версии (поля ещё не было = версия 1).
+        let old = std::fs::read_to_string(dir.join("world.ron"))
+            .unwrap()
+            .replace(&format!("generator: {}", worldgen::GENERATOR_VERSION), "generator: 0");
+        std::fs::write(dir.join("world.ron"), old).unwrap();
+        let got = settle_generator(&dir).unwrap().unwrap();
+        assert_eq!(got.from, 0);
+        assert_eq!(got.kept, Some(dir.join("changes-v0")));
+        assert!(!dir.join("changes").exists());
+        assert!(dir.join("changes-v0/0_0.ron").exists());
+        // Версия записана, второй раз ничего не делаем; мир грузится.
+        assert_eq!(settle_generator(&dir).unwrap(), None);
+        assert!(load(&dir).is_ok());
+
+        // Файл без поля = первая версия.
+        let info: WorldInfo = ron::from_str(
+            &std::fs::read_to_string(dir.join("world.ron"))
+                .unwrap()
+                .replace(&format!("generator: {},", worldgen::GENERATOR_VERSION), ""),
+        )
+        .unwrap();
+        assert_eq!(info.generator, 1);
         std::fs::remove_dir_all(dir).ok();
     }
 }
