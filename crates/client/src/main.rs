@@ -18,6 +18,7 @@ mod focus;
 mod foot_ik;
 mod houses;
 mod hud;
+mod loot;
 mod input;
 mod dev_menu;
 mod inventory;
@@ -102,6 +103,7 @@ fn main() {
     app.add_plugins(world_plan::WorldPlanPlugin);
     app.add_plugins(minimap::MinimapPlugin);
     app.add_plugins(houses::HousesPlugin);
+    app.add_plugins(loot::LootPlugin);
     app.add_plugins(dev_menu::DevMenuPlugin);
     app.add_plugins(weapon::WeaponPlugin);
 

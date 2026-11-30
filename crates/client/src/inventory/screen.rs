@@ -3,7 +3,7 @@
 
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
-use shared::inventory::{EquipSlot, HOTBAR_SLOTS, Inventory, ItemCatalog, ItemStack, Section, SlotRef};
+use shared::inventory::{Container, EquipSlot, HOTBAR_SLOTS, Inventory, ItemCatalog, ItemStack, Section, SlotRef};
 use shared::inventory_net::MyInventory;
 
 use crate::focus::Panel;
@@ -46,14 +46,27 @@ type Built = Or<(With<InvRoot>, With<Ghost>)>;
 #[derive(Component)]
 pub(super) struct Ghost;
 
-pub(super) fn needs_rebuild(panel: Res<Panel>, mine: Res<MyInventory>, drag: Res<Drag>) -> bool {
-    panel.is_changed() || mine.is_changed() || drag.is_changed()
+pub(super) fn needs_rebuild(
+    panel: Res<Panel>,
+    mine: Res<MyInventory>,
+    open: Res<crate::loot::MyContainer>,
+    drag: Res<Drag>,
+) -> bool {
+    panel.is_changed() || mine.is_changed() || open.is_changed() || drag.is_changed()
+}
+
+impl<'a> Ctx<'a> {
+    fn container(&self) -> Option<&'a Container> {
+        self.open.and_then(|o| o.1)
+    }
 }
 
 struct Ctx<'a> {
     font: &'a UiFont,
     catalog: &'a ItemCatalog,
     inv: &'a Inventory,
+    /// Открытое хранилище: название и содержимое (`None`, пока не пришло).
+    open: Option<(&'a str, Option<&'a Container>)>,
     drag: Option<(SlotRef, u16)>,
 }
 
@@ -62,6 +75,7 @@ pub(super) fn rebuild(
     roots: Query<Entity, Built>,
     panel: Res<Panel>,
     mine: Res<MyInventory>,
+    open: Res<crate::loot::MyContainer>,
     drag: Res<Drag>,
     font: Res<UiFont>,
     catalog: Res<ItemCatalog>,
@@ -77,6 +91,7 @@ pub(super) fn rebuild(
         font: &font,
         catalog: &catalog,
         inv: mine.0.as_ref().unwrap_or(&empty),
+        open: open.0.as_ref().map(|o| (o.name.as_str(), o.container.as_ref())),
         drag: drag.0,
     };
 
@@ -104,11 +119,16 @@ pub(super) fn rebuild(
                 ..default()
             })
             .with_children(|row| {
-                // Место области 1: пока пустое, чтобы 2 и 3 стояли на своих местах.
-                row.spawn(Node {
-                    width: px(AREA_SIDE),
-                    ..default()
-                });
+                // Область 1: открытое хранилище, иначе пустое место, чтобы
+                // 2 и 3 стояли на своих местах.
+                if ctx.open.is_some() {
+                    container_area(row, &ctx);
+                } else {
+                    row.spawn(Node {
+                        width: px(AREA_SIDE),
+                        ..default()
+                    });
+                }
                 equipment_area(row, &ctx);
                 backpack_area(row, &ctx);
             });
@@ -116,7 +136,7 @@ pub(super) fn rebuild(
         });
 
     if let Some((from, count)) = ctx.drag
-        && let Some(stack) = stack_at(ctx.inv, from)
+        && let Some(stack) = stack_at(ctx.inv, ctx.container(), from)
     {
         let ghost = ItemStack {
             count,
@@ -243,7 +263,7 @@ fn tile(parent: &mut ChildSpawnerCommands, ctx: &Ctx, stack: &ItemStack, alpha: 
 
 /// Ячейка. `caption`: подпись слота снаряжения (видна, когда слот пуст).
 fn slot(parent: &mut ChildSpawnerCommands, ctx: &Ctx, r: SlotRef, w: f32, h: f32, caption: Option<&str>) {
-    let stack = stack_at(ctx.inv, r);
+    let stack = stack_at(ctx.inv, ctx.container(), r);
     let dragged = ctx.drag.is_some_and(|(from, _)| from == r);
     parent
         .spawn((
@@ -352,6 +372,24 @@ fn grid(parent: &mut ChildSpawnerCommands, columns: usize, size: f32, fill: impl
             ..default()
         })
         .with_children(fill);
+}
+
+/// Область 1: ячейки открытого хранилища.
+fn container_area(parent: &mut ChildSpawnerCommands, ctx: &Ctx) {
+    let Some((name, contents)) = ctx.open else { return };
+    panel(parent, AREA_SIDE).with_children(|p| {
+        let sub = contents.map_or(String::new(), |c| format!("{} ячеек", c.slots.len()));
+        header(p, ctx, 1, name, &sub);
+        let Some(c) = contents else {
+            p.spawn((Text::new("Открываю…"), ctx.font.text(13.0), TextColor(DIM)));
+            return;
+        };
+        grid(p, BACKPACK_COLUMNS, CELL_SIZE, |g| {
+            for i in 0..c.slots.len() {
+                slot(g, ctx, SlotRef::new(Section::Container, i as u16), CELL_SIZE, CELL_SIZE, None);
+            }
+        });
+    });
 }
 
 /// Область 3: ячейки надетого рюкзака.
