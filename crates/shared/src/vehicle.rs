@@ -90,6 +90,12 @@ impl Vehicle {
     }
 }
 
+/// Машина стоит на своём месте в мире, её ещё никто не трогал. Такую ставит
+/// и убирает сервер (рядом с игроками), мир вокруг себя она не грузит
+/// (см. [`crate::physics::stream_points`]). Тронули: метка снимается.
+#[derive(Component, Default, Debug, Clone, Copy, PartialEq)]
+pub struct Untouched;
+
 /// Состояние машины в симуляции. Идёт по сети: у водителя предсказывается,
 /// у остальных интерполируется.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Reflect, Serialize, Deserialize)]
