@@ -36,7 +36,7 @@ const UNLOAD_RADIUS: f32 = 112.0;
 /// Слои столкновений.
 #[derive(PhysicsLayer, Clone, Copy, Debug, Default)]
 pub enum GameLayer {
-    /// Мир, в который упираются тела: земля, машины, позже постройки, руды.
+    /// Мир, в который упираются тела: земля, машины, дома, позже постройки, руды.
     #[default]
     World,
     /// Тела персонажей.
@@ -52,6 +52,7 @@ impl Plugin for WorldPhysicsPlugin {
             app.add_plugins(TransformPlugin);
         }
         app.add_plugins(PhysicsPlugins::default())
+            .add_plugins(crate::houses::HousePhysicsPlugin)
             .init_resource::<TerrainChunks>()
             .add_systems(PreUpdate, stream_terrain_chunks);
     }
