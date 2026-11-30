@@ -36,17 +36,24 @@ pub enum VehicleKind {
     NewsVan,
     PrisonBus,
     Ute,
+    Moped,
+    Motorbike,
+    /// Мотоцикл с переделкой под апокалипсис (длинный, с багажом).
+    MotorbikeApoco,
 }
 
 impl VehicleKind {
     /// Все виды, по порядку меню.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 16] = [
         Self::CarMedium,
         Self::Ute,
         Self::Muscle,
         Self::HotRod,
         Self::Buggy,
         Self::GolfCart,
+        Self::Moped,
+        Self::Motorbike,
+        Self::MotorbikeApoco,
         Self::NewsVan,
         Self::IceCream,
         Self::Ambulance,
@@ -91,10 +98,13 @@ pub struct VehicleSpec {
     pub wheels: &'static [WheelSpec],
     /// Ширина колеса (только для картинки без модели), м.
     pub wheel_width: f32,
-    /// Центр руля в координатах кузова. По нему ставится водитель.
+    /// Центр руля в координатах кузова. По нему ставится водитель. У мопеда
+    /// и мотоциклов руль это ручки, по ним сесть нельзя: здесь сразу место
+    /// ступней водителя (снято с седла модели).
     pub steering: Vec3,
     /// Ряды сидений: насколько ряд дальше назад от водителя, м. В каждом ряду
     /// два места, слева и справа. Первый ряд (0.0) водитель и пассажир.
+    /// У двухколёсных в ряду одно место, ездоки друг за другом.
     pub rows: &'static [f32],
     /// Масса, кг.
     pub mass: f32,
@@ -133,12 +143,27 @@ impl VehicleSpec {
 
     /// Колесо поворачивается рулём.
     pub fn is_front(&self, wheel: usize) -> bool {
-        wheel < 2
+        wheel < self.front_wheels()
+    }
+
+    /// Мопед или мотоцикл: два колеса друг за другом.
+    pub fn is_two_wheeler(&self) -> bool {
+        self.wheel_count() == 2
+    }
+
+    /// Сколько колёс на передней оси (рулят).
+    pub fn front_wheels(&self) -> usize {
+        if self.is_two_wheeler() { 1 } else { 2 }
     }
 
     /// Точка крепления подвески колеса, в координатах кузова.
     pub fn wheel_anchor(&self, wheel: usize) -> Vec3 {
         self.wheels[wheel].center + Vec3::Y * (SUSPENSION_REST - SAG)
+    }
+
+    /// База: от передней оси до последней задней, м.
+    pub fn wheelbase(&self) -> f32 {
+        (self.wheels[self.wheel_count() - 1].center.z - self.wheels[0].center.z).abs()
     }
 
     pub fn wheel_radius(&self, wheel: usize) -> f32 {
@@ -205,13 +230,22 @@ impl VehicleSpec {
 
     /// Сколько мест: водитель и пассажиры.
     pub fn seats(&self) -> usize {
-        self.rows.len() * 2
+        if self.is_two_wheeler() {
+            self.rows.len()
+        } else {
+            self.rows.len() * 2
+        }
     }
 
     /// Где сидит человек на месте `seat` (0 = водитель), в координатах кузова:
     /// точка, на которой стоят его ступни. Водитель слева спереди, чётные
     /// места слева, нечётные справа.
     pub fn seat_offset(&self, seat: u8) -> Vec3 {
+        if self.is_two_wheeler() {
+            // Друг за другом по середине, водитель первый (см. `steering`).
+            let row = self.rows.get(seat as usize).copied().unwrap_or(0.0);
+            return Vec3::new(0.0, self.steering.y, self.steering.z + row);
+        }
         let driver = self.steering + DRIVER_FROM_STEERING;
         let half = driver.x.abs().min(MAX_SEAT_X);
         let x = if seat % 2 == 0 { -half } else { half };
@@ -233,13 +267,14 @@ impl VehicleSpec {
 const _: () = {
     let mut i = 0;
     while i < SPECS.len() {
-        assert!(SPECS[i].wheels.len() == 4 || SPECS[i].wheels.len() == MAX_WHEELS);
+        let n = SPECS[i].wheels.len();
+        assert!(n == 2 || n == 4 || n == MAX_WHEELS);
         i += 1;
     }
 };
 
 /// По порядку [`VehicleKind`].
-static SPECS: [VehicleSpec; 13] = [
+static SPECS: [VehicleSpec; 16] = [
     VehicleSpec {
         id: "car_medium",
         name: "Легковая",
@@ -464,6 +499,43 @@ static SPECS: [VehicleSpec; 13] = [
         mass: 1800.0,
         accel: 5.0,
         max_speed: 32.0,
+    },
+    VehicleSpec {
+        id: "moped",
+        name: "Мопед",
+        body: Vec3::new(0.461, 0.891, 1.600),
+        wheels: &[w(0.0, -0.345, -0.863, 0.261), w(0.0, -0.345, 0.630, 0.261)],
+        wheel_width: 0.190,
+        // Ступни водителя: седло на 0.29 над центром кузова.
+        steering: Vec3::new(0.0, -0.16, -0.15),
+        rows: &[0.0, 0.5],
+        mass: 90.0,
+        accel: 3.0,
+        max_speed: 13.0,
+    },
+    VehicleSpec {
+        id: "motorbike",
+        name: "Мотоцикл",
+        body: Vec3::new(0.631, 0.939, 1.855),
+        wheels: &[w(0.0, -0.300, -1.363, 0.375), w(0.0, -0.273, 0.598, 0.400)],
+        wheel_width: 0.203,
+        steering: Vec3::new(0.0, -0.20, -0.05),
+        rows: &[0.0, 0.5],
+        mass: 200.0,
+        accel: 6.0,
+        max_speed: 38.0,
+    },
+    VehicleSpec {
+        id: "motorbike_apoco",
+        name: "Мотоцикл (апокалипсис)",
+        body: Vec3::new(0.631, 0.939, 2.057),
+        wheels: &[w(0.0, -0.300, -1.464, 0.375), w(0.0, -0.273, 0.497, 0.399)],
+        wheel_width: 0.201,
+        steering: Vec3::new(0.0, -0.22, -0.05),
+        rows: &[0.0, 0.5],
+        mass: 230.0,
+        accel: 5.5,
+        max_speed: 34.0,
     },
 ];
 

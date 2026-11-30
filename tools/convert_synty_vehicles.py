@@ -16,6 +16,7 @@ shared/src/vehicle/kinds.rs). Без списка видов собираютс�
   SteeringWheel  руль (неподвижный),
   Glass*         стёкла, полупрозрачные,
   Wheel_0..N     колёса: по осям спереди назад, на каждой оси сначала левое,
+                 (у мопеда и мотоциклов два: 0 переднее, 1 заднее),
                  потом правое (0 переднее левое, 1 переднее правое, 2 левое
                  второй оси ...), как в shared/src/vehicle. Начало координат
                  каждого колеса в его центре, ось вращения X.
@@ -63,6 +64,10 @@ KINDS = {
     "news_van": ("SM_Veh_NewsVan_01", [], ["NewsVan_Top_01"]),
     "prison_bus": ("SM_Veh_Prison_Bus_01", [], []),
     "ute": ("SM_Veh_Ute_01", [], []),
+    # Двухколёсные: руль это руль мотоцикла (ручки).
+    "moped": ("SM_Veh_Moped_01", [], []),
+    "motorbike": ("SM_Veh_Motorbike_01", [], []),
+    "motorbike_apoco": ("SM_Veh_Motorbike_Apoco_01", [], []),
 }
 
 
@@ -184,15 +189,15 @@ def build(kind: str, model_file: str, texture_file: str, out_dir: str) -> str:
             p.material_index = 0
 
     body = objs[model]
-    wheels = [o for n, o in objs.items() if "Wheel" in n and "Spikes" not in n]
-    steering = next(o for n, o in objs.items() if "SteeringW" in n)
+    wheels = [o for n, o in objs.items() if "Wheel" in n and "Spikes" not in n and "Cover" not in n]
+    steering = next(o for n, o in objs.items() if "SteeringW" in n or "Handle" in n)
     box = [body] + [o for n, o in objs.items() if any(n.endswith(p) for p in box_parts)]
 
     # Колёса по осям: спереди (больший Y) назад, на оси слева (меньший X) направо.
     centers = {w.name: (bounds([w])[0] + bounds([w])[1]) / 2 for w in wheels}
     wheels.sort(key=lambda w: (-round(centers[w.name].y, 1), centers[w.name].x))
-    if len(wheels) not in (4, 6):
-        sys.exit(f"{kind}: колёс {len(wheels)}, а умеем 4 или 6")
+    if len(wheels) not in (2, 4, 6):
+        sys.exit(f"{kind}: колёс {len(wheels)}, а умеем 2, 4 или 6")
     w_lo = [bounds([w])[0] for w in wheels]
     w_hi = [bounds([w])[1] for w in wheels]
     radius = max((h.z - l.z) / 2 for l, h in zip(w_lo, w_hi))
