@@ -191,6 +191,7 @@ impl Command for LeaveGame {
 fn start_local(world: &mut World, args: &world::WorldArgs) -> Result<(), String> {
     let terrain = world::try_load_or_create(args)?;
     insert_terrain(world, terrain);
+    world.insert_resource(::server::inventory::PlayerSaves::for_world(&args.name));
     // Steam открыт: друзья тоже могут подключиться (через сеть Steam).
     // Иначе сервер слушает только этот компьютер.
     let steam_host = world.get_resource::<Steam>().map(|s| s.my_id);
@@ -355,6 +356,7 @@ fn leave(world: &mut World) {
     world.remove_resource::<TerrainFile>();
     world.remove_resource::<PredictionManager>();
     world.insert_resource(TerrainDownload::default());
+    world.insert_resource(shared::inventory_net::MyInventory::default());
     world
         .resource_mut::<NextState<GameState>>()
         .set(GameState::Menu);

@@ -6,6 +6,7 @@
 //! подключившемуся, создаёт ему персонажа, ставит машину, сажает в неё и
 //! высаживает, считает движение по вводу от клиентов и рассылает результат всем.
 
+pub mod inventory;
 pub mod world;
 pub mod zombie_net;
 
@@ -21,6 +22,7 @@ use lightyear::prelude::server::*;
 use lightyear::prelude::*;
 use shared::perf::{Part, PerfChannel, PerfReport};
 use shared::terrain::{PIECE_SIZE, Terrain, TerrainChannel, TerrainPiece};
+use shared::inventory_net::Outfit;
 use shared::seat::Seated;
 use shared::vehicle::{self, HandledUse, Vehicle, VehicleState};
 use shared::zombie::{self, SpawnZombies, ZombieBody};
@@ -36,6 +38,7 @@ pub struct GameServerPlugin;
 impl Plugin for GameServerPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(ReplicationMetadata::new(SEND_INTERVAL))
+            .add_plugins(inventory::InventoryPlugin)
             .add_observer(on_new_link)
             .add_observer(on_connected)
             .add_systems(Update, (upload_terrain, spawn_zombies, spawn_car))
@@ -186,6 +189,7 @@ fn on_connected(
     clients: Query<(&RemoteId, Has<HostClient>), With<ClientOf>>,
     players: Query<(), With<Player>>,
     terrain: Option<Res<Terrain>>,
+    saves: Option<Res<inventory::PlayerSaves>>,
     mut commands: Commands,
 ) {
     let Ok((client_id, is_host)) = clients.get(trigger.entity) else {
@@ -204,12 +208,17 @@ fn on_connected(
     // Ставим на землю.
     let y = terrain.as_ref().map_or(0.0, |t| t.height(x, z));
     let position = Vec3::new(x, y, z);
+    let save_key = inventory::SaveKey::of(client_id, is_host);
+    let inv = inventory::starting_inventory(saves.as_deref(), &save_key);
     let entity = commands
         .spawn((
             Name::new("Player"),
             Player,
             SimPosition(position),
             HandledUse::default(),
+            Outfit::of(&inv),
+            inv,
+            save_key,
             Replicate::to_clients(NetworkTarget::All),
             PredictionTarget::to_clients(NetworkTarget::Single(client_id)),
             InterpolationTarget::to_clients(NetworkTarget::AllExceptSingle(client_id)),

@@ -15,6 +15,7 @@ pub mod crowd;
 pub mod ground;
 pub mod input;
 pub mod inventory;
+pub mod inventory_net;
 pub mod movement;
 pub mod perf;
 pub mod physics;
@@ -51,7 +52,7 @@ pub const TICK_DURATION: Duration = Duration::from_nanos((1e9 / TICK_HZ) as u64)
 pub const DEFAULT_PORT: u16 = 5000;
 
 /// Номер версии протокола: клиент и сервер с разными номерами не соединятся.
-pub const PROTOCOL_ID: u64 = 1;
+pub const PROTOCOL_ID: u64 = 2;
 /// Ключ для netcode. Пока подключение по IP без авторизации, ключ общий.
 /// Steam и настоящая авторизация будут позже.
 pub const PRIVATE_KEY: [u8; 32] = [0; 32];
@@ -73,9 +74,12 @@ impl Plugin for SharedPlugin {
             vehicle::VehiclePlugin,
         ))
             .init_resource::<terrain::TerrainDownload>()
+            .init_resource::<inventory::ItemCatalog>()
+            .init_resource::<inventory_net::MyInventory>()
             .add_systems(
                 PreUpdate,
-                terrain::receive_terrain.after(lightyear::prelude::MessageSystems::Receive),
+                (terrain::receive_terrain, inventory_net::receive_inventory)
+                    .after(lightyear::prelude::MessageSystems::Receive),
             )
             .add_systems(
                 FixedUpdate,
