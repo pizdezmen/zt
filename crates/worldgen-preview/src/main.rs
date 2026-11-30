@@ -51,6 +51,7 @@ use worldgen::hydro::{Stream, generate_hydro};
 use worldgen::relief::{Landform, ReliefSettings, generate_varied};
 use worldgen::roads::{RoadClass, build_roads};
 use worldgen::settlements::{SettlementKind, place_settlements};
+use worldgen::special::{BuildingKind, ShopKind};
 use worldgen::town::{Lot, TownPlan, plan_town};
 use worldgen::terrain::{TerrainSettings, generate};
 
@@ -197,16 +198,16 @@ fn main() {
     }
     let lots = |f: fn(&Lot) -> bool| town_plans.iter().flat_map(|p| &p.plots).filter(|p| f(&p.lot)).count();
     let town_report = format!(
-        "улиц {:.1} км, кварталов {}, участков {}, домов {}, мест под магазины {}, многоэтажки {}, склады {}, \
+        "улиц {:.1} км, кварталов {}, участков {}, домов {}, магазинов {}, многоэтажек {}, складов {}, \
          построено за {:.2} с",
         town_plans.iter().flat_map(|p| &p.streets).map(|s| ((s.b.0 - s.a.0).powi(2) + (s.b.1 - s.a.1).powi(2)).sqrt()).sum::<f32>()
             / 1000.0,
         town_plans.iter().map(|p| p.blocks.len()).sum::<usize>(),
         town_plans.iter().map(|p| p.plots.len()).sum::<usize>(),
         lots(|l| matches!(l, Lot::House { .. })),
-        lots(|l| matches!(l, Lot::Shop(_))),
-        lots(|l| matches!(l, Lot::Apartments(_))),
-        lots(|l| matches!(l, Lot::Warehouse(_))),
+        lots(|l| matches!(l, Lot::Special { kind: BuildingKind::Shop(_), .. })),
+        lots(|l| matches!(l, Lot::Special { kind: BuildingKind::Apartments { .. }, .. })),
+        lots(|l| matches!(l, Lot::Special { kind: BuildingKind::Warehouse, .. })),
         town_time.as_secs_f32(),
     );
     let cover_report: Vec<String> = Cover::ALL
@@ -285,6 +286,36 @@ fn main() {
             std::process::exit(1);
         }
     }
+    // Особые здания: по одному каждого вида, многоэтажка поэтажно.
+    let mut special_report = String::new();
+    let mut sheets = Vec::new();
+    let mut kinds: Vec<BuildingKind> = ShopKind::ALL.iter().map(|&k| BuildingKind::Shop(k)).collect();
+    kinds.push(BuildingKind::Warehouse);
+    kinds.push(BuildingKind::Apartments { floors: 4 });
+    for (i, kind) in kinds.into_iter().enumerate() {
+        let seed = args.seed.wrapping_add(i as u64);
+        let Some((w, d)) = worldgen::special::pick_size(kind, seed, 30, 30) else { continue };
+        let b = worldgen::special::generate(kind, seed, w, d);
+        let f = b.furniture();
+        let catalog = worldgen::furniture::FurnitureCatalog::builtin();
+        let containers = f.iter().filter(|x| catalog.kinds[x.kind as usize].cells > 0).count();
+        special_report += &format!(
+            "  {kind:?}, зерно {seed}: {} × {} м, этажей {}, мебели {}, хранилищ {containers}\n",
+            w as f32 * building::CELL,
+            d as f32 * building::CELL,
+            b.floors.len(),
+            f.len(),
+        );
+        for p in worldgen::special::problems(&b) {
+            special_report += &format!("    ОШИБКА: {p}\n");
+        }
+        sheets.extend(houses::building_sheets(&b));
+    }
+    let buildings_path = args.out.join("buildings.png");
+    if let Err(e) = houses::draw_sheets(&sheets, 5, 440, 440, 10.0).save(&buildings_path) {
+        eprintln!("не удалось записать {}: {e}", buildings_path.display());
+        std::process::exit(1);
+    }
     let mut house_report = String::new();
     for plan in &plans {
         let (w, d) = plan.size_m();
@@ -310,6 +341,7 @@ fn main() {
          Дороги (предложение, world.png): {roads_report}\n\
          Покрытие (предложение, cover.png): {}, посчитано за {:.2} с\n\
          Поселения изнутри (предложение, town_*.png): {town_report}\n\
+         Особые здания (buildings.png, многоэтажка по этажам снизу вверх):\n{special_report}\
          Дома ({}):\n{house_report}",
         s.seed,
         s.size,

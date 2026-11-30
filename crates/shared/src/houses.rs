@@ -1,7 +1,8 @@
 //! Дома из плана мира в физике: стены, пол, фундамент и пандус у входа.
 //!
-//! Дом строится по зерну ([`worldgen::building::generate_house`]) и ставится
-//! на место из плана ([`PlanHouse`]). Один дом = одно неподвижное тело с
+//! Дом строится по зерну ([`worldgen::building::generate_house`]; магазины,
+//! склады и многоэтажки [`worldgen::special`], у многоэтажек этажи и
+//! лестницы) и ставится на место из плана ([`PlanHouse`]). Один дом = одно неподвижное тело с
 //! составным коллайдером на слое [`GameLayer::World`], поэтому персонажи,
 //! зомби и машины упираются в стены, а в дом можно войти только в дверь.
 //!
@@ -15,10 +16,9 @@ use avian3d::prelude::*;
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use worldgen::building::{
-    CELL, DOOR_WIDTH, Edge, FLOOR_THICKNESS, PieceKind, RoomKind, WALL_HEIGHT, WALL_THICKNESS,
-    generate_house, pieces,
+    CELL, DOOR_WIDTH, Edge, FLOOR_THICKNESS, PieceKind, RoomKind, WALL_THICKNESS,
 };
-use worldgen::furniture::{Furniture, FurnitureCatalog, furnish};
+use worldgen::furniture::{Furniture, FurnitureCatalog};
 use worldgen::plan::{PlanHouse, WorldPlan};
 
 use crate::physics::{GameLayer, StreamCharacters, StreamVehicles, stream_points};
@@ -54,6 +54,8 @@ pub enum BlockKind {
     Ramp,
     /// Плоская крыша на стенах.
     Roof,
+    /// Марш лестницы между этажами (наклонная плита; клиент рисует ступени).
+    Stairs,
     /// Мебель: номер вида в [`FurnitureCatalog`].
     Furniture(u16),
 }
@@ -77,8 +79,11 @@ pub fn house_transform(house: &PlanHouse) -> Transform {
 /// земли, плоская крыша над каждой клеткой (со свесом над внешними стенами)
 /// и пандус от входной двери вниз до земли.
 pub fn house_blocks(house: &PlanHouse, terrain: &TerrainData) -> Vec<Block> {
-    let plan = generate_house(house.seed);
-    let mut out: Vec<Block> = pieces(&plan)
+    let building = house.building();
+    let plan = &building.floors[0];
+    let roof_y = building.wall_top();
+    let mut out: Vec<Block> = building
+        .pieces()
         .into_iter()
         .map(|p| Block {
             kind: match p.kind {
@@ -132,7 +137,7 @@ pub fn house_blocks(house: &PlanHouse, terrain: &TerrainData) -> Vec<Block> {
                 kind: BlockKind::Roof,
                 center: Vec3::new(
                     (x0 + x1) / 2.0,
-                    WALL_HEIGHT + ROOF_THICKNESS / 2.0,
+                    roof_y + ROOF_THICKNESS / 2.0,
                     (z0 + z1) / 2.0,
                 ),
                 half: Vec3::new((x1 - x0) / 2.0, ROOF_THICKNESS / 2.0, (z1 - z0) / 2.0),
@@ -141,11 +146,23 @@ pub fn house_blocks(house: &PlanHouse, terrain: &TerrainData) -> Vec<Block> {
         }
     }
 
-    // Пандус от входной двери (фасад, z = 0) вниз до земли.
+    // Лестницы между этажами.
+    for r in building.ramps() {
+        out.push(Block {
+            kind: BlockKind::Stairs,
+            center: Vec3::from_array(r.center.to_array()),
+            half: Vec3::from_array(r.half.to_array()),
+            rotation: Quat::from_rotation_x(r.angle),
+        });
+    }
+
+    // Пандус от входной двери и ворот (фасад, z = 0) вниз до земли.
     for x in 0..plan.width {
-        if plan.edge_z(x, 0) != Edge::FrontDoor {
-            continue;
-        }
+        let opening = match plan.edge_z(x, 0) {
+            Edge::FrontDoor => DOOR_WIDTH,
+            Edge::Gate => CELL,
+            _ => continue,
+        };
         let u = (x as f32 + 0.5) * CELL;
         let slope = RAMP_SLOPE_DEGREES.to_radians();
         // Высота земли там, куда примерно придёт пандус.
@@ -167,7 +184,7 @@ pub fn house_blocks(house: &PlanHouse, terrain: &TerrainData) -> Vec<Block> {
             kind: BlockKind::Ramp,
             center: top_edge + down * (length / 2.0) - up * (RAMP_THICKNESS / 2.0),
             half: Vec3::new(
-                DOOR_WIDTH / 2.0 + RAMP_SIDE,
+                opening / 2.0 + RAMP_SIDE,
                 RAMP_THICKNESS / 2.0,
                 length / 2.0,
             ),
@@ -175,10 +192,10 @@ pub fn house_blocks(house: &PlanHouse, terrain: &TerrainData) -> Vec<Block> {
         });
     }
     // Мебель коробками (пока моделей нет).
-    for f in furnish(&plan) {
+    for f in building.furniture() {
         out.push(Block {
             kind: BlockKind::Furniture(f.kind),
-            center: Vec3::new(f.x, f.height / 2.0, f.z),
+            center: Vec3::new(f.x, f.y + f.height / 2.0, f.z),
             half: Vec3::new(f.size_x / 2.0, f.height / 2.0, f.size_z / 2.0),
             rotation: Quat::IDENTITY,
         });
@@ -186,13 +203,47 @@ pub fn house_blocks(house: &PlanHouse, terrain: &TerrainData) -> Vec<Block> {
     out
 }
 
-/// Мебель дома с номерами (номер = место в [`furnish`]) и центром на полу в мире.
+/// Мебель дома с номерами (номер = место в [`worldgen::special::Building::furniture`])
+/// и центром на полу в мире.
 pub fn house_furniture(house: &PlanHouse) -> Vec<(u16, Furniture, Vec3)> {
     let tf = house_transform(house);
-    furnish(&generate_house(house.seed))
+    house
+        .building()
+        .furniture()
         .into_iter()
         .enumerate()
-        .map(|(i, f)| (i as u16, f, tf.transform_point(Vec3::new(f.x, 0.0, f.z))))
+        .map(|(i, f)| (i as u16, f, tf.transform_point(Vec3::new(f.x, f.y, f.z))))
+        .collect()
+}
+
+/// Ступени марша для картинки: плита [`BlockKind::Stairs`] режется на
+/// ступени высотой около 0,17 м (сверху ровно по плите, физика по плите).
+pub fn stair_steps(b: &Block) -> Vec<Block> {
+    let up = b.rotation * Vec3::Y;
+    let along = b.rotation * Vec3::Z;
+    // Верхняя поверхность плиты: середина и концы по длине.
+    let top = b.center + up * b.half.y;
+    let (e0, e1) = (top - along * b.half.z, top + along * b.half.z);
+    let (lo, hi) = if e0.y < e1.y { (e0, e1) } else { (e1, e0) };
+    let rise = hi.y - lo.y;
+    let n = (rise / 0.17).round().max(1.0) as usize;
+    let run = Vec3::new(hi.x - lo.x, 0.0, hi.z - lo.z);
+    (0..n)
+        .map(|k| {
+            // Ступень k: от низа марша до своей высоты, длиной в одну проступь.
+            let t0 = k as f32 / n as f32;
+            let t1 = (k + 1) as f32 / n as f32;
+            let y_top = lo.y + rise * t1;
+            let bottom = lo.y - 0.3;
+            let mid = lo + run * ((t0 + t1) / 2.0);
+            Block {
+                kind: BlockKind::Stairs,
+                center: Vec3::new(mid.x, (y_top + bottom) / 2.0, mid.z),
+                // Марши идут вдоль z дома.
+                half: Vec3::new(b.half.x, (y_top - bottom) / 2.0, run.length() / n as f32 / 2.0),
+                rotation: Quat::IDENTITY,
+            }
+        })
         .collect()
 }
 
@@ -381,12 +432,13 @@ mod tests {
         let (terrain, plan) = worldgen::plan::build_world(42, 4096);
         assert!(!plan.houses.is_empty());
         let mut ramps = 0;
-        for house in plan.houses.iter().take(100) {
+        let specials = plan.houses.iter().filter(|h| h.kind != worldgen::special::BuildingKind::House);
+        for house in specials.take(60).chain(plan.houses.iter().take(100)) {
             let blocks = house_blocks(house, &terrain);
             let tf = house_transform(house);
             let collider = house_collider(&blocks);
             // Центр первой клетки без мебели: крыша и пол на своих высотах.
-            let gen_plan = generate_house(house.seed);
+            let gen_plan = house.building().floors[0].clone();
             let free = (0..gen_plan.depth)
                 .flat_map(|z| (0..gen_plan.width).map(move |x| (x, z)))
                 .filter(|&(x, z)| gen_plan.room_at(x as i64, z as i64).is_some())
@@ -413,8 +465,8 @@ mod tests {
                         )
                         .map(|h| y - h.0)
                 };
-                let roof_top = house.floor + WALL_HEIGHT + ROOF_THICKNESS;
-                let top = ray(house.floor + 10.0).expect("луч в крышу");
+                let roof_top = house.floor + house.wall_top() + ROOF_THICKNESS;
+                let top = ray(house.floor + house.wall_top() + 5.0).expect("луч в крышу");
                 assert!(
                     (top - roof_top).abs() < 1e-3,
                     "крыша на {top}, ждали {roof_top}"

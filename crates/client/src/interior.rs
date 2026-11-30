@@ -18,7 +18,7 @@ use bevy::{
 };
 use shared::houses::{HouseGrid, furniture_def, house_furniture, house_transform};
 use shared::terrain::{BuiltFor, Plan, Terrain};
-use worldgen::building::{CELL, WALL_HEIGHT, generate_house};
+use worldgen::building::{CELL, STOREY, WALL_HEIGHT};
 use worldgen::furniture::FurnitureCatalog;
 
 use crate::camera::GameCamera;
@@ -153,7 +153,7 @@ fn stream_interiors(
     wanted.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     for &(_, i) in wanted.iter().take(MAX_PER_FRAME) {
         let house = &plan.houses[i as usize];
-        let layout = generate_house(house.seed);
+        let layout = house.building();
         let root = commands
             .spawn((
                 Name::new("Interior"),
@@ -170,7 +170,7 @@ fn stream_interiors(
                 // Перед модели в +Z, сетка в кубе x, z ∈ [-0.5, 0.5], y ∈ [0, 1].
                 Some(scene) => commands.spawn((
                     WorldAssetRoot(scene.clone()),
-                    Transform::from_xyz(f.x, 0.0, f.z)
+                    Transform::from_xyz(f.x, f.y, f.z)
                         .with_rotation(Quat::from_rotation_y(
                             (f.front.0 as f32).atan2(f.front.1 as f32),
                         ))
@@ -179,14 +179,18 @@ fn stream_interiors(
                 None => commands.spawn((
                     Mesh3d(cube.clone()),
                     MeshMaterial3d(colors[f.kind as usize].clone()),
-                    Transform::from_xyz(f.x, f.height / 2.0, f.z)
+                    Transform::from_xyz(f.x, f.y + f.height / 2.0, f.z)
                         .with_scale(Vec3::new(f.size_x, f.height, f.size_z)),
                 )),
             }
             .id();
             commands.entity(root).add_child(child);
         }
-        for room in &layout.rooms {
+        // Лампа в каждой комнате каждого этажа.
+        let rooms = layout.floors.iter().enumerate().flat_map(|(floor, plan)| {
+            plan.rooms.iter().map(move |room| (floor as f32 * STOREY, room))
+        });
+        for (floor_y, room) in rooms {
             let r = room.rect;
             let (w, d) = (r.width() as f32 * CELL, r.depth() as f32 * CELL);
             let lamp = commands
@@ -200,7 +204,7 @@ fn stream_interiors(
                     },
                     Transform::from_xyz(
                         (r.x0 + r.x1) as f32 * CELL / 2.0,
-                        WALL_HEIGHT - LAMP_DROP,
+                        floor_y + WALL_HEIGHT - LAMP_DROP,
                         (r.z0 + r.z1) as f32 * CELL / 2.0,
                     ),
                 ))
