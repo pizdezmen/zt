@@ -368,7 +368,7 @@ const CAR_PORT: u16 = 5919;
 /// Как у настоящего клиента: сел за руль = машина предсказывается, вышел =
 /// интерполируется (в игре это `client::vehicle`).
 fn predict_own_car(
-    local: Query<Option<&vehicle::Seated>, (With<Player>, With<Controlled>)>,
+    local: Query<Option<&seat::Seated>, (With<Player>, With<Controlled>)>,
     cars: Query<(Entity, Has<Predicted>, Has<Interpolated>, Has<SwitchBlend>), With<vehicle::Vehicle>>,
     mut commands: Commands,
 ) {
@@ -419,14 +419,14 @@ fn client_drives_car() {
 
     let seated = server
         .world_mut()
-        .query_filtered::<&vehicle::Seated, With<Player>>()
+        .query_filtered::<&seat::Seated, With<Player>>()
         .single(server.world())
         .copied()
         .expect("сервер не посадил игрока");
     assert!(seated.is_driver());
     let mine = client
         .world_mut()
-        .query_filtered::<&vehicle::Seated, (With<Player>, With<Controlled>)>()
+        .query_filtered::<&seat::Seated, (With<Player>, With<Controlled>)>()
         .single(client.world())
         .copied()
         .expect("клиент не знает, что сидит");
@@ -461,7 +461,7 @@ fn client_drives_car() {
     assert_eq!(
         server
             .world_mut()
-            .query_filtered::<(), (With<Player>, With<vehicle::Seated>)>()
+            .query_filtered::<(), (With<Player>, With<seat::Seated>)>()
             .iter(server.world())
             .count(),
         0,

@@ -11,7 +11,7 @@
 use bevy::prelude::*;
 use lightyear::prelude::input::client::InputSystems;
 use lightyear::prelude::input::native::{ActionState, InputMarker};
-use shared::vehicle::Seated;
+use shared::seat::Seated;
 use shared::{Action, PlayerInput};
 
 use crate::{

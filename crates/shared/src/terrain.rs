@@ -228,6 +228,14 @@ impl TerrainData {
         }
     }
 
+    /// Нормаль земли в точке (вверх от склона), по соседним точкам.
+    pub fn normal(&self, x: f32, z: f32) -> Vec3 {
+        let e = 0.25;
+        let dx = self.height(x + e, z) - self.height(x - e, z);
+        let dz = self.height(x, z + e) - self.height(x, z - e);
+        Vec3::new(-dx, 2.0 * e, -dz).normalize()
+    }
+
     /// Цвет травы в точке (sRGB, 0..1): пятна из нескольких оттенков
     /// зелёного, местами суше и желтее, в низинах темнее.
     pub fn grass_color(&self, x: f32, z: f32) -> [f32; 3] {

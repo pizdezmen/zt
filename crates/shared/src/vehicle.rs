@@ -15,8 +15,8 @@
 //!
 //! Сесть и выйти решает только сервер ([`seat_requests`]): игрок жмёт кнопку,
 //! сервер сажает его на свободное место (сначала водительское) или высаживает
-//! рядом с дверью. Сидящий игрок не ходит ([`Seated`]), его место в мире это
-//! место в машине (см. [`occupant_place`]).
+//! рядом с дверью. Сидящий игрок не ходит ([`Seated`], см. [`crate::seat`]),
+//! его место в мире это место в машине (см. [`occupant_place`]).
 //!
 //! Все размеры, массы и силы в одном месте, чтобы их было легко подкручивать.
 
@@ -27,12 +27,14 @@ use lightyear::prelude::Interpolated;
 use lightyear::prelude::input::native::ActionState;
 use serde::{Deserialize, Serialize};
 
+use crate::ground::{ground_below, ground_on_ray};
 use crate::input::PlayerInput;
 use crate::movement::{
     Facing, MotionState, PreviousSim, SimPosition, Stance, Velocity, body_filter,
     body_shape,
 };
 use crate::physics::GameLayer;
+use crate::seat::Seated;
 use crate::terrain::Terrain;
 
 // Размеры кузова, колёс и мест сняты с модели машины из набора Synty
@@ -231,21 +233,6 @@ impl PreviousVehicle {
     }
 }
 
-/// Игрок сидит в машине `vehicle` на месте `seat` (0 = водитель).
-/// Пока сидит, сам не ходит и ни во что не упирается.
-#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Seated {
-    #[entities]
-    pub vehicle: Entity,
-    pub seat: u8,
-}
-
-impl Seated {
-    pub fn is_driver(&self) -> bool {
-        self.seat == 0
-    }
-}
-
 /// До какого значения счётчика «сесть / выйти» сервер уже дошёл
 /// (см. [`crate::Presses`]). Только на сервере.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Default)]
@@ -304,64 +291,6 @@ fn place_colliders(
             rotation.0 = state.rotation;
         }
     }
-}
-
-/// Земля (или другая машина) на луче: расстояние и нормаль. Сначала физика;
-/// если кусок земли в физике ещё не появился, ищем по самому рельефу.
-fn ground_ray(
-    spatial: &SpatialQuery,
-    terrain: Option<&Terrain>,
-    origin: Vec3,
-    dir: Dir3,
-    max: f32,
-    filter: &SpatialQueryFilter,
-) -> Option<(f32, Vec3)> {
-    let hit = spatial
-        .cast_ray(origin, dir, max, true, filter)
-        .map(|h| (h.distance, h.normal));
-    let terrain = terrain?;
-    let below = |p: Vec3| p.y < terrain.height(p.x, p.z);
-    // Рельеф: первая точка луча под землёй, уточнённая делением пополам.
-    let steps = 8;
-    let mut lo = 0.0;
-    let mut found = None;
-    if below(origin) {
-        found = Some(0.0);
-    } else {
-        for i in 1..=steps {
-            let t = max * i as f32 / steps as f32;
-            if below(origin + *dir * t) {
-                let mut hi = t;
-                for _ in 0..8 {
-                    let mid = (lo + hi) / 2.0;
-                    if below(origin + *dir * mid) {
-                        hi = mid;
-                    } else {
-                        lo = mid;
-                    }
-                }
-                found = Some(hi);
-                break;
-            }
-            lo = t;
-        }
-    }
-    let from_terrain = found.map(|t| {
-        let p = origin + *dir * t;
-        (t, terrain_normal(terrain, p))
-    });
-    match (hit, from_terrain) {
-        (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
-        (a, b) => a.or(b),
-    }
-}
-
-/// Нормаль рельефа в точке.
-fn terrain_normal(terrain: &Terrain, p: Vec3) -> Vec3 {
-    let e = 0.25;
-    let dx = terrain.height(p.x + e, p.z) - terrain.height(p.x - e, p.z);
-    let dz = terrain.height(p.x, p.z + e) - terrain.height(p.x, p.z - e);
-    Vec3::new(-dx, 2.0 * e, -dz).normalize()
 }
 
 /// Момент инерции коробки в координатах кузова.
@@ -523,7 +452,7 @@ pub fn step_vehicle(
         for wheel in 0..WHEELS {
             let anchor = state.to_world(wheel_anchor(wheel));
             let reach = SUSPENSION_REST + WHEEL_RADIUS;
-            hits[wheel] = ground_ray(spatial, terrain, anchor, down, reach, filter)
+            hits[wheel] = ground_on_ray(spatial, terrain, anchor, down, reach, filter)
                 .map(|(distance, normal)| (anchor, distance, normal));
             if let Some((_, distance, _)) = hits[wheel] {
                 compression[wheel] = SUSPENSION_REST - (distance - WHEEL_RADIUS).max(0.0);
@@ -628,7 +557,7 @@ fn body_contacts(
         let offset = point - state.position;
         let length = offset.length();
         let Ok(dir) = Dir3::new(offset) else { continue };
-        let Some((distance, normal)) = ground_ray(spatial, terrain, state.position, dir, length, filter)
+        let Some((distance, normal)) = ground_on_ray(spatial, terrain, state.position, dir, length, filter)
         else {
             continue;
         };
@@ -787,16 +716,12 @@ fn exit_spot(state: &VehicleState, seat: u8, spatial: &SpatialQuery, terrain: Op
     let filter = body_filter();
     for local in candidates {
         let mut p = state.position + yaw * local;
-        // Земля под точкой: луч сверху вниз.
-        let top = p + Vec3::Y * 3.0;
-        let ground = spatial
-            .cast_ray(top, Dir3::NEG_Y, 10.0, true, &filter)
-            .map(|h| top.y - h.distance);
+        // Земля под точкой (луч с 3 м выше), и не ниже самого рельефа.
+        let ground = ground_below(spatial, terrain, p, 3.0, 10.0, &filter).map(|(h, _)| h);
         let height = match (ground, terrain) {
             (Some(g), Some(t)) => g.max(t.height(p.x, p.z)),
             (Some(g), None) => g,
-            (None, Some(t)) => t.height(p.x, p.z),
-            (None, None) => p.y - 0.5,
+            (None, _) => p.y - 0.5,
         };
         p.y = height;
         if let Some(t) = terrain {

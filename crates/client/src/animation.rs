@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use bevy::{animation::RepeatAnimation, platform::collections::HashMap, prelude::*};
-use shared::vehicle::Seated;
+use shared::seat::Seated;
 use shared::{Action, Gait, MotionState, MoveDir, Player, Stance, move_speed};
 
 use crate::player::PLAYER_MODEL;

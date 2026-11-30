@@ -18,9 +18,10 @@
 
 use avian3d::prelude::*;
 use bevy::prelude::*;
+use shared::ground::ground_below;
 use shared::physics::GameLayer;
 use shared::terrain::Terrain;
-use shared::vehicle::Seated;
+use shared::seat::Seated;
 use shared::zombie::Zombie;
 use shared::{Action, MotionState, Stance};
 
@@ -158,23 +159,6 @@ fn wants_ik(state: &MotionState) -> bool {
     state.air_time == 0.0 && !busy_legs && state.stance != Stance::Prone
 }
 
-/// Земля под точкой: высота и нормаль. Сначала физика (там будут и полы
-/// построек), если куска земли рядом нет, то рельеф.
-fn ground_at(spatial: &SpatialQuery, terrain: Option<&Terrain>, p: Vec3) -> Option<(f32, Vec3)> {
-    let origin = Vec3::new(p.x, p.y + 0.7, p.z);
-    let filter = SpatialQueryFilter::from_mask(GameLayer::World);
-    if let Some(hit) = spatial.cast_ray(origin, Dir3::NEG_Y, 1.8, true, &filter) {
-        return Some((origin.y - hit.distance, hit.normal));
-    }
-    let terrain = terrain?;
-    let h = terrain.height(p.x, p.z);
-    // Нормаль рельефа по соседним точкам.
-    let e = 0.25;
-    let dx = terrain.height(p.x + e, p.z) - terrain.height(p.x - e, p.z);
-    let dz = terrain.height(p.x, p.z + e) - terrain.height(p.x, p.z - e);
-    Some((h, Vec3::new(-dx, 2.0 * e, -dz).normalize()))
-}
-
 fn solve_feet(
     time: Res<Time>,
     terrain: Option<Res<Terrain>>,
@@ -185,6 +169,7 @@ fn solve_feet(
     children: Query<&Children>,
 ) {
     let dt = time.delta_secs();
+    let filter = SpatialQueryFilter::from_mask(GameLayer::World);
     for (root_tf, state, zombie, seated, mut ik) in &mut rigs {
         let wanted = match (state, zombie) {
             // В машине ноги не на земле.
@@ -219,7 +204,10 @@ fn solve_feet(
             let c = foot.translation();
             // Высота щиколотки над ровной землёй в анимации (без опущенного таза).
             let lift = c.y - ik.pelvis - root_y;
-            let Some((ground, normal)) = ground_at(&spatial, terrain.as_deref(), c) else {
+            // Земля под ступнёй: луч в физику с 0,7 м выше на 1,8 м вниз.
+            let Some((ground, normal)) =
+                ground_below(&spatial, terrain.as_deref(), c, 0.7, 1.8, &filter)
+            else {
                 return;
             };
             let target_y = ground + lift;

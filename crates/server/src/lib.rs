@@ -21,7 +21,8 @@ use lightyear::prelude::server::*;
 use lightyear::prelude::*;
 use shared::perf::{Part, PerfChannel, PerfReport};
 use shared::terrain::{PIECE_SIZE, Terrain, TerrainChannel, TerrainPiece};
-use shared::vehicle::{self, HandledUse, Seated, Vehicle, VehicleState};
+use shared::seat::Seated;
+use shared::vehicle::{self, HandledUse, Vehicle, VehicleState};
 use shared::zombie::{self, SpawnZombies, ZombieBody};
 use shared::{Facing, PRIVATE_KEY, PROTOCOL_ID, Player, SimPosition};
 
