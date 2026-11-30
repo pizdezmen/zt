@@ -6,9 +6,8 @@
 //! клипы `idle`, `walk`, `run` перенесены на этот скелет с Mixamo.
 //! Нет файла — зомби не видно (на сервере они всё равно есть).
 //!
-//! Нагрузочная проверка: F6, F7, F8, F9 просят сервер поставить
-//! 1 000, 5 000, 10 000, 50 000 зомби вокруг игрока (см. `shared::zombie`).
-//! Число зомби видно в замерах (F3).
+//! Нагрузочная проверка (F6–F9, всего зомби на карте) живёт в меню
+//! разработчика (`dev_menu.rs`). Число зомби видно в замерах (F3).
 //!
 //! Ещё один пробный зомби стоит в 5 м от места появления и по очереди
 //! показывает клипы: стоит, идёт, бежит. Он только у этого клиента.
@@ -25,11 +24,10 @@ use std::time::Duration;
 
 use bevy::prelude::*;
 use bevy::world_serialization::WorldInstanceReady;
-use lightyear::prelude::{Client, MessageSender};
 use shared::crowd::Obstacle;
 use shared::terrain::Terrain;
 use shared::{Gait, MoveDir, Stance, move_speed};
-use shared::zombie::{SPAWN_COUNTS, SpawnZombies, Zombie, ZombieChannel};
+use shared::zombie::Zombie;
 
 use crate::foot_ik::{FootIkRig, Skeleton};
 use crate::net::GameState;
@@ -43,8 +41,6 @@ const TEST_VARIANT: &str = "Zombie_Police_Male_01";
 const TEST_POSITION: Vec2 = Vec2::new(0.0, -5.0);
 /// Сколько секунд пробный зомби показывает каждый клип.
 const TEST_CLIP_SECS: f32 = 4.0;
-/// Клавиши нагрузочной проверки, по порядку [`SPAWN_COUNTS`].
-const SPAWN_KEYS: [KeyCode; 4] = [KeyCode::F6, KeyCode::F7, KeyCode::F8, KeyCode::F9];
 
 pub struct ZombiePlugin;
 
@@ -61,7 +57,6 @@ impl Plugin for ZombiePlugin {
                     cycle_test_clips.run_if(resource_exists::<ZombieAssets>),
                     drive_animations.run_if(resource_exists::<ZombieAssets>),
                     fall_corpses,
-                    request_zombies.run_if(in_state(GameState::InGame)),
                 ),
             )
             .add_systems(OnEnter(GameState::Menu), despawn_test_zombie);
@@ -383,20 +378,6 @@ fn cycle_test_clips(
 }
 
 /// F6–F9: попросить сервер поставить 1 000 / 5 000 / 10 000 / 50 000 зомби.
-fn request_zombies(
-    keys: Res<ButtonInput<KeyCode>>,
-    mut senders: Query<&mut MessageSender<SpawnZombies>, With<Client>>,
-) {
-    for (key, count) in SPAWN_KEYS.iter().zip(SPAWN_COUNTS) {
-        if keys.just_pressed(*key) {
-            info!("Прошу у сервера зомби: {count}");
-            for mut sender in &mut senders {
-                sender.send::<ZombieChannel>(SpawnZombies { count });
-            }
-        }
-    }
-}
-
 fn despawn_test_zombie(mut commands: Commands, zombies: Query<Entity, With<TestZombie>>) {
     for entity in &zombies {
         commands.entity(entity).despawn();

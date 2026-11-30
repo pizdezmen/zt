@@ -5,9 +5,8 @@ use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
 
 use crate::camera::CameraMode;
-use crate::net::GameState;
 use crate::settings::Settings;
-use crate::ui::{Screen, UiFont};
+use crate::ui::UiFont;
 
 pub struct HudPlugin;
 
@@ -60,14 +59,12 @@ fn spawn_crosshair(mut commands: Commands) {
 
 fn toggle_crosshair(
     mode: Res<CameraMode>,
-    screen: Res<Screen>,
-    state: Res<State<GameState>>,
+    focus: crate::focus::Focus,
     settings: Res<Settings>,
     mut crosshair: Single<&mut Visibility, With<Crosshair>>,
 ) {
     let show = *mode == CameraMode::ThirdPerson
-        && *screen == Screen::None
-        && *state.get() == GameState::InGame
+        && focus.playing()
         && settings.show_hud
         && settings.show_crosshair;
     let visibility = if show {

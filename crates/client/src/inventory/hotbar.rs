@@ -10,10 +10,9 @@ use bevy::prelude::*;
 use shared::inventory::{HOTBAR_SLOTS, Inventory, ItemCatalog};
 use shared::inventory_net::MyInventory;
 
-use super::InventoryOpen;
-use crate::net::GameState;
+use crate::focus::Focus;
 use crate::settings::Settings;
-use crate::ui::{Screen, UiFont};
+use crate::ui::UiFont;
 
 const SIZE: f32 = 58.0;
 const GAP: f32 = 5.0;
@@ -30,20 +29,19 @@ const ITEM: Color = Color::srgba(0.30, 0.34, 0.30, 0.85);
 #[derive(Component)]
 pub(super) struct HotbarRoot;
 
-/// Показывать ли слоты: в игре, без меню и без открытого инвентаря.
-fn wanted(screen: &Screen, state: &GameState, settings: &Settings, open: &InventoryOpen) -> bool {
-    *screen == Screen::None && *state == GameState::InGame && settings.show_hud && !open.0
+/// Показывать ли слоты: в игре, без меню и без открытых окон (в экране
+/// инвентаря свои слоты).
+fn wanted(focus: &Focus, settings: &Settings) -> bool {
+    focus.playing() && settings.show_hud
 }
 
 pub(super) fn needs_rebuild(
     mine: Res<MyInventory>,
-    screen: Res<Screen>,
-    state: Res<State<GameState>>,
+    focus: Focus,
     settings: Res<Settings>,
-    open: Res<InventoryOpen>,
     mut shown: Local<bool>,
 ) -> bool {
-    let now = wanted(&screen, state.get(), &settings, &open);
+    let now = wanted(&focus, &settings);
     let changed = now != *shown || (now && mine.is_changed());
     *shown = now;
     changed
@@ -53,17 +51,15 @@ pub(super) fn rebuild(
     mut commands: Commands,
     roots: Query<Entity, With<HotbarRoot>>,
     mine: Res<MyInventory>,
-    screen: Res<Screen>,
-    state: Res<State<GameState>>,
+    focus: Focus,
     settings: Res<Settings>,
-    open: Res<InventoryOpen>,
     font: Res<UiFont>,
     catalog: Res<ItemCatalog>,
 ) {
     for root in &roots {
         commands.entity(root).despawn();
     }
-    if !wanted(&screen, state.get(), &settings, &open) {
+    if !wanted(&focus, &settings) {
         return;
     }
     let Some(inv) = mine.0.as_ref() else { return };

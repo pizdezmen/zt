@@ -5,7 +5,10 @@
 //! - вещи из каталога предметов ([`ItemCatalog`], `assets/items.ron`),
 //!   по группам: оружие, снаряжение, остальное;
 //! - зомби из моделей в `zombies.glb` (по одной кнопке на модель);
-//! - машина (вид машины пока один).
+//! - машина (вид машины пока один);
+//! - нагрузочная проверка: всего зомби на карте 1 000 … 50 000 (клавиши
+//!   F6–F9) и пробный набор вещей (F10). Клавиши работают и с закрытым
+//!   меню, но это те же просьбы к серверу, с той же проверкой.
 //!
 //! Новая вещь в `items.ron` или новая модель в `zombies.glb` появляются в
 //! меню сами, без правок этого файла.
@@ -23,11 +26,18 @@ use bevy::prelude::*;
 use lightyear::prelude::{Client, MessageSender};
 use shared::dev::{DevChannel, DevRequest};
 use shared::inventory::{ItemCatalog, ItemDef};
+use shared::zombie::SPAWN_COUNTS;
 
+use crate::focus::{Focus, Panel, in_game};
 use crate::net::GameState;
 use crate::settings::{Control, Settings};
 use crate::ui::{ButtonColors, Screen, UiFont};
 use crate::zombie::ZombieAssets;
+
+/// Клавиши нагрузочной проверки, по порядку [`SPAWN_COUNTS`], и пробного
+/// набора (в настройки не выносим).
+const ZOMBIE_TOTAL_KEYS: [KeyCode; 4] = [KeyCode::F6, KeyCode::F7, KeyCode::F8, KeyCode::F9];
+const TEST_KIT_KEY: KeyCode = KeyCode::F10;
 
 /// Сколько штук выдавать или ставить за один клик, на выбор.
 const COUNTS: [u16; 4] = [1, 10, 100, 1000];
@@ -38,10 +48,6 @@ const PANEL_LINE: Color = Color::srgba(1.0, 1.0, 1.0, 0.09);
 const BUTTON: Color = Color::srgb(0.17, 0.19, 0.23);
 const TEXT: Color = Color::srgb(0.92, 0.93, 0.95);
 const DIM: Color = Color::srgb(0.55, 0.58, 0.63);
-
-/// Открыто ли меню разработчика.
-#[derive(Resource, Default, Debug, PartialEq, Eq)]
-pub struct DevMenuOpen(pub bool);
 
 /// Сколько штук за клик (номер в [`COUNTS`]).
 #[derive(Resource, Default, Debug, PartialEq, Eq)]
@@ -55,6 +61,9 @@ enum DevButton {
     /// Зомби с моделью (номер в `zombies.glb`), `None` = случайные.
     Zombie(Option<u8>),
     Vehicle,
+    /// Всего зомби на карте (нагрузочная проверка).
+    ZombieTotal(u32),
+    TestKit,
 }
 
 #[derive(Component)]
@@ -64,23 +73,11 @@ pub struct DevMenuPlugin;
 
 impl Plugin for DevMenuPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<DevMenuOpen>()
-            .init_resource::<CountChoice>()
+        app.init_resource::<CountChoice>()
             .add_systems(
                 Update,
-                (close_outside_game, toggle, press, rebuild.run_if(needs_rebuild)).chain(),
+                (toggle, hotkeys, press, rebuild.run_if(needs_rebuild)).chain(),
             );
-    }
-}
-
-fn in_game(screen: &Screen, state: &State<GameState>) -> bool {
-    *screen == Screen::None && *state.get() == GameState::InGame
-}
-
-/// Меню паузы открыто или игра закончилась: меню разработчика закрывается.
-fn close_outside_game(screen: Res<Screen>, state: Res<State<GameState>>, mut open: ResMut<DevMenuOpen>) {
-    if !in_game(&screen, &state) && open.0 {
-        open.0 = false;
     }
 }
 
@@ -90,15 +87,36 @@ fn toggle(
     settings: Res<Settings>,
     screen: Res<Screen>,
     state: Res<State<GameState>>,
-    mut open: ResMut<DevMenuOpen>,
-    mut inventory: ResMut<crate::inventory::InventoryOpen>,
+    mut panel: ResMut<Panel>,
 ) {
-    if in_game(&screen, &state) && settings.bindings.just_pressed(Control::DevMenu, &keys, &mouse) {
-        open.0 = !open.0;
-        // Два окна сразу не открываем.
-        if open.0 && inventory.0 {
-            inventory.0 = false;
+    if in_game(&screen, state.get()) && settings.bindings.just_pressed(Control::DevMenu, &keys, &mouse) {
+        panel.toggle(Panel::DevMenu);
+    }
+}
+
+fn send(senders: &mut Query<&mut MessageSender<DevRequest>, With<Client>>, request: DevRequest) {
+    info!("Меню разработчика: {request:?}");
+    for mut sender in senders.iter_mut() {
+        sender.send::<DevChannel>(request);
+    }
+}
+
+/// F6–F9 и F10 в игре, с открытым меню или без.
+fn hotkeys(
+    keys: Res<ButtonInput<KeyCode>>,
+    focus: Focus,
+    mut senders: Query<&mut MessageSender<DevRequest>, With<Client>>,
+) {
+    if !focus.in_game() {
+        return;
+    }
+    for (key, count) in ZOMBIE_TOTAL_KEYS.iter().zip(SPAWN_COUNTS) {
+        if keys.just_pressed(*key) {
+            send(&mut senders, DevRequest::SetZombieCount { count });
         }
+    }
+    if keys.just_pressed(TEST_KIT_KEY) {
+        send(&mut senders, DevRequest::GiveTestKit);
     }
 }
 
@@ -120,22 +138,21 @@ fn press(
             DevButton::Item(item) => DevRequest::GiveItem { item, count },
             DevButton::Zombie(variant) => DevRequest::SpawnZombies { variant, count },
             DevButton::Vehicle => DevRequest::SpawnVehicle,
+            DevButton::ZombieTotal(count) => DevRequest::SetZombieCount { count },
+            DevButton::TestKit => DevRequest::GiveTestKit,
         };
-        info!("Меню разработчика: {request:?}");
-        for mut sender in &mut senders {
-            sender.send::<DevChannel>(request);
-        }
+        send(&mut senders, request);
     }
 }
 
 fn needs_rebuild(
-    open: Res<DevMenuOpen>,
+    panel: Res<Panel>,
     choice: Res<CountChoice>,
     zombies: Option<Res<ZombieAssets>>,
     settings: Res<Settings>,
 ) -> bool {
-    open.is_changed()
-        || (open.0 && (choice.is_changed() || settings.is_changed() || zombies.is_some_and(|z| z.is_added())))
+    panel.is_changed()
+        || (*panel == Panel::DevMenu && (choice.is_changed() || settings.is_changed() || zombies.is_some_and(|z| z.is_added())))
 }
 
 /// Группы вещей: по тому, что вещь умеет (из каталога).
@@ -153,7 +170,7 @@ const GROUPS: [&str; 3] = ["Оружие", "Снаряжение", "Осталь
 fn rebuild(
     mut commands: Commands,
     roots: Query<Entity, With<DevRoot>>,
-    open: Res<DevMenuOpen>,
+    panel: Res<Panel>,
     choice: Res<CountChoice>,
     font: Res<UiFont>,
     catalog: Res<ItemCatalog>,
@@ -163,7 +180,7 @@ fn rebuild(
     for root in &roots {
         commands.entity(root).despawn();
     }
-    if !open.0 {
+    if *panel != Panel::DevMenu {
         return;
     }
     let font = &*font;
@@ -264,6 +281,14 @@ fn rebuild(
 
                 section(panel, font, "Машины", |list| {
                     button(list, font, "Машина", DevButton::Vehicle, false);
+                });
+
+                section(panel, font, "Проверка", |list| {
+                    for (count, key) in SPAWN_COUNTS.iter().zip(["F6", "F7", "F8", "F9"]) {
+                        let label = format!("Всего зомби {count} ({key})");
+                        button(list, font, &label, DevButton::ZombieTotal(*count), false);
+                    }
+                    button(list, font, "Пробный набор (F10)", DevButton::TestKit, false);
                 });
 
                 panel.spawn((

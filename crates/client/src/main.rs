@@ -14,6 +14,7 @@
 
 mod animation;
 mod camera;
+mod focus;
 mod foot_ik;
 mod houses;
 mod hud;
@@ -97,6 +98,7 @@ fn main() {
         vehicle::VehiclePlugin,
         inventory::InventoryUiPlugin,
     ));
+    app.add_plugins(focus::FocusPlugin);
     app.add_plugins(world_plan::WorldPlanPlugin);
     app.add_plugins(minimap::MinimapPlugin);
     app.add_plugins(houses::HousesPlugin);

@@ -19,11 +19,10 @@ use shared::terrain::{GRID_STEP, Plan, Terrain, TerrainData};
 use worldgen::plan::{RoadKind, WorldPlan};
 
 use crate::camera::GameCamera;
-use crate::inventory::InventoryOpen;
-use crate::net::GameState;
+use crate::focus::Focus;
 use crate::player::LocalPlayer;
 use crate::settings::Settings;
-use crate::ui::{Screen, UiFont};
+use crate::ui::UiFont;
 
 /// Размер карты на экране, px.
 const SIZE: f32 = 186.0;
@@ -166,20 +165,14 @@ fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>, font: Res<Ui
         });
 }
 
-/// Карта видна в игре, без меню и без открытого инвентаря.
+/// Карта видна в игре, без меню и без открытых окон.
 fn show(
-    screen: Res<Screen>,
-    state: Res<State<GameState>>,
+    focus: Focus,
     settings: Res<Settings>,
-    open: Res<InventoryOpen>,
     plan: Option<Res<Plan>>,
     mut root: Single<&mut Visibility, With<MinimapRoot>>,
 ) {
-    let shown = *screen == Screen::None
-        && *state.get() == GameState::InGame
-        && settings.show_hud
-        && !open.0
-        && plan.is_some();
+    let shown = focus.playing() && settings.show_hud && plan.is_some();
     let wanted = if shown {
         Visibility::Inherited
     } else {

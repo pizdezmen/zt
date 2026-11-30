@@ -1,8 +1,7 @@
 //! Зомби для нагрузочной проверки: сколько их выдержат сервер, сеть и экран.
 //!
-//! Игрок нажимает клавишу (см. клиент, `zombie.rs`), клиент шлёт серверу
-//! [`SpawnZombies`] с нужным числом. Сервер ставит зомби вокруг этого игрока
-//! (или убирает лишних).
+//! Зомби ставит меню разработчика (F1, а для нагрузочной проверки клавиши
+//! F6–F9, см. [`crate::dev`]). Сервер ставит их вокруг игрока или убирает лишних.
 //!
 //! Зомби на сервере это персонаж ([`Character`]) с телом, как игрок: его
 //! двигает тот же [`crate::simulate_characters`], он стоит на земле, падает с
@@ -18,12 +17,10 @@
 //! какая модель и что делает.
 
 use bevy::prelude::*;
-use lightyear::prelude::*;
-use serde::{Deserialize, Serialize};
 
 use crate::movement::{BotInput, Character, Gait, Rest};
 
-/// Сколько зомби можно поставить клавишами.
+/// Сколько всего зомби можно заказать клавишами F6–F9 (меню разработчика).
 pub const SPAWN_COUNTS: [u32; 4] = [1_000, 5_000, 10_000, 50_000];
 
 /// Плотность толпы: зомби на квадратный метр. Чем больше зомби, тем шире круг.
@@ -95,22 +92,7 @@ pub fn facing_of(yaw: f32) -> Vec2 {
     Vec2::new(yaw.sin(), yaw.cos())
 }
 
-/// Просьба клиента: пусть зомби на карте станет ровно `count`.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct SpawnZombies {
-    pub count: u32,
-}
-
-pub struct ZombieChannel;
-
 pub fn register(app: &mut App) {
-    app.add_channel::<ZombieChannel>(ChannelSettings {
-        mode: ChannelMode::OrderedReliable(ReliableSettings::default()),
-        ..default()
-    })
-    .add_direction(NetworkDirection::ClientToServer);
-    app.register_message::<SpawnZombies>()
-        .add_direction(NetworkDirection::ClientToServer);
     crate::zombie_net::register(app);
 }
 

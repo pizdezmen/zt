@@ -17,7 +17,8 @@ use lightyear::prelude::server::ServerPlugins;
 use lightyear::prelude::*;
 use ::server::{GameServerPlugin, insert_terrain, spawn_network_server, start_server};
 use shared::perf::{Part, PerfReport};
-use shared::zombie::{SpawnZombies, ZombieBody, ZombieChannel};
+use shared::dev::{DevChannel, DevMode, DevRequest};
+use shared::zombie::ZombieBody;
 use shared::zombie_net::{ZombieState, ZombieUpdate, read_entries};
 use shared::terrain::{Terrain, TerrainSettings, generate};
 use shared::*;
@@ -328,12 +329,25 @@ fn zombies_reach_client() {
     let ask = |client: &mut App, count: u32| {
         client
             .world_mut()
-            .query_filtered::<&mut MessageSender<SpawnZombies>, With<Client>>()
+            .query_filtered::<&mut MessageSender<DevRequest>, With<Client>>()
             .single_mut(client.world_mut())
             .unwrap()
-            .send::<ZombieChannel>(SpawnZombies { count });
+            .send::<DevChannel>(DevRequest::SetZombieCount { count });
+    };
+    let zombies_on_server = |server: &mut App| {
+        server
+            .world_mut()
+            .query::<&ZombieBody>()
+            .iter(server.world())
+            .count()
     };
 
+    // Клиент по сети не хозяин: без --dev сервер отказывает.
+    ask(&mut client, 300);
+    run_both(&mut server, &mut client, Duration::from_secs(1));
+    assert_eq!(zombies_on_server(&mut server), 0, "просьба без --dev выполнена");
+
+    server.world_mut().insert_resource(DevMode);
     ask(&mut client, 300);
     run_both(&mut server, &mut client, Duration::from_secs(1));
     let bodies: Vec<(u32, Vec3)> = server

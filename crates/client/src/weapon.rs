@@ -37,10 +37,11 @@ use shared::zombie::{Rng, ZombieId};
 use shared::{Player, STANDING_HEIGHT};
 
 use crate::camera::{CameraMode, GameCamera};
+use crate::focus::Focus;
 use crate::net::GameState;
 use crate::player::LocalPlayer;
 use crate::settings::{Control, Settings};
-use crate::ui::{Screen, UiFont};
+use crate::ui::UiFont;
 
 /// Дальше этого прицел не ищет, м.
 const AIM_RANGE: f32 = 300.0;
@@ -335,25 +336,13 @@ fn sync_status(time: Res<Time<Real>>, status: Res<MyWeaponStatus>, mut gun: ResM
     gun.reload_until = (status.reload_left > 0.0).then(|| now + status.reload_left as f64);
 }
 
-/// Можно ли сейчас стрелять и перезаряжаться (не в меню, не в машине,
-/// инвентарь закрыт).
-fn hands_free(
-    screen: &Screen,
-    inventory: &crate::inventory::InventoryOpen,
-    dev_menu: &crate::dev_menu::DevMenuOpen,
-    seated: bool,
-) -> bool {
-    *screen == Screen::None && !inventory.0 && !dev_menu.0 && !seated
-}
 
 fn reload(
     time: Res<Time<Real>>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     settings: Res<Settings>,
-    screen: Res<Screen>,
-    inventory: Res<crate::inventory::InventoryOpen>,
-    dev_menu: Res<crate::dev_menu::DevMenuOpen>,
+    focus: Focus,
     mine: Res<MyInventory>,
     catalog: Res<ItemCatalog>,
     player: Option<Single<Has<Seated>, With<LocalPlayer>>>,
@@ -363,7 +352,8 @@ fn reload(
     let Some(seated) = player.map(|p| *p) else {
         return;
     };
-    if !hands_free(&screen, &inventory, &dev_menu, seated)
+    if !focus.hands_free()
+        || seated
         || !settings
             .bindings
             .just_pressed(Control::Reload, &keys, &mouse)
@@ -408,14 +398,12 @@ fn request_reload(
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::type_complexity)]
 fn fire(
-    (time, keys, mouse, settings, screen, inventory, dev_menu, mine, catalog, mode): (
+    (time, keys, mouse, settings, focus, mine, catalog, mode): (
         Res<Time<Real>>,
         Res<ButtonInput<KeyCode>>,
         Res<ButtonInput<MouseButton>>,
         Res<Settings>,
-        Res<Screen>,
-        Res<crate::inventory::InventoryOpen>,
-        Res<crate::dev_menu::DevMenuOpen>,
+        Focus,
         Res<MyInventory>,
         Res<ItemCatalog>,
         Res<CameraMode>,
@@ -440,7 +428,8 @@ fn fire(
         return;
     };
     let Some(assets) = assets else { return };
-    if !hands_free(&screen, &inventory, &dev_menu, seated) {
+    // Не в меню и не в окне, и клик не тот, которым закрыли паузу.
+    if !focus.hands_free() || seated {
         return;
     }
     let Some((stack, def)) = gun_in_hands(&mine, &catalog) else {
@@ -930,15 +919,14 @@ fn spawn_ammo_text(mut commands: Commands, font: Res<UiFont>) {
 fn update_ammo_text(
     time: Res<Time<Real>>,
     settings: Res<Settings>,
-    screen: Res<Screen>,
-    state: Res<State<GameState>>,
+    focus: Focus,
     mine: Res<MyInventory>,
     catalog: Res<ItemCatalog>,
     gun: Res<MyGun>,
     text: Single<(&mut Text, &mut Visibility), With<AmmoText>>,
 ) {
     let (mut text, mut visibility) = text.into_inner();
-    let in_game = *screen == Screen::None && *state.get() == GameState::InGame && settings.show_hud;
+    let in_game = focus.playing() && settings.show_hud;
     let shown = gun_in_hands(&mine, &catalog).filter(|_| in_game);
     let wanted = if shown.is_some() {
         Visibility::Inherited

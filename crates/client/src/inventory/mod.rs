@@ -14,7 +14,7 @@
 //!
 //! Мышь: ЛКМ перетащить стопку, ПКМ перетащить половину стопки,
 //! Shift + ЛКМ быстро переложить (рюкзак ↔ быстрые слоты).
-//! F10: выдать пробные вещи, пока в игре нет лута.
+//! Пробные вещи (F10) выдаёт меню разработчика (`dev_menu.rs`).
 //!
 //! Во время игры быстрые слоты видны внизу экрана ([`hotbar`]).
 
@@ -27,16 +27,8 @@ use lightyear::prelude::{Client, MessageSender};
 use shared::inventory::{EquipSlot, Inventory, ItemStack, Section, SlotRef};
 use shared::inventory_net::{InventoryChannel, InventoryRequest, MyInventory};
 
-use crate::net::GameState;
+use crate::focus::{Focus, Panel};
 use crate::settings::{Control, Settings};
-use crate::ui::Screen;
-
-/// Клавиша пробного набора вещей (как F6–F9 у зомби, в настройки не выносим).
-const GIVE_TEST_ITEMS_KEY: KeyCode = KeyCode::F10;
-
-/// Открыт ли экран инвентаря.
-#[derive(Resource, Default, Debug, PartialEq, Eq)]
-pub struct InventoryOpen(pub bool);
 
 /// Что сейчас тащим мышью: откуда и сколько штук.
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,14 +42,12 @@ pub struct InventoryUiPlugin;
 
 impl Plugin for InventoryUiPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<InventoryOpen>()
-            .init_resource::<Drag>()
+        app.init_resource::<Drag>()
             .add_systems(
                 Update,
                 (
-                    close_outside_game,
+                    drop_drag,
                     toggle,
-                    give_test_items,
                     select_slot,
                     mouse,
                     screen::rebuild.run_if(screen::needs_rebuild),
@@ -69,18 +59,9 @@ impl Plugin for InventoryUiPlugin {
     }
 }
 
-/// Меню открыто или игра закончилась: экран закрывается.
-fn close_outside_game(
-    screen: Res<Screen>,
-    state: Res<State<GameState>>,
-    mut open: ResMut<InventoryOpen>,
-    mut drag: ResMut<Drag>,
-) {
-    let in_game = *screen == Screen::None && *state.get() == GameState::InGame;
-    if !in_game && open.0 {
-        open.0 = false;
-    }
-    if !open.0 && drag.0.is_some() {
+/// Экран закрыт (в том числе сам, при выходе в меню): тащить нечего.
+fn drop_drag(panel: Res<Panel>, mut drag: ResMut<Drag>) {
+    if *panel != Panel::Inventory && drag.0.is_some() {
         drag.0 = None;
     }
 }
@@ -89,32 +70,14 @@ fn toggle(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     settings: Res<Settings>,
-    screen: Res<Screen>,
-    state: Res<State<GameState>>,
-    mut open: ResMut<InventoryOpen>,
-    mut dev_menu: ResMut<crate::dev_menu::DevMenuOpen>,
+    screen: Res<crate::ui::Screen>,
+    state: Res<State<crate::net::GameState>>,
+    mut panel: ResMut<Panel>,
 ) {
-    let in_game = *screen == Screen::None && *state.get() == GameState::InGame;
-    if in_game && settings.bindings.just_pressed(Control::Inventory, &keys, &mouse) {
-        open.0 = !open.0;
-        // Два окна сразу не открываем.
-        if open.0 && dev_menu.0 {
-            dev_menu.0 = false;
-        }
-    }
-}
-
-fn give_test_items(
-    keys: Res<ButtonInput<KeyCode>>,
-    screen: Res<Screen>,
-    state: Res<State<GameState>>,
-    mut senders: Query<&mut MessageSender<InventoryRequest>, With<Client>>,
-) {
-    if keys.just_pressed(GIVE_TEST_ITEMS_KEY)
-        && *screen == Screen::None
-        && *state.get() == GameState::InGame
+    if crate::focus::in_game(&screen, state.get())
+        && settings.bindings.just_pressed(Control::Inventory, &keys, &mouse)
     {
-        send(&mut senders, InventoryRequest::GiveTestItems);
+        panel.toggle(Panel::Inventory);
     }
 }
 
@@ -123,12 +86,11 @@ fn select_slot(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     settings: Res<Settings>,
-    screen: Res<Screen>,
-    state: Res<State<GameState>>,
+    focus: Focus,
     mine: Res<MyInventory>,
     mut senders: Query<&mut MessageSender<InventoryRequest>, With<Client>>,
 ) {
-    if *screen != Screen::None || *state.get() != GameState::InGame {
+    if !focus.in_game() {
         return;
     }
     let pressed = Control::SLOTS.iter().position(|&c| settings.bindings.just_pressed(c, &keys, &mouse));
@@ -158,7 +120,7 @@ fn stack_at(inv: &Inventory, r: SlotRef) -> Option<&ItemStack> {
 
 /// Перетаскивание и быстрое перекладывание.
 fn mouse(
-    open: Res<InventoryOpen>,
+    panel: Res<Panel>,
     buttons: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     mine: Res<MyInventory>,
@@ -166,7 +128,7 @@ fn mouse(
     mut drag: ResMut<Drag>,
     mut senders: Query<&mut MessageSender<InventoryRequest>, With<Client>>,
 ) {
-    if !open.0 {
+    if *panel != Panel::Inventory {
         return;
     }
     let Some(inv) = &mine.0 else { return };

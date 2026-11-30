@@ -25,9 +25,8 @@ use lightyear::prelude::*;
 use shared::perf::{Part, PerfChannel, PerfReport};
 use shared::terrain::{PIECE_SIZE, Plan, Terrain, TerrainChannel, TerrainPiece, pack_world};
 use shared::inventory_net::Outfit;
-use shared::seat::Seated;
 use shared::vehicle::{self, HandledUse, Vehicle, VehicleState};
-use shared::zombie::{self, SpawnZombies, ZombieBody};
+use shared::zombie::{self, ZombieBody};
 use shared::{Facing, PRIVATE_KEY, PROTOCOL_ID, Player, SimPosition};
 
 /// Как часто сервер рассылает состояние мира клиентам.
@@ -43,7 +42,7 @@ impl Plugin for GameServerPlugin {
             .add_plugins((inventory::InventoryPlugin, weapon::WeaponPlugin, dev::DevPlugin))
             .add_observer(on_new_link)
             .add_observer(on_connected)
-            .add_systems(Update, (upload_terrain, spawn_zombies, spawn_car))
+            .add_systems(Update, (upload_terrain, spawn_car))
             .add_systems(
                 FixedUpdate,
                 vehicle::seat_requests.in_set(vehicle::VehicleSystems::Seats),
@@ -51,7 +50,7 @@ impl Plugin for GameServerPlugin {
             .init_resource::<zombie_net::ZombieSendClock>()
             .init_resource::<zombie_net::ZombieKills>()
             .init_resource::<NextZombieId>()
-            .add_systems(Update, zombie_net::send_zombies.after(spawn_zombies))
+            .add_systems(Update, zombie_net::send_zombies.after(dev::DevSystems))
             .add_systems(Update, send_perf.run_if(resource_changed::<PerfReport>));
     }
 }
@@ -236,54 +235,6 @@ fn on_connected(
         ))
         .id();
     info!("Игрок {client_id:?} подключился, персонаж {entity:?}");
-}
-
-/// Клиент попросил поставить зомби: доводим их число до запрошенного.
-/// Новые встают в круг вокруг персонажа этого клиента, круг тем шире, чем
-/// больше зомби (см. [`zombie::crowd_radius`]). Лишние удаляются.
-fn spawn_zombies(
-    mut receivers: Query<(Entity, &mut MessageReceiver<SpawnZombies>), With<ClientOf>>,
-    players: Query<(&SimPosition, Option<&Seated>, &ControlledBy), With<Player>>,
-    vehicles: Query<&VehicleState, With<Vehicle>>,
-    zombies: Query<(Entity, &ZombieBody)>,
-    terrain: Option<Res<Terrain>>,
-    mut seed: Local<u64>,
-    mut next_id: ResMut<NextZombieId>,
-    mut commands: Commands,
-) {
-    for (client, mut receiver) in &mut receivers {
-        for request in receiver.receive() {
-            let wanted = request.count as usize;
-            let existing: Vec<(Entity, &ZombieBody)> = zombies.iter().collect();
-            if existing.len() >= wanted {
-                for (entity, _) in &existing[wanted..] {
-                    commands.entity(*entity).despawn();
-                }
-                info!("Зомби: убрано {}, осталось {wanted}", existing.len() - wanted);
-                continue;
-            }
-            let center = players
-                .iter()
-                .find(|(_, _, owner)| owner.owner == client)
-                .map_or(Vec2::ZERO, |(position, seated, _)| {
-                    vehicle::occupant_place(position, seated, &vehicles).xz()
-                });
-            let radius = zombie::crowd_radius(request.count);
-            *seed += 1;
-            let new = wanted - existing.len();
-            place_zombies(
-                &mut commands,
-                &mut zombie::Rng(*seed),
-                &mut next_id,
-                terrain.as_deref(),
-                center,
-                radius,
-                new,
-                None,
-            );
-            info!("Зомби: поставлено {new}, всего {wanted}, круг радиусом {radius:.0} м");
-        }
-    }
 }
 
 /// Номер следующего зомби (общий для всех, кто ставит зомби).

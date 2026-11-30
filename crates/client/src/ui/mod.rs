@@ -50,7 +50,7 @@ pub enum Screen {
 
 /// Игра идёт, и меню закрыто: можно управлять персонажем и камерой.
 pub fn playing(screen: Res<Screen>, state: Res<State<GameState>>) -> bool {
-    *screen == Screen::None && *state.get() == GameState::InGame
+    crate::focus::in_game(&screen, state.get())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -354,8 +354,7 @@ fn keyboard(
     mut settings: ResMut<Settings>,
     mut error: ResMut<SessionError>,
     session: Option<Res<Session>>,
-    mut inventory: ResMut<crate::inventory::InventoryOpen>,
-    mut dev_menu: ResMut<crate::dev_menu::DevMenuOpen>,
+    mut panel: ResMut<crate::focus::Panel>,
     mut commands: Commands,
 ) {
     if let Some((control, slot)) = form.rebinding {
@@ -380,14 +379,10 @@ fn keyboard(
     }
     if keys.just_pressed(KeyCode::Escape) {
         let in_game = *state.get() == GameState::InGame;
-        // Открыт инвентарь: Esc закрывает его, а не открывает паузу.
-        if *screen == Screen::None && inventory.0 {
-            inventory.0 = false;
-            return;
-        }
-        // То же с меню разработчика.
-        if *screen == Screen::None && dev_menu.0 {
-            dev_menu.0 = false;
+        // Открыто окно поверх игры (инвентарь, меню разработчика): Esc
+        // закрывает его, а не открывает паузу.
+        if *screen == Screen::None && panel.is_open() {
+            *panel = crate::focus::Panel::None;
             return;
         }
         if *screen == Screen::None {
