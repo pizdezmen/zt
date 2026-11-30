@@ -6,6 +6,9 @@
 //! прошлом ([`INTERPOLATION_DELAY`]) и ведём его между двумя присланными
 //! местами, как lightyear ведёт чужих игроков. Модель и анимации добавляет
 //! `zombie.rs`.
+//!
+//! Убитый зомби становится трупом ([`Corpse`]): он больше не идёт по сети,
+//! лежит на месте и через [`CORPSE_SECS`] исчезает.
 
 use std::collections::VecDeque;
 
@@ -13,7 +16,7 @@ use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use lightyear::prelude::{Client, MessageReceiver};
 use shared::crowd::Obstacle;
-use shared::zombie::Zombie;
+use shared::zombie::{Zombie, ZombieId};
 use shared::zombie_net::{FORGET_SECS, ZOMBIE_SEND_INTERVAL, ZombieState, ZombieUpdate, read_entries};
 
 use crate::net::GameState;
@@ -23,6 +26,15 @@ use crate::net::GameState;
 const INTERPOLATION_DELAY: f64 = 2.0 * ZOMBIE_SEND_INTERVAL.as_secs_f64();
 /// Сколько мест помнить.
 const MAX_SAMPLES: usize = 6;
+/// Сколько лежит труп, с.
+pub const CORPSE_SECS: f32 = 60.0;
+
+/// Убитый зомби: лежит, пока не выйдет время.
+#[derive(Component, Debug)]
+pub struct Corpse {
+    /// Сколько секунд уже лежит.
+    pub age: f32,
+}
 
 pub struct ZombieNetPlugin;
 
@@ -31,7 +43,7 @@ impl Plugin for ZombieNetPlugin {
         app.init_resource::<KnownZombies>()
             .add_systems(
                 Update,
-                (receive_zombies, forget_silent, interpolate)
+                (receive_zombies, forget_silent, interpolate, rot_corpses)
                     .chain()
                     .run_if(in_state(GameState::InGame)),
             )
@@ -143,10 +155,22 @@ fn receive_zombies(
                         samples.push(now, state.position(), state.yaw());
                         entry.entity = Some(
                             commands
-                                .spawn((Name::new("Zombie"), zombie, samples, Obstacle))
+                                .spawn((Name::new("Zombie"), zombie, ZombieId(id), samples, Obstacle))
                                 .id(),
                         );
                     }
+                }
+            }
+            for id in &update.killed {
+                let Some(entry) = known.0.get_mut(id) else {
+                    continue;
+                };
+                // Сущность отвязываем от номера: «ушёл» её больше не уберёт.
+                if let Some(entity) = entry.entity.take() {
+                    commands
+                        .entity(entity)
+                        .remove::<(ZombieSamples, Obstacle, ZombieId)>()
+                        .insert(Corpse { age: 0.0 });
                 }
             }
             for id in &update.left {
@@ -192,9 +216,26 @@ fn interpolate(time: Res<Time<Real>>, mut zombies: Query<(&ZombieSamples, &mut T
     }
 }
 
-fn forget_all(mut known: ResMut<KnownZombies>, mut commands: Commands) {
+fn forget_all(
+    mut known: ResMut<KnownZombies>,
+    corpses: Query<Entity, With<Corpse>>,
+    mut commands: Commands,
+) {
     for (_, entry) in known.0.drain() {
         if let Some(entity) = entry.entity {
+            commands.entity(entity).despawn();
+        }
+    }
+    for entity in &corpses {
+        commands.entity(entity).despawn();
+    }
+}
+
+/// Трупы через [`CORPSE_SECS`] убираем.
+fn rot_corpses(time: Res<Time>, mut corpses: Query<(Entity, &mut Corpse)>, mut commands: Commands) {
+    for (entity, mut corpse) in &mut corpses {
+        corpse.age += time.delta_secs();
+        if corpse.age > CORPSE_SECS {
             commands.entity(entity).despawn();
         }
     }

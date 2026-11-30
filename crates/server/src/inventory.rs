@@ -50,13 +50,17 @@ impl SaveKey {
 
 pub struct InventoryPlugin;
 
+/// Отправка инвентаря хозяину (после всех изменений за кадр).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SendInventory;
+
 impl Plugin for InventoryPlugin {
     fn build(&self, app: &mut App) {
         app.add_observer(save_on_leave).add_systems(
             Update,
             (
                 handle_requests,
-                (send_to_owner, update_outfit, mirror_for_host),
+                (send_to_owner, update_outfit, mirror_for_host).in_set(SendInventory),
                 autosave,
             )
                 .chain(),
@@ -153,6 +157,12 @@ pub fn give_test_items(inv: &mut Inventory, catalog: &ItemCatalog) {
         && let Some(def) = catalog.by_key("backpack_hiking")
     {
         *back = Some(ItemStack::new(def, 1));
+    }
+    // Пистолет сразу в быстрый слот 1 (клавиша 1), чтобы было из чего стрелять.
+    if inv.hotbar[0].is_none()
+        && let Some(def) = catalog.by_key("pistol_01")
+    {
+        inv.hotbar[0] = Some(ItemStack::new(def, 1));
     }
     let mut bags = Bags::new(inv, None);
     for (key, count) in TEST_ITEMS {
@@ -331,9 +341,11 @@ mod tests {
         let mut inv = Inventory::default();
         assert_eq!(apply(&mut inv, &c, InventoryRequest::GiveTestItems), Ok(()));
         assert_eq!(inv.equipped(EquipSlot::Back).unwrap().item, c.by_key("backpack_hiking").unwrap().id);
-        // Сумка (тоже рюкзак) в рюкзак не кладётся и уходит в быстрый слот.
+        // Пистолет сразу в первом быстром слоте. Сумка (тоже рюкзак) в рюкзак
+        // не кладётся и уходит в следующий быстрый слот.
         assert_eq!(inv.backpack().iter().flatten().count(), TEST_ITEMS.len() - 1);
-        assert_eq!(inv.hotbar[0].as_ref().unwrap().item, c.by_key("backpack_small").unwrap().id);
+        assert_eq!(inv.hotbar[0].as_ref().unwrap().item, c.by_key("pistol_01").unwrap().id);
+        assert_eq!(inv.hotbar[1].as_ref().unwrap().item, c.by_key("backpack_small").unwrap().id);
         // Второй раз: рюкзак тот же, вещи докладываются.
         apply(&mut inv, &c, InventoryRequest::GiveTestItems).unwrap();
         let bandages: u16 = inv

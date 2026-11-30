@@ -9,6 +9,10 @@
 //! высоты, стоит на склоне. Кнопки за него жмёт сервер ([`BotInput`]), пока
 //! никуда: поведения ещё нет, так что зомби стоит и спит ([`Rest`]).
 //!
+//! У зомби на сервере есть здоровье ([`Health`]). Пули отнимают его (см.
+//! `shared::weapon`), на нуле зомби умирает: сервер убирает его насовсем и
+//! сообщает клиентам, что он убит (они оставляют труп).
+//!
 //! Клиентам зомби идут своим сжатым каналом (см. [`crate::zombie_net`]), у
 //! клиента каждый зомби это сущность с [`Zombie`]: где стоит, куда смотрит,
 //! какая модель и что делает.
@@ -54,9 +58,26 @@ impl Zombie {
     }
 }
 
+/// Здоровье зомби целиком.
+pub const ZOMBIE_HEALTH: f32 = 100.0;
+
+/// Здоровье (только на сервере). На нуле зомби умирает.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct Health(pub f32);
+
+impl Default for Health {
+    fn default() -> Self {
+        Self(ZOMBIE_HEALTH)
+    }
+}
+
+/// Номер зомби у клиента (тот же, что [`ZombieBody::id`] на сервере).
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZombieId(pub u32);
+
 /// Зомби на сервере: персонаж, которого двигает сервер.
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
-#[require(Character, BotInput, Rest)]
+#[require(Character, BotInput, Rest, Health)]
 pub struct ZombieBody {
     /// Номер зомби: по нему клиент узнаёт, какой это зомби.
     pub id: u32,

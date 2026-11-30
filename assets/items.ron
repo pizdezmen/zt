@@ -8,6 +8,13 @@
 // equip  в какой слот снаряжения надевается (если надевается):
 //        Head, Face, Body, Vest, Back, Hands, Legs, Feet.
 // cells  сколько ячеек даёт (только у рюкзаков, слот Back).
+// gun    огнестрельное оружие (только с stack: 1), см. shared/src/weapon.rs:
+//        ammo какие патроны (key), capacity сколько влезает,
+//        rate выстрелов в секунду, auto стрельба очередью, damage урон по
+//        телу, head_mult во сколько раз больше в голову, pierce сколько тел
+//        пробивает, spread разброс в градусах, speed скорость пули м/с,
+//        drag потеря скорости в воздухе (доля в секунду), reload секунд,
+//        model файл assets/weapons/<model>.glb.
 //
 // Пока это пробные предметы для проверки инвентаря.
 [
@@ -27,4 +34,9 @@
     (id: 103, key: "boots", name: "Ботинки", stack: 1, equip: Some(Feet)),
     (id: 104, key: "backpack_hiking", name: "Походный рюкзак", stack: 1, equip: Some(Back), cells: 30),
     (id: 105, key: "backpack_small", name: "Сумка", stack: 1, equip: Some(Back), cells: 12),
+
+    (id: 200, key: "pistol_01", name: "Пистолет", stack: 1, gun: Some((
+        ammo: "ammo_9mm", capacity: 15, rate: 5.0, damage: 34.0, head_mult: 3.0,
+        spread: 1.2, speed: 360.0, drag: 0.3, reload: 1.6, model: "pistol_01",
+    ))),
 ]

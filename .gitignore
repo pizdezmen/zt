@@ -4,6 +4,8 @@
 /assets/characters/*.glb
 # Машина из набора Synty: собирается локально через tools/convert_synty_car.py.
 /assets/vehicles/*.glb
+# Оружие из набора Synty: собирается локально через tools/convert_synty_weapons.py.
+/assets/weapons/*.glb
 # Исходные FBX с Mixamo и собранный из них glb лежат локально.
 /mixamo/
 /converted/

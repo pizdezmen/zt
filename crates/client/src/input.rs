@@ -7,6 +7,7 @@
 //! Клавиши берутся из настроек ([`Settings::bindings`]). Пока открыто меню,
 //! персонаж стоит: зажатые клавиши не считаются. В машине те же клавиши
 //! ходьбы это руль и газ, а прыжок это ручной тормоз.
+//! С оружием в руках «удар рукой» не бьёт: эта кнопка стреляет (см. `weapon`).
 
 use bevy::prelude::*;
 use lightyear::prelude::input::client::InputSystems;
@@ -57,6 +58,8 @@ fn read_input(
     mode: Res<CameraMode>,
     camera: Single<(&Camera, &GlobalTransform, &GameCamera)>,
     player: Single<(&GlobalTransform, Has<Seated>), With<LocalPlayer>>,
+    mine: Res<shared::inventory_net::MyInventory>,
+    catalog: Res<shared::inventory::ItemCatalog>,
     mut local: ResMut<LocalInput>,
 ) {
     let input = &mut local.0;
@@ -144,6 +147,10 @@ fn read_input(
         (Control::Drink, Action::Drink),
     ]
     .into_iter()
+    // С оружием в руках эта кнопка стреляет.
+    .filter(|(control, _)| {
+        *control != Control::Punch || crate::weapon::gun_in_hands(&mine, &catalog).is_none()
+    })
     .find(|(control, _)| just(*control))
     .map(|(_, action)| action);
     if let Some(action) = action {
