@@ -27,6 +27,9 @@ if (-not (Test-Path "assets\characters\zombies.glb")) {
 if (-not (Test-Path "assets\vehicles\car.glb")) {
     Write-Host "Нет assets\vehicles\car.glb: машина будет коробкой" -ForegroundColor Yellow
 }
+if (-not (Test-Path "assets\furniture\furniture.glb")) {
+    Write-Host "Нет assets\furniture\furniture.glb: мебель будет коробками" -ForegroundColor Yellow
+}
 
 Step "2. Сборка release (первый раз 10-20 минут, дальше быстро)"
 # +crt-static: библиотека C++ (VCRUNTIME140.dll) зашивается в exe,
@@ -63,6 +66,10 @@ foreach ($model in "player.glb", "zombies.glb") {
 if (Test-Path "assets\vehicles\car.glb") {
     New-Item -ItemType Directory -Force "$out\assets\vehicles" | Out-Null
     Copy-Item "assets\vehicles\car.glb" "$out\assets\vehicles"
+}
+if (Test-Path "assets\furniture\furniture.glb") {
+    New-Item -ItemType Directory -Force "$out\assets\furniture" | Out-Null
+    Copy-Item "assets\furniture\furniture.glb" "$out\assets\furniture"
 }
 $size = (Get-ChildItem $out -Recurse -File | Measure-Object Length -Sum).Sum / 1MB
 Write-Host ("Готово: {0} ({1:N0} МБ)" -f $out, $size) -ForegroundColor Green
