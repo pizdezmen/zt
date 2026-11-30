@@ -16,3 +16,5 @@
 /settings.ron.tmp
 # Переносимая папка с игрой (собирает tools/package.ps1).
 /dist/
+# SVG значков (пишет tools/icons/make_icons.py, в игре только PNG).
+/tools/icons/svg/
