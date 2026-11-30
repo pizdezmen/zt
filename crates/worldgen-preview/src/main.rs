@@ -22,7 +22,8 @@
 //! - `landforms.png`: тот же рельеф, цвет = тип области (светло-зелёный
 //!   равнина, оливковый холмы, бежевый возвышенность, серый горы);
 //! - `world.png`: ПРЕДЛОЖЕНИЕ, план мира поверх `relief.png`: озёра и реки
-//!   (тонкие ручьи, реки толще);
+//!   (тонкие ручьи, реки толще) и поселения: тёмно-красные города,
+//!   красные городки, оранжевые сёла, жёлтые хутора;
 //! - `report.txt`: настройки, высоты, размер файла рельефа, дома, время.
 
 use std::path::PathBuf;
@@ -36,6 +37,7 @@ mod map;
 use worldgen::building::{self, HousePlan};
 use worldgen::hydro::{Stream, generate_hydro};
 use worldgen::relief::{Landform, ReliefSettings, generate_varied};
+use worldgen::settlements::{SettlementKind, place_settlements};
 use worldgen::terrain::{TerrainSettings, generate};
 
 use houses::{draw_houses, room_name};
@@ -137,6 +139,14 @@ fn main() {
     let world_base = draw_map(&carved, px, 10.0, &|_, _, h| hypso_color(h - base));
     let mut world = canvas::Canvas::new(world_base, carved.half_size(), px);
     layers::draw_water(&mut world, &hydro);
+    let started = Instant::now();
+    let towns = place_settlements(args.seed, &carved, &hydro, &varied.landforms);
+    let towns_time = started.elapsed();
+    layers::draw_settlements(&mut world, &towns);
+    let towns_report: Vec<String> = SettlementKind::ALL
+        .iter()
+        .map(|&k| format!("{} {}", settlement_name(k), towns.iter().filter(|s| s.kind == k).count()))
+        .collect();
     let count = |class: Stream| (0..hydro.accum.len()).filter(|&i| hydro.stream(i) == Some(class)).count();
     let water_report = format!(
         "озёр {}, ручьи {:.1} км, реки {:.1} км, большие реки {:.1} км, посчитано за {:.2} с",
@@ -207,6 +217,7 @@ fn main() {
          Рельеф по областям (предложение, relief.png и landforms.png): {}; высоты до {vmax:.0} м, \
          построен за {:.2} с\n\
          Вода (предложение, world.png): {water_report}\n\
+         Поселения (предложение, world.png): {}, расставлены за {:.2} с\n\
          Дома ({}):\n{house_report}",
         s.seed,
         s.size,
@@ -226,6 +237,8 @@ fn main() {
         house_time.as_secs_f32(),
         landform_report.join(", "),
         varied_time.as_secs_f32(),
+        towns_report.join(", "),
+        towns_time.as_secs_f32(),
         plans.len(),
     );
     let report_path = args.out.join("report.txt");
@@ -244,6 +257,15 @@ fn landform_name(l: Landform) -> &'static str {
         Landform::Hills => "холмы",
         Landform::Uplands => "возвышенности",
         Landform::Mountains => "горы",
+    }
+}
+
+fn settlement_name(k: SettlementKind) -> &'static str {
+    match k {
+        SettlementKind::City => "города",
+        SettlementKind::Town => "городки",
+        SettlementKind::Village => "сёла",
+        SettlementKind::Hamlet => "хутора",
     }
 }
 
