@@ -15,7 +15,10 @@
 //! Мышь: ЛКМ перетащить стопку, ПКМ перетащить половину стопки,
 //! Shift + ЛКМ быстро переложить (рюкзак ↔ быстрые слоты).
 //! F10: выдать пробные вещи, пока в игре нет лута.
+//!
+//! Во время игры быстрые слоты видны внизу экрана ([`hotbar`]).
 
+mod hotbar;
 mod screen;
 
 use bevy::prelude::*;
@@ -59,6 +62,7 @@ impl Plugin for InventoryUiPlugin {
                     mouse,
                     screen::rebuild.run_if(screen::needs_rebuild),
                     screen::move_ghost,
+                    hotbar::rebuild.run_if(hotbar::needs_rebuild),
                 )
                     .chain(),
             );
