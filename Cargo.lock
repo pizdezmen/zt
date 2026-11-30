@@ -7549,6 +7549,7 @@ dependencies = [
  "bevy",
  "lightyear",
  "miniz_oxide 0.8.9",
+ "ron",
  "serde",
 ]
 

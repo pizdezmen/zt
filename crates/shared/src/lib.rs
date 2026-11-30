@@ -14,6 +14,7 @@ use bevy::prelude::*;
 pub mod crowd;
 pub mod ground;
 pub mod input;
+pub mod inventory;
 pub mod movement;
 pub mod perf;
 pub mod physics;
