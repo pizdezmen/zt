@@ -1,6 +1,7 @@
-//! Слои плана мира поверх карты: вода, позже поселения, дороги, леса.
+//! Слои плана мира поверх карты: вода, поселения, позже дороги, леса.
 
 use worldgen::hydro::{Hydro, Stream};
+use worldgen::settlements::{Settlement, SettlementKind};
 use worldgen::terrain::GRID_STEP;
 
 use crate::canvas::Canvas;
@@ -34,5 +35,31 @@ pub fn draw_water(c: &mut Canvas, hy: &Hydro) {
             let b = hy.point_xz(to);
             c.line(a, b, width, WATER);
         }
+    }
+}
+
+/// Цвет поселения по ступени.
+pub fn settlement_color(k: SettlementKind) -> [u8; 3] {
+    match k {
+        SettlementKind::City => [150, 30, 40],
+        SettlementKind::Town => [205, 60, 50],
+        SettlementKind::Village => [235, 135, 40],
+        SettlementKind::Hamlet => [240, 200, 60],
+    }
+}
+
+/// Поселения: пятно застройки и тёмная точка в центре.
+pub fn draw_settlements(c: &mut Canvas, list: &[Settlement]) {
+    for s in list {
+        c.disk(s.x, s.z, s.radius, settlement_color(s.kind), 0.65);
+    }
+    for s in list {
+        c.disk(
+            s.x,
+            s.z,
+            (s.radius * 0.18).max(c.px * 1.5),
+            [40, 20, 20],
+            1.0,
+        );
     }
 }
