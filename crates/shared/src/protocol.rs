@@ -55,6 +55,7 @@ impl Plugin for ProtocolPlugin {
         // Машины (см. `vehicle`): у водителя предсказываются, у остальных
         // интерполируются. Кто где сидит, решает сервер.
         app.component::<Vehicle>().replicate();
+        app.component::<crate::vehicle::VehicleWear>().replicate();
         app.component::<VehicleState>()
             .replicate()
             .predict()

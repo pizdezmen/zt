@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use shared::inventory::Inventory;
 use shared::seat::Seated;
 use shared::terrain::Terrain;
-use shared::vehicle::{self, Vehicle, VehicleKind, VehicleState};
+use shared::vehicle::{self, Vehicle, VehicleKind, VehicleState, VehicleWear};
 use shared::{Facing, Player, SimPosition};
 
 use crate::changes::WorldChanges;
@@ -102,6 +102,7 @@ fn save_everything(
     changes: Option<ResMut<WorldChanges>>,
     players: Query<PlayerToSave, With<Player>>,
     vehicles: Query<(&Vehicle, &VehicleState)>,
+    parked: Query<(&Vehicle, &VehicleState, Option<&VehicleWear>)>,
     spatial: SpatialQuery,
     terrain: Option<Res<Terrain>>,
 ) {
@@ -111,7 +112,12 @@ fn save_everything(
     }
     // Машин нет, только пока они не поставлены (никто ещё не подключился):
     // тогда сохранённые не трогаем.
-    let cars = Vehicles(vehicles.iter().map(|(car, state)| ParkedVehicle::of(car, state)).collect());
+    let cars = Vehicles(
+        parked
+            .iter()
+            .map(|(car, state, wear)| ParkedVehicle::of(car, state, wear.copied()))
+            .collect(),
+    );
     if !cars.0.is_empty()
         && let Err(e) = cars.save(&dir.vehicles())
     {
@@ -260,14 +266,18 @@ pub struct ParkedVehicle {
     pub kind: VehicleKind,
     pub position: Vec3,
     pub rotation: Quat,
+    /// Топливо и прочность. В старых сохранениях нет: полный бак, целая.
+    #[serde(default)]
+    pub wear: Option<VehicleWear>,
 }
 
 impl ParkedVehicle {
-    fn of(vehicle: &Vehicle, state: &VehicleState) -> Self {
+    fn of(vehicle: &Vehicle, state: &VehicleState, wear: Option<VehicleWear>) -> Self {
         Self {
             kind: vehicle.kind,
             position: state.position,
             rotation: state.rotation,
+            wear,
         }
     }
 }
@@ -400,6 +410,7 @@ mod tests {
             kind: VehicleKind::Ambulance,
             position: Vec3::new(10.0, 52.4, -8.0),
             rotation: Quat::from_rotation_y(-1.2),
+            wear: Some(VehicleWear { fuel: 12.5, condition: 80.0 }),
         }]);
         cars.save(&path).unwrap();
         assert_eq!(Vehicles::load(&path), cars);

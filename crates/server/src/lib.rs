@@ -10,6 +10,7 @@ pub mod changes;
 pub mod dev;
 pub mod inventory;
 pub mod saves;
+pub mod vehicle_wear;
 pub mod weapon;
 pub mod world;
 pub mod zombie_brain;
@@ -49,6 +50,7 @@ impl Plugin for GameServerPlugin {
                 dev::DevPlugin,
                 zombie_brain::ZombieBrainPlugin,
                 saves::SavesPlugin,
+                vehicle_wear::VehicleWearPlugin,
             ))
             .add_observer(on_new_link)
             .add_observer(on_connected)
@@ -339,7 +341,10 @@ fn spawn_car(
     // Мир уже сохранялся: машины там, где их оставили.
     if let Some(saved) = saved.filter(|s| !s.0.is_empty()) {
         for car in &saved.0 {
-            place_vehicle_at(&mut commands, interpolate.clone(), car.kind, car.position, car.rotation);
+            let entity = place_vehicle_at(&mut commands, interpolate.clone(), car.kind, car.position, car.rotation);
+            if let Some(wear) = car.wear {
+                commands.entity(entity).insert(wear);
+            }
         }
         return;
     }

@@ -31,6 +31,7 @@ mod steam;
 mod terrain;
 mod ui;
 mod vehicle;
+mod vehicle_panel;
 mod weapon;
 mod world;
 mod world_plan;
@@ -106,6 +107,7 @@ fn main() {
     app.add_plugins(dev_menu::DevMenuPlugin);
     app.add_plugins(weapon::WeaponPlugin);
     app.add_plugins(health_bar::HealthBarPlugin);
+    app.add_plugins(vehicle_panel::VehiclePanelPlugin);
 
     if let Some(mode) = start {
         app.add_systems(Startup, move |mut commands: Commands| {
