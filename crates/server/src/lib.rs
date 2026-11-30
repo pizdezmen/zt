@@ -9,11 +9,13 @@
 pub mod changes;
 pub mod dev;
 pub mod inventory;
+pub mod needs;
 pub mod saves;
 pub mod weapon;
 pub mod world;
 pub mod world_cars;
 pub mod zombie_brain;
+pub mod zombie_nav;
 pub mod zombie_net;
 
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -29,7 +31,7 @@ use lightyear::prelude::*;
 use shared::perf::{Part, PerfChannel, PerfReport};
 use shared::terrain::{PIECE_SIZE, Plan, Terrain, TerrainChannel, TerrainPiece, pack_world};
 use shared::inventory_net::Outfit;
-use shared::player_health::PlayerHealth;
+use shared::needs::Stamina;
 use shared::vehicle::{self, HandledUse, Vehicle, VehicleKind, VehicleState};
 use shared::zombie::{self, ZombieBody};
 use shared::{Facing, PRIVATE_KEY, PROTOCOL_ID, Player, SimPosition};
@@ -46,6 +48,7 @@ impl Plugin for GameServerPlugin {
         app.insert_resource(ReplicationMetadata::new(SEND_INTERVAL))
             .add_plugins((
                 inventory::InventoryPlugin,
+                needs::NeedsPlugin,
                 weapon::WeaponPlugin,
                 dev::DevPlugin,
                 zombie_brain::ZombieBrainPlugin,
@@ -228,6 +231,8 @@ fn on_connected(
     let save_key = saves::SaveKey::of(client_id, is_host);
     let saved = saves::starting_player(saves.as_deref(), &save_key);
     let inv = saved.inventory;
+    // Здоровье, сытость, вода и травмы: как ушёл. Нет в файле: всё полное.
+    let vitals = saved.vitals.unwrap_or_default();
     let (position, facing) = match saved.place {
         // Был здесь раньше: туда же, где ушёл (не ниже земли и не за краем).
         Some(place) => {
@@ -255,7 +260,7 @@ fn on_connected(
             SimPosition(position),
             facing,
             HandledUse::default(),
-            PlayerHealth::default(),
+            (Stamina::default(), vitals.needs(), vitals.health(), vitals.injuries),
             Outfit::of(&inv),
             inv,
             save_key,

@@ -27,6 +27,9 @@ if (-not (Test-Path "assets\characters\zombies.glb")) {
 if (-not (Get-ChildItem "assets\vehicles\*.glb" -ErrorAction SilentlyContinue)) {
     Write-Host "Нет моделей машин в assets\vehicles: машины будут коробками" -ForegroundColor Yellow
 }
+if (-not (Test-Path "assets\furniture\furniture.glb")) {
+    Write-Host "Нет assets\furniture\furniture.glb: мебель будет коробками" -ForegroundColor Yellow
+}
 
 Step "2. Сборка release (первый раз 10-20 минут, дальше быстро)"
 # +crt-static: библиотека C++ (VCRUNTIME140.dll) зашивается в exe,
@@ -52,11 +55,12 @@ $dll = Get-ChildItem (Join-Path $release "build") -Recurse -Filter steam_api64.d
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $dll) { throw "Не нашёл steam_api64.dll в $release\build" }
 Copy-Item $dll.FullName $out -Force
-# Только то, что игра грузит: шрифты и модели. Остальное в assets\
+# Только то, что игра грузит: шрифты, звуки и модели. Остальное в assets\
 # (архивы наборов, старые модели) в папку игры не попадает.
 if (Test-Path "$out\assets") { Remove-Item "$out\assets" -Recurse -Force }
 New-Item -ItemType Directory -Force "$out\assets\characters" | Out-Null
 Copy-Item "assets\fonts" "$out\assets\fonts" -Recurse
+Copy-Item "assets\sounds" "$out\assets\sounds" -Recurse
 foreach ($model in "player.glb", "zombies.glb") {
     if (Test-Path "assets\characters\$model") { Copy-Item "assets\characters\$model" "$out\assets\characters" }
 }
@@ -65,6 +69,10 @@ $cars = Get-ChildItem "assets\vehicles\*.glb" -ErrorAction SilentlyContinue | Wh
 if ($cars) {
     New-Item -ItemType Directory -Force "$out\assets\vehicles" | Out-Null
     $cars | Copy-Item -Destination "$out\assets\vehicles"
+}
+if (Test-Path "assets\furniture\furniture.glb") {
+    New-Item -ItemType Directory -Force "$out\assets\furniture" | Out-Null
+    Copy-Item "assets\furniture\furniture.glb" "$out\assets\furniture"
 }
 $size = (Get-ChildItem $out -Recurse -File | Measure-Object Length -Sum).Sum / 1MB
 Write-Host ("Готово: {0} ({1:N0} МБ)" -f $out, $size) -ForegroundColor Green

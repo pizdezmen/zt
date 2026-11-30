@@ -48,6 +48,12 @@ impl Plugin for ProtocolPlugin {
         // Стрельба (см. `weapon`).
         crate::weapon::register(app);
 
+        // Звуки, которые иначе до других игроков не доходят (см. `sound`).
+        crate::sound::register(app);
+
+        // Голод, жажда, выносливость (см. `needs`).
+        crate::needs::register(app);
+
         // Меню разработчика (см. `dev`).
         crate::dev::register(app);
 

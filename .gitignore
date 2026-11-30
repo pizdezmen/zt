@@ -6,6 +6,8 @@
 /assets/vehicles/*.glb
 # Оружие из набора Synty: собирается локально через tools/convert_synty_weapons.py.
 /assets/weapons/*.glb
+# Мебель из набора Synty: собирается локально через tools/convert_synty_furniture.py.
+/assets/furniture/*.glb
 # Исходные FBX с Mixamo и собранный из них glb лежат локально.
 /mixamo/
 /converted/
@@ -16,3 +18,5 @@
 /settings.ron.tmp
 # Переносимая папка с игрой (собирает tools/package.ps1).
 /dist/
+# SVG значков (пишет tools/icons/make_icons.py, в игре только PNG).
+/tools/icons/svg/

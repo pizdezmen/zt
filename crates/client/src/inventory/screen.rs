@@ -3,10 +3,11 @@
 
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
-use shared::inventory::{EquipSlot, HOTBAR_SLOTS, Inventory, ItemCatalog, ItemStack, Section, SlotRef};
+use shared::inventory::{Container, EquipSlot, HOTBAR_SLOTS, Inventory, ItemCatalog, ItemStack, Section, SlotRef};
 use shared::inventory_net::MyInventory;
 
 use crate::focus::Panel;
+use crate::item_icons::ItemIcons;
 
 use super::{Drag, LEFT_SLOTS, RIGHT_SLOTS, SlotNode, stack_at};
 use crate::ui::UiFont;
@@ -46,15 +47,29 @@ type Built = Or<(With<InvRoot>, With<Ghost>)>;
 #[derive(Component)]
 pub(super) struct Ghost;
 
-pub(super) fn needs_rebuild(panel: Res<Panel>, mine: Res<MyInventory>, drag: Res<Drag>) -> bool {
-    panel.is_changed() || mine.is_changed() || drag.is_changed()
+pub(super) fn needs_rebuild(
+    panel: Res<Panel>,
+    mine: Res<MyInventory>,
+    open: Res<crate::loot::MyContainer>,
+    drag: Res<Drag>,
+) -> bool {
+    panel.is_changed() || mine.is_changed() || open.is_changed() || drag.is_changed()
+}
+
+impl<'a> Ctx<'a> {
+    fn container(&self) -> Option<&'a Container> {
+        self.open.and_then(|o| o.1)
+    }
 }
 
 struct Ctx<'a> {
     font: &'a UiFont,
     catalog: &'a ItemCatalog,
     inv: &'a Inventory,
+    /// Открытое хранилище: название и содержимое (`None`, пока не пришло).
+    open: Option<(&'a str, Option<&'a Container>)>,
     drag: Option<(SlotRef, u16)>,
+    icons: &'a ItemIcons,
 }
 
 pub(super) fn rebuild(
@@ -62,9 +77,11 @@ pub(super) fn rebuild(
     roots: Query<Entity, Built>,
     panel: Res<Panel>,
     mine: Res<MyInventory>,
+    open: Res<crate::loot::MyContainer>,
     drag: Res<Drag>,
     font: Res<UiFont>,
     catalog: Res<ItemCatalog>,
+    icons: Res<ItemIcons>,
 ) {
     for root in &roots {
         commands.entity(root).despawn();
@@ -77,7 +94,9 @@ pub(super) fn rebuild(
         font: &font,
         catalog: &catalog,
         inv: mine.0.as_ref().unwrap_or(&empty),
+        open: open.0.as_ref().map(|o| (o.name.as_str(), o.container.as_ref())),
         drag: drag.0,
+        icons: &icons,
     };
 
     commands
@@ -104,11 +123,16 @@ pub(super) fn rebuild(
                 ..default()
             })
             .with_children(|row| {
-                // Место области 1: пока пустое, чтобы 2 и 3 стояли на своих местах.
-                row.spawn(Node {
-                    width: px(AREA_SIDE),
-                    ..default()
-                });
+                // Область 1: открытое хранилище, иначе пустое место, чтобы
+                // 2 и 3 стояли на своих местах.
+                if ctx.open.is_some() {
+                    container_area(row, &ctx);
+                } else {
+                    row.spawn(Node {
+                        width: px(AREA_SIDE),
+                        ..default()
+                    });
+                }
                 equipment_area(row, &ctx);
                 backpack_area(row, &ctx);
             });
@@ -116,7 +140,7 @@ pub(super) fn rebuild(
         });
 
     if let Some((from, count)) = ctx.drag
-        && let Some(stack) = stack_at(ctx.inv, from)
+        && let Some(stack) = stack_at(ctx.inv, ctx.container(), from)
     {
         let ghost = ItemStack {
             count,
@@ -226,12 +250,32 @@ fn tile(parent: &mut ChildSpawnerCommands, ctx: &Ctx, stack: &ItemStack, alpha: 
             BackgroundColor(color.with_alpha(alpha)),
         ))
         .with_children(|t| {
-            t.spawn((Text::new(name), ctx.font.text(11.0), TextColor(TEXT.with_alpha(alpha))));
+            match ctx.icons.get(stack.item) {
+                Some(icon) => {
+                    t.spawn((
+                        ImageNode::new(icon).with_color(Color::WHITE.with_alpha(alpha)),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: px(3),
+                            right: px(3),
+                            top: px(3),
+                            bottom: px(3),
+                            ..default()
+                        },
+                    ));
+                    // Название видно в подсказке под курсором.
+                    t.spawn(Node::default());
+                }
+                None => {
+                    t.spawn((Text::new(name), ctx.font.text(11.0), TextColor(TEXT.with_alpha(alpha))));
+                }
+            }
             if stack.count > 1 {
                 t.spawn((
                     Text::new(stack.count.to_string()),
                     ctx.font.bold(12.0),
                     TextColor(TEXT.with_alpha(alpha)),
+                    TextShadow::default(),
                     Node {
                         align_self: AlignSelf::FlexEnd,
                         ..default()
@@ -243,7 +287,7 @@ fn tile(parent: &mut ChildSpawnerCommands, ctx: &Ctx, stack: &ItemStack, alpha: 
 
 /// Ячейка. `caption`: подпись слота снаряжения (видна, когда слот пуст).
 fn slot(parent: &mut ChildSpawnerCommands, ctx: &Ctx, r: SlotRef, w: f32, h: f32, caption: Option<&str>) {
-    let stack = stack_at(ctx.inv, r);
+    let stack = stack_at(ctx.inv, ctx.container(), r);
     let dragged = ctx.drag.is_some_and(|(from, _)| from == r);
     parent
         .spawn((
@@ -354,6 +398,24 @@ fn grid(parent: &mut ChildSpawnerCommands, columns: usize, size: f32, fill: impl
         .with_children(fill);
 }
 
+/// Область 1: ячейки открытого хранилища.
+fn container_area(parent: &mut ChildSpawnerCommands, ctx: &Ctx) {
+    let Some((name, contents)) = ctx.open else { return };
+    panel(parent, AREA_SIDE).with_children(|p| {
+        let sub = contents.map_or(String::new(), |c| format!("{} ячеек", c.slots.len()));
+        header(p, ctx, 1, name, &sub);
+        let Some(c) = contents else {
+            p.spawn((Text::new("Открываю…"), ctx.font.text(13.0), TextColor(DIM)));
+            return;
+        };
+        grid(p, BACKPACK_COLUMNS, CELL_SIZE, |g| {
+            for i in 0..c.slots.len() {
+                slot(g, ctx, SlotRef::new(Section::Container, i as u16), CELL_SIZE, CELL_SIZE, None);
+            }
+        });
+    });
+}
+
 /// Область 3: ячейки надетого рюкзака.
 fn backpack_area(parent: &mut ChildSpawnerCommands, ctx: &Ctx) {
     panel(parent, AREA_SIDE).with_children(|p| {
@@ -394,4 +456,66 @@ fn hints(parent: &mut ChildSpawnerCommands, ctx: &Ctx) {
                 row.spawn((Text::new(text), ctx.font.text(12.0), TextColor(DIM)));
             }
         });
+}
+
+/// Название вещи под курсором (в ячейках значки, а не надписи).
+#[derive(Component)]
+pub(super) struct HoverName;
+
+pub(super) fn spawn_hover_name(mut commands: Commands, font: Res<UiFont>) {
+    commands
+        .spawn((
+            HoverName,
+            Node {
+                position_type: PositionType::Absolute,
+                padding: UiRect::axes(px(8), px(4)),
+                border: UiRect::all(px(1)),
+                border_radius: BorderRadius::all(px(4)),
+                ..default()
+            },
+            BackgroundColor(PANEL),
+            BorderColor::all(PANEL_LINE),
+            GlobalZIndex(7),
+            Visibility::Hidden,
+        ))
+        .with_child((Text::new(""), font.text(13.0), TextColor(TEXT)));
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn hover_name(
+    window: Single<&Window>,
+    panel: Res<Panel>,
+    drag: Res<Drag>,
+    mine: Res<MyInventory>,
+    open: Res<crate::loot::MyContainer>,
+    catalog: Res<ItemCatalog>,
+    slots: Query<(&SlotNode, &RelativeCursorPosition)>,
+    tip: Single<(&mut Node, &mut Visibility, &Children), With<HoverName>>,
+    mut texts: Query<&mut Text>,
+) {
+    let (mut node, mut visibility, children) = tip.into_inner();
+    let name = (*panel == Panel::Inventory && drag.0.is_none())
+        .then(|| {
+            let inv = mine.0.as_ref()?;
+            let container = open.0.as_ref().and_then(|o| o.container.as_ref());
+            let (slot, _) = slots.iter().find(|(_, c)| c.cursor_over())?;
+            let stack = stack_at(inv, container, slot.0)?;
+            Some(catalog.get(stack.item)?.name.clone())
+        })
+        .flatten();
+    let (Some(name), Some(cursor)) = (name, window.cursor_position()) else {
+        if *visibility != Visibility::Hidden {
+            *visibility = Visibility::Hidden;
+        }
+        return;
+    };
+    node.left = px(cursor.x + 16.0);
+    node.top = px(cursor.y + 18.0);
+    *visibility = Visibility::Inherited;
+    if let Some(&child) = children.first()
+        && let Ok(mut text) = texts.get_mut(child)
+        && text.0 != name
+    {
+        text.0 = name;
+    }
 }

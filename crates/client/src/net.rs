@@ -360,6 +360,7 @@ fn leave(world: &mut World) {
     world.remove_resource::<PredictionManager>();
     world.insert_resource(TerrainDownload::default());
     world.insert_resource(shared::inventory_net::MyInventory::default());
+    world.insert_resource(crate::loot::MyContainer::default());
     world
         .resource_mut::<NextState<GameState>>()
         .set(GameState::Menu);

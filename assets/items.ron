@@ -14,19 +14,28 @@
 //        телу, head_mult во сколько раз больше в голову, pierce сколько тел
 //        пробивает, spread разброс в градусах, speed скорость пули м/с,
 //        drag потеря скорости в воздухе (доля в секунду), reload секунд,
-//        model файл assets/weapons/<model>.glb.
+//        pellets дробин за выстрел (дробовик, у остальных 1), long длинный
+//        ствол (держат у плеча), model файл assets/weapons/<model>.glb.
+// food   сколько сытости даёт, если съесть (из 100), см. shared/src/needs.rs.
+// water  сколько воды даёт, если выпить (из 100).
+// heal   сколько здоровья возвращает (из 100), см. shared/src/injuries.rs.
+// cures  какие травмы лечит: Bleeding (кровотечение), Fracture (перелом).
 //
 // Пока это пробные предметы для проверки инвентаря.
 [
-    (id: 1, key: "water", name: "Вода 0,5 л", stack: 5),
-    (id: 2, key: "canned_food", name: "Консервы", stack: 5),
-    (id: 3, key: "bandage", name: "Бинт", stack: 10),
-    (id: 4, key: "medkit", name: "Аптечка", stack: 1),
+    (id: 1, key: "water", name: "Вода 0,5 л", stack: 5, water: 30.0),
+    (id: 2, key: "canned_food", name: "Консервы", stack: 5, food: 35.0, water: 5.0),
+    (id: 3, key: "bandage", name: "Бинт", stack: 10, heal: 5.0, cures: [Bleeding]),
+    (id: 4, key: "medkit", name: "Аптечка", stack: 1, heal: 40.0, cures: [Bleeding, Fracture]),
     (id: 5, key: "ammo_9mm", name: "Патроны 9 мм", stack: 60),
     (id: 6, key: "flashlight", name: "Фонарик", stack: 1),
     (id: 7, key: "matches", name: "Спички", stack: 5),
     (id: 8, key: "nails", name: "Гвозди", stack: 100),
     (id: 9, key: "cloth", name: "Ткань", stack: 20),
+    (id: 50, key: "ammo_45", name: "Патроны .45", stack: 50),
+    (id: 51, key: "ammo_556", name: "Патроны 5,56 мм", stack: 60),
+    (id: 52, key: "ammo_762", name: "Патроны 7,62 мм", stack: 40),
+    (id: 53, key: "ammo_12g", name: "Патроны 12 калибра", stack: 30),
 
     (id: 100, key: "cap", name: "Кепка", stack: 1, equip: Some(Head)),
     (id: 101, key: "jacket", name: "Куртка", stack: 1, equip: Some(Body)),
@@ -38,5 +47,27 @@
     (id: 200, key: "pistol_01", name: "Пистолет", stack: 1, gun: Some((
         ammo: "ammo_9mm", capacity: 15, rate: 5.0, damage: 34.0, head_mult: 3.0,
         spread: 1.2, speed: 360.0, drag: 0.3, reload: 1.6, model: "pistol_01",
+    ))),
+    (id: 201, key: "revolver_01", name: "Револьвер", stack: 1, gun: Some((
+        ammo: "ammo_45", capacity: 6, rate: 2.5, damage: 55.0, head_mult: 3.0,
+        spread: 1.0, speed: 300.0, drag: 0.3, reload: 2.6, model: "revolver_01",
+    ))),
+    (id: 202, key: "smg_01", name: "Пистолет-пулемёт", stack: 1, gun: Some((
+        ammo: "ammo_9mm", capacity: 30, rate: 12.0, auto: true, damage: 22.0, head_mult: 3.0,
+        spread: 2.5, speed: 380.0, drag: 0.3, reload: 2.2, long: true, model: "smg_01",
+    ))),
+    (id: 203, key: "rifle_01", name: "Автомат", stack: 1, gun: Some((
+        ammo: "ammo_556", capacity: 30, rate: 9.0, auto: true, damage: 38.0, head_mult: 3.0,
+        pierce: 2, spread: 1.0, speed: 900.0, drag: 0.15, reload: 2.5, long: true, model: "rifle_01",
+    ))),
+    (id: 204, key: "hunting_rifle_01", name: "Охотничья винтовка", stack: 1, gun: Some((
+        ammo: "ammo_762", capacity: 5, rate: 1.2, damage: 95.0, head_mult: 3.0,
+        pierce: 3, spread: 0.2, speed: 820.0, drag: 0.1, reload: 3.5, long: true,
+        model: "hunting_rifle_01",
+    ))),
+    (id: 205, key: "shotgun_01", name: "Дробовик", stack: 1, gun: Some((
+        ammo: "ammo_12g", capacity: 6, rate: 1.4, damage: 16.0, head_mult: 2.0,
+        pellets: 9, spread: 5.0, speed: 380.0, drag: 0.8, reload: 3.0, long: true,
+        model: "shotgun_01",
     ))),
 ]

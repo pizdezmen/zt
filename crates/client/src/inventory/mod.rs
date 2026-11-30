@@ -2,8 +2,8 @@
 //!
 //! Три области слева направо: 1 сторонний инвентарь (хранилище, торговец,
 //! механизм), 2 снаряжение, модель персонажа и 9 быстрых слотов,
-//! 3 рюкзак. Область 1 пока не рисуется (хранилищ в мире ещё нет), её место
-//! остаётся пустым, чтобы области 2 и 3 не прыгали.
+//! 3 рюкзак. Область 1 видна, когда открыто хранилище в доме (E рядом с ним,
+//! см. `crate::loot`), иначе её место пустое, чтобы области 2 и 3 не прыгали.
 //!
 //! Экран только показывает то, что прислал сервер ([`MyInventory`]), и
 //! просит сервер переложить вещь ([`InventoryRequest`]). Сам ничего не
@@ -24,7 +24,7 @@ mod screen;
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 use lightyear::prelude::{Client, MessageSender};
-use shared::inventory::{EquipSlot, Inventory, ItemStack, Section, SlotRef};
+use shared::inventory::{Container, EquipSlot, Inventory, ItemStack, Section, SlotRef};
 use shared::inventory_net::{InventoryChannel, InventoryRequest, MyInventory};
 
 use crate::focus::{Focus, Panel};
@@ -43,6 +43,7 @@ pub struct InventoryUiPlugin;
 impl Plugin for InventoryUiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Drag>()
+            .add_systems(Startup, screen::spawn_hover_name)
             .add_systems(
                 Update,
                 (
@@ -52,6 +53,7 @@ impl Plugin for InventoryUiPlugin {
                     mouse,
                     screen::rebuild.run_if(screen::needs_rebuild),
                     screen::move_ghost,
+                    screen::hover_name,
                     hotbar::rebuild.run_if(hotbar::needs_rebuild),
                 )
                     .chain(),
@@ -108,13 +110,13 @@ fn send(senders: &mut Query<&mut MessageSender<InventoryRequest>, With<Client>>,
 }
 
 /// Что лежит в ячейке (по последнему инвентарю от сервера).
-fn stack_at(inv: &Inventory, r: SlotRef) -> Option<&ItemStack> {
+fn stack_at<'a>(inv: &'a Inventory, container: Option<&'a Container>, r: SlotRef) -> Option<&'a ItemStack> {
     let i = r.index as usize;
     match r.section {
         Section::Backpack => inv.backpack().get(i)?.as_ref(),
         Section::Hotbar => inv.hotbar.get(i)?.as_ref(),
         Section::Equipment => inv.equipment.get(i)?.as_ref(),
-        Section::Container => None,
+        Section::Container => container?.slots.get(i)?.as_ref(),
     }
 }
 
@@ -124,6 +126,7 @@ fn mouse(
     buttons: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     mine: Res<MyInventory>,
+    open: Res<crate::loot::MyContainer>,
     slots: Query<(&SlotNode, &RelativeCursorPosition)>,
     mut drag: ResMut<Drag>,
     mut senders: Query<&mut MessageSender<InventoryRequest>, With<Client>>,
@@ -139,7 +142,7 @@ fn mouse(
     if drag.0.is_none()
         && (left || right)
         && let Some(from) = under_cursor()
-        && let Some(stack) = stack_at(inv, from)
+        && let Some(stack) = stack_at(inv, open.contents(), from)
     {
         let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
         if left && shift {
