@@ -189,8 +189,8 @@ impl Command for LeaveGame {
 }
 
 fn start_local(world: &mut World, args: &world::WorldArgs) -> Result<(), String> {
-    let terrain = world::try_load_or_create(args)?;
-    insert_terrain(world, terrain);
+    let (terrain, plan) = world::try_load_or_create(args)?;
+    insert_terrain(world, terrain, plan);
     world.insert_resource(::server::inventory::PlayerSaves::for_world(&args.name));
     // Steam открыт: друзья тоже могут подключиться (через сеть Steam).
     // Иначе сервер слушает только этот компьютер.
@@ -353,6 +353,7 @@ fn leave(world: &mut World) {
         info!("Игра остановлена");
     }
     world.remove_resource::<Terrain>();
+    world.remove_resource::<shared::terrain::Plan>();
     world.remove_resource::<TerrainFile>();
     world.remove_resource::<PredictionManager>();
     world.insert_resource(TerrainDownload::default());
@@ -555,6 +556,7 @@ mod session_tests {
             Terrain::new(shared::terrain::generate(
                 &shared::terrain::TerrainSettings::new(3, 1024),
             )),
+            Default::default(),
         );
         ::server::spawn_network_server(server.world_mut(), PORT);
         server.finish();

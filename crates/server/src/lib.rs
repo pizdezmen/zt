@@ -21,7 +21,7 @@ use lightyear::netcode::NetcodeServer;
 use lightyear::prelude::server::*;
 use lightyear::prelude::*;
 use shared::perf::{Part, PerfChannel, PerfReport};
-use shared::terrain::{PIECE_SIZE, Terrain, TerrainChannel, TerrainPiece};
+use shared::terrain::{PIECE_SIZE, Plan, Terrain, TerrainChannel, TerrainPiece, pack_world};
 use shared::inventory_net::Outfit;
 use shared::seat::Seated;
 use shared::vehicle::{self, HandledUse, Vehicle, VehicleState};
@@ -52,14 +52,15 @@ impl Plugin for GameServerPlugin {
     }
 }
 
-/// Файл рельефа, который сервер отдаёт игрокам.
+/// Файл мира (рельеф и план), который сервер отдаёт игрокам.
 #[derive(Resource, Clone)]
 pub struct TerrainFile(pub Arc<Vec<u8>>);
 
-/// Кладёт рельеф мира в сервер. Вызывать до запуска.
-pub fn insert_terrain(world: &mut World, terrain: Terrain) {
-    world.insert_resource(TerrainFile(Arc::new(terrain.to_bytes())));
+/// Кладёт рельеф и план мира в сервер. Вызывать до запуска.
+pub fn insert_terrain(world: &mut World, terrain: Terrain, plan: Plan) {
+    world.insert_resource(TerrainFile(Arc::new(pack_world(&terrain, &plan))));
     world.insert_resource(terrain);
+    world.insert_resource(plan);
 }
 
 /// Игроку ещё отправляется рельеф: следующий кусок.
@@ -189,6 +190,7 @@ fn on_connected(
     clients: Query<(&RemoteId, Has<HostClient>), With<ClientOf>>,
     players: Query<(), With<Player>>,
     terrain: Option<Res<Terrain>>,
+    plan: Option<Res<Plan>>,
     saves: Option<Res<inventory::PlayerSaves>>,
     mut commands: Commands,
 ) {
@@ -204,7 +206,8 @@ fn on_connected(
     commands.entity(trigger.entity).insert(zombie_net::ZombieSync::default());
     // Ставим рядом друг с другом, а не в одну точку.
     let index = players.iter().count() as f32;
-    let (x, z) = (index * 1.5, 0.0);
+    let spawn = plan.as_ref().map_or((0.0, 0.0), |p| p.spawn);
+    let (x, z) = (spawn.0 + index * 1.5, spawn.1);
     // Ставим на землю.
     let y = terrain.as_ref().map_or(0.0, |t| t.height(x, z));
     let position = Vec3::new(x, y, z);
@@ -302,6 +305,7 @@ fn spawn_car(
     vehicles: Query<(), With<Vehicle>>,
     clients: Query<(&RemoteId, Has<HostClient>), (With<ClientOf>, With<Connected>)>,
     terrain: Option<Res<Terrain>>,
+    plan: Option<Res<Plan>>,
     mut commands: Commands,
 ) {
     if !vehicles.is_empty() || clients.is_empty() {
@@ -314,7 +318,8 @@ fn spawn_car(
         Some((host, _)) => NetworkTarget::AllExceptSingle(host.0),
         None => NetworkTarget::All,
     };
-    let spot = terrain.clamp_to_map(CAR_SPOT);
+    let spawn = plan.as_ref().map_or(Vec2::ZERO, |p| Vec2::new(p.spawn.0, p.spawn.1));
+    let spot = terrain.clamp_to_map(spawn + CAR_SPOT);
     // Чуть выше, чем стоит на колёсах (центр кузова ~1.2 м над землёй): падает на подвеску.
     let position = Vec3::new(spot.x, terrain.height(spot.x, spot.y) + 1.4, spot.y);
     // Перёд машины смотрит в +X.
