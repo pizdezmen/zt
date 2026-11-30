@@ -28,6 +28,7 @@ mod net;
 mod perf_overlay;
 mod player;
 mod settings;
+mod sound;
 mod steam;
 mod terrain;
 mod vitals;
@@ -109,6 +110,7 @@ fn main() {
     app.add_plugins(loot::LootPlugin);
     app.add_plugins(dev_menu::DevMenuPlugin);
     app.add_plugins(weapon::WeaponPlugin);
+    app.add_plugins(sound::SoundPlugin);
     app.add_plugins(health_bar::HealthBarPlugin);
 
     if let Some(mode) = start {
