@@ -10,8 +10,11 @@
 //!   ударами [`COOLDOWN_SECS`];
 //! - игрок ушёл дальше [`LOSE`], умер или сел в машину: цель потеряна.
 //!
-//! Видит зомби во все стороны и сквозь стены, дорогу не ищет: бежит прямо
-//! и скользит вдоль стены, в которую упёрся.
+//! Видит зомби во все стороны, но не сквозь стены (см. [`crate::zombie_nav`]).
+//! Бежит к игроку по прямой, если она свободна, иначе в обход стен и мебели
+//! по полю пути (через двери). Игрок скрылся за стеной: зомби идёт за ним,
+//! а если не увидел его снова за [`MEMORY_SECS`], бросает. Бьёт только того,
+//! кого видит (не сквозь стену; сквозь окно можно).
 //!
 //! Дёшево при тысячах зомби: игроков (до 100) раз в тик снимаем в список и
 //! раскладываем по крупным клеткам сетки, каждый игрок сразу в свою клетку
@@ -27,6 +30,7 @@ use shared::player_health::{self, PlayerHealth};
 use shared::seat::Seated;
 use shared::terrain::{Plan, Terrain};
 use shared::zombie::ZombieBody;
+use crate::zombie_nav;
 use shared::{MotionState, Player, PlayerInput, PreviousSim, SimPosition, Velocity, BotInput};
 
 /// Дальше этого зомби игрока не замечает, м.
@@ -49,6 +53,8 @@ pub const HIT_AT: f32 = 0.45;
 pub const COOLDOWN_SECS: f32 = 0.5;
 /// Сколько здоровья отнимает удар.
 pub const DAMAGE: f32 = 10.0;
+/// Сколько секунд зомби идёт за игроком, которого не видит.
+pub const MEMORY_SECS: f32 = 8.0;
 /// Раз в сколько тиков зомби без цели ищет игрока.
 const LOOK_EVERY: u32 = 6;
 
@@ -56,9 +62,12 @@ pub struct ZombieBrainPlugin;
 
 impl Plugin for ZombieBrainPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
+        app.init_resource::<zombie_nav::HouseFootprints>()
+            .init_resource::<zombie_nav::NavFields>()
+            .init_resource::<zombie_nav::Chased>()
+            .add_systems(
             FixedUpdate,
-            (think, respawn_dead)
+            (zombie_nav::build_fields, think, respawn_dead)
                 .chain()
                 .before(shared::simulate_characters),
         );
@@ -76,9 +85,19 @@ pub struct ZombieMind {
     struck: bool,
     /// Сколько ещё ждать до следующего удара, с.
     cooldown: f32,
+    /// Сколько секунд уже не видит цель.
+    unseen: f32,
 }
 
 impl ZombieMind {
+    /// Уже идёт за игроком `target` (заметил раньше).
+    pub fn chasing(target: Entity) -> Self {
+        Self {
+            target: Some(target),
+            ..default()
+        }
+    }
+
     /// Зомби сейчас бьёт (по этому клиенты играют клип удара).
     pub fn attacking(&self) -> bool {
         self.swing.is_some()
@@ -103,6 +122,8 @@ fn decide(
     mind: &mut ZombieMind,
     me: Vec3,
     target: Option<Target>,
+    sees: bool,
+    way: Option<Vec2>,
     dt: f32,
 ) -> (PlayerInput, Option<Entity>) {
     let Some(target) = target else {
@@ -114,6 +135,15 @@ fn decide(
             target: Some(target.entity),
             ..default()
         };
+    }
+    if sees {
+        mind.unseen = 0.0;
+    } else {
+        mind.unseen += dt;
+        if mind.unseen > MEMORY_SECS {
+            *mind = ZombieMind::default();
+            return (PlayerInput::default(), None);
+        }
     }
     let to = target.feet.xz() - me.xz();
     let distance = to.length();
@@ -130,7 +160,7 @@ fn decide(
         let mut hit = None;
         if !mind.struck && t >= HIT_AT {
             mind.struck = true;
-            if distance <= HIT_REACH && level {
+            if distance <= HIT_REACH && level && sees {
                 hit = Some(target.entity);
             }
         }
@@ -142,7 +172,7 @@ fn decide(
         }
         return (stand, hit);
     }
-    if distance <= REACH && level {
+    if distance <= REACH && level && sees {
         // Рядом: стоит и бьёт, как только пройдёт пауза.
         if mind.cooldown <= 0.0 {
             mind.swing = Some(0.0);
@@ -150,13 +180,15 @@ fn decide(
         }
         return (stand, None);
     }
-    if distance <= STOP {
+    if distance <= STOP && sees {
         return (stand, None);
     }
+    // В обход стен, если надо (нет пути: всё равно прямо).
+    let go = way.unwrap_or(dir);
     (
         PlayerInput {
-            move_dir: dir,
-            aim: Some(dir),
+            move_dir: go,
+            aim: Some(go),
             ..default()
         },
         None,
@@ -168,6 +200,9 @@ fn think(
     time: Res<Time>,
     mut tick: Local<u32>,
     mut hits: Local<Parallel<Vec<Entity>>>,
+    mut chasing: Local<Parallel<Vec<Entity>>>,
+    fields: Res<zombie_nav::NavFields>,
+    mut chased: ResMut<zombie_nav::Chased>,
     mut players: Query<(Entity, &SimPosition, &mut PlayerHealth, Has<Seated>), With<Player>>,
     mut zombies: Query<(&ZombieBody, &SimPosition, &mut BotInput, &mut ZombieMind), Without<Player>>,
 ) {
@@ -193,9 +228,10 @@ fn think(
         }
     }
 
+    let field_of = |e: Entity| fields.0.get(&e);
     zombies.par_iter_mut().for_each_init(
-        || hits.borrow_local_mut(),
-        |hits, (body, position, mut input, mut mind)| {
+        || (hits.borrow_local_mut(), chasing.borrow_local_mut()),
+        |(hits, chasing), (body, position, mut input, mut mind)| {
             let me = position.0;
             // Цель есть: держим, пока она жива и не дальше LOSE.
             let mut target = mind
@@ -210,6 +246,8 @@ fn think(
                         .map(|&i| targets[i])
                         .map(|t| (t, t.feet.xz().distance_squared(me.xz())))
                         .filter(|(_, d)| *d <= SIGHT * SIGHT)
+                        // Сквозь стены не замечает.
+                        .filter(|(t, _)| field_of(t.entity).is_none_or(|f| f.sees(me.xz(), t.feet.xz())))
                         .min_by(|a, b| a.1.total_cmp(&b.1))
                         .map(|(t, _)| t)
                 });
@@ -218,7 +256,21 @@ fn think(
                 // Самый частый случай (стоит один): ничего не трогаем.
                 return;
             }
-            let (wanted, hit) = decide(&mut mind, me, target, dt);
+            let field = target.and_then(|t| field_of(t.entity));
+            let sees = match (target, field) {
+                (Some(t), Some(f)) => f.sees(me.xz(), t.feet.xz()),
+                _ => true,
+            };
+            // По прямой, если она свободна (видно бывает и сквозь окно, а
+            // пройти нельзя), иначе в обход по полю пути.
+            let way = match (target, field) {
+                (Some(t), Some(f)) if !(sees && f.walkable(me.xz(), t.feet.xz())) => f.way(me.xz()),
+                _ => None,
+            };
+            let (wanted, hit) = decide(&mut mind, me, target, sees, way, dt);
+            if let Some(t) = mind.target {
+                chasing.push(t);
+            }
             if input.0 != wanted {
                 input.0 = wanted;
             }
@@ -227,6 +279,9 @@ fn think(
             }
         },
     );
+
+    chased.0.clear();
+    chased.0.extend(chasing.drain());
 
     for entity in hits.drain() {
         if let Ok((_, _, mut h, _)) = players.get_mut(entity)
@@ -281,7 +336,7 @@ mod tests {
     #[test]
     fn runs_to_far_player() {
         let mut mind = ZombieMind::default();
-        let (input, hit) = decide(&mut mind, Vec3::ZERO, target(10.0, 0.0), 1.0 / 30.0);
+        let (input, hit) = decide(&mut mind, Vec3::ZERO, target(10.0, 0.0), true, None, 1.0 / 30.0);
         assert_eq!(input.move_dir, Vec2::X);
         assert_eq!(input.aim, Some(Vec2::X));
         assert!(hit.is_none());
@@ -295,7 +350,7 @@ mod tests {
         let mut hits = 0;
         // 2,5 с рядом с игроком: удар, пауза, второй удар (третий ещё не начат).
         for _ in 0..75 {
-            let (input, hit) = decide(&mut mind, Vec3::ZERO, target(1.0, 0.0), dt);
+            let (input, hit) = decide(&mut mind, Vec3::ZERO, target(1.0, 0.0), true, None, dt);
             assert_eq!(input.move_dir, Vec2::ZERO, "стоит, пока бьёт");
             hits += hit.is_some() as u32;
         }
@@ -306,11 +361,11 @@ mod tests {
     fn player_who_stepped_away_is_missed() {
         let dt = 1.0 / 30.0;
         let mut mind = ZombieMind::default();
-        decide(&mut mind, Vec3::ZERO, target(1.0, 0.0), dt);
+        decide(&mut mind, Vec3::ZERO, target(1.0, 0.0), true, None, dt);
         assert!(mind.attacking());
         // Игрок отскочил на 3 м, пока зомби замахивался.
         for _ in 0..30 {
-            let (_, hit) = decide(&mut mind, Vec3::ZERO, target(3.0, 0.0), dt);
+            let (_, hit) = decide(&mut mind, Vec3::ZERO, target(3.0, 0.0), true, None, dt);
             assert!(hit.is_none());
         }
     }
@@ -322,9 +377,30 @@ mod tests {
             swing: Some(0.2),
             ..default()
         };
-        let (input, hit) = decide(&mut mind, Vec3::ZERO, None, 0.1);
+        let (input, hit) = decide(&mut mind, Vec3::ZERO, None, true, None, 0.1);
         assert_eq!(input, PlayerInput::default());
         assert!(hit.is_none());
+        assert_eq!(mind, ZombieMind::default());
+    }
+
+    #[test]
+    fn unseen_player_followed_around_then_forgotten() {
+        let dt = 1.0 / 30.0;
+        let mut mind = ZombieMind::default();
+        // За стеной: идёт туда, куда ведёт поле пути, а не прямо к игроку.
+        let (input, hit) = decide(&mut mind, Vec3::ZERO, target(1.0, 0.0), false, Some(Vec2::Y), dt);
+        assert_eq!(input.move_dir, Vec2::Y);
+        assert!(hit.is_none() && !mind.attacking(), "бьёт сквозь стену");
+        // Долго не видит: бросает (встаёт).
+        let mut gave_up = false;
+        for _ in 0..((MEMORY_SECS / dt) as usize + 2) {
+            let (input, _) = decide(&mut mind, Vec3::ZERO, target(1.0, 0.0), false, Some(Vec2::Y), dt);
+            if input == PlayerInput::default() {
+                gave_up = true;
+                break;
+            }
+        }
+        assert!(gave_up);
         assert_eq!(mind, ZombieMind::default());
     }
 }
