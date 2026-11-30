@@ -1,0 +1,30 @@
+// Каталог предметов. Его читают и сервер, и клиент (файл встроен в игру при сборке).
+//
+// id     номер предмета: по сети и в сохранениях идёт только он, поэтому
+//        номер у предмета не меняем никогда, новые предметы берут новые номера.
+// key    имя для кода и отладки, тоже не меняем.
+// name   название в игре.
+// stack  сколько штук помещается в одну ячейку (1 = не складывается).
+// equip  в какой слот снаряжения надевается (если надевается):
+//        Head, Face, Body, Vest, Back, Hands, Legs, Feet.
+// cells  сколько ячеек даёт (только у рюкзаков, слот Back).
+//
+// Пока это пробные предметы для проверки инвентаря.
+[
+    (id: 1, key: "water", name: "Вода 0,5 л", stack: 5),
+    (id: 2, key: "canned_food", name: "Консервы", stack: 5),
+    (id: 3, key: "bandage", name: "Бинт", stack: 10),
+    (id: 4, key: "medkit", name: "Аптечка", stack: 1),
+    (id: 5, key: "ammo_9mm", name: "Патроны 9 мм", stack: 60),
+    (id: 6, key: "flashlight", name: "Фонарик", stack: 1),
+    (id: 7, key: "matches", name: "Спички", stack: 5),
+    (id: 8, key: "nails", name: "Гвозди", stack: 100),
+    (id: 9, key: "cloth", name: "Ткань", stack: 20),
+
+    (id: 100, key: "cap", name: "Кепка", stack: 1, equip: Some(Head)),
+    (id: 101, key: "jacket", name: "Куртка", stack: 1, equip: Some(Body)),
+    (id: 102, key: "gloves", name: "Перчатки", stack: 1, equip: Some(Hands)),
+    (id: 103, key: "boots", name: "Ботинки", stack: 1, equip: Some(Feet)),
+    (id: 104, key: "backpack_hiking", name: "Походный рюкзак", stack: 1, equip: Some(Back), cells: 30),
+    (id: 105, key: "backpack_small", name: "Сумка", stack: 1, equip: Some(Back), cells: 12),
+]
