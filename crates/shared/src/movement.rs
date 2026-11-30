@@ -18,6 +18,7 @@ use lightyear::prelude::input::native::ActionState;
 use serde::{Deserialize, Serialize};
 
 use crate::input::{HandledPresses, NewPresses, PlayerInput};
+use crate::needs::Stamina;
 use crate::physics::GameLayer;
 use crate::terrain::Terrain;
 use crate::seat::Seated;
@@ -377,6 +378,7 @@ pub fn simulate_characters(
             &mut SimPosition,
             &mut PreviousSim,
             &mut HandledPresses,
+            Option<&mut Stamina>,
         ),
         // Сидящий в машине не ходит (см. `seat`).
         (With<Character>, Without<Interpolated>, Without<Seated>),
@@ -402,6 +404,7 @@ pub fn simulate_characters(
         mut position,
         mut previous,
         mut handled,
+        mut stamina,
     ) in &mut characters
     {
         // Ввод игрока или ввод от сервера. Нет ни того, ни другого: не считаем.
@@ -434,7 +437,12 @@ pub fn simulate_characters(
             && input.sprint
             && state.stance == Stance::Standing
             && state.action.is_none()
-            && on_ground;
+            && on_ground
+            // Выдохся: бежать не может, идёт обычным шагом.
+            && stamina.as_ref().is_none_or(|s| s.can_sprint());
+        if let Some(stamina) = &mut stamina {
+            stamina.tick(sprinting, dt);
+        }
 
         // --- Позы и разовые действия ---
         if on_ground {

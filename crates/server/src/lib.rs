@@ -8,6 +8,7 @@
 
 pub mod dev;
 pub mod inventory;
+pub mod needs;
 pub mod weapon;
 pub mod world;
 pub mod zombie_net;
@@ -25,6 +26,7 @@ use lightyear::prelude::*;
 use shared::perf::{Part, PerfChannel, PerfReport};
 use shared::terrain::{PIECE_SIZE, Plan, Terrain, TerrainChannel, TerrainPiece, pack_world};
 use shared::inventory_net::Outfit;
+use shared::needs::{Needs, Stamina};
 use shared::vehicle::{self, HandledUse, Vehicle, VehicleState};
 use shared::zombie::{self, ZombieBody};
 use shared::{Facing, PRIVATE_KEY, PROTOCOL_ID, Player, SimPosition};
@@ -39,7 +41,12 @@ pub struct GameServerPlugin;
 impl Plugin for GameServerPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(ReplicationMetadata::new(SEND_INTERVAL))
-            .add_plugins((inventory::InventoryPlugin, weapon::WeaponPlugin, dev::DevPlugin))
+            .add_plugins((
+                inventory::InventoryPlugin,
+                needs::NeedsPlugin,
+                weapon::WeaponPlugin,
+                dev::DevPlugin,
+            ))
             .add_observer(on_new_link)
             .add_observer(on_connected)
             .add_systems(Update, (upload_terrain, spawn_car))
@@ -228,6 +235,8 @@ fn on_connected(
             Player,
             SimPosition(position),
             HandledUse::default(),
+            Stamina::default(),
+            Needs::default(),
             Outfit::of(&inv),
             inv,
             save_key,
