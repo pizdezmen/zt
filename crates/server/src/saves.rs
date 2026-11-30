@@ -28,7 +28,7 @@ use shared::needs::{NEEDS_MAX, Needs};
 use shared::player_health::PlayerHealth;
 use shared::seat::Seated;
 use shared::terrain::Terrain;
-use shared::vehicle::{self, Vehicle, VehicleState};
+use shared::vehicle::{self, Vehicle, VehicleKind, VehicleState};
 use shared::{Facing, Player, SimPosition};
 
 use crate::changes::WorldChanges;
@@ -104,7 +104,7 @@ fn save_everything(
     dir: Option<Res<SaveDir>>,
     changes: Option<ResMut<WorldChanges>>,
     players: Query<PlayerToSave, With<Player>>,
-    vehicles: Query<&VehicleState, With<Vehicle>>,
+    vehicles: Query<(&Vehicle, &VehicleState)>,
     spatial: SpatialQuery,
     terrain: Option<Res<Terrain>>,
 ) {
@@ -114,7 +114,7 @@ fn save_everything(
     }
     // Машин нет, только пока они не поставлены (никто ещё не подключился):
     // тогда сохранённые не трогаем.
-    let cars = Vehicles(vehicles.iter().map(ParkedVehicle::of).collect());
+    let cars = Vehicles(vehicles.iter().map(|(car, state)| ParkedVehicle::of(car, state)).collect());
     if !cars.0.is_empty()
         && let Err(e) = cars.save(&dir.vehicles())
     {
@@ -267,14 +267,14 @@ type PlayerToSave<'a> = (
 fn save_one(
     dir: &SaveDir,
     (inv, key, position, facing, seated, (health, needs, injuries)): &PlayerToSave,
-    vehicles: &Query<&VehicleState, With<Vehicle>>,
+    vehicles: &Query<(&Vehicle, &VehicleState)>,
     spatial: &SpatialQuery,
     terrain: Option<&Terrain>,
 ) {
     let Some(key) = &key.0 else { return };
     // Сидит в машине: сохраняем место рядом с ней, где он встал бы, выйдя.
     let place = match seated.and_then(|s| vehicles.get(s.vehicle).ok().map(|v| (s, v))) {
-        Some((s, v)) => vehicle::exit_spot(v, s.seat, spatial, terrain),
+        Some((s, (car, v))) => vehicle::exit_spot(car.spec(), v, s.seat, spatial, terrain),
         None => position.0,
     };
     let save = PlayerSave {
@@ -297,7 +297,7 @@ fn save_one(
 fn save_on_leave(
     trigger: On<Remove<Inventory>>,
     players: Query<PlayerToSave, With<Player>>,
-    vehicles: Query<&VehicleState, With<Vehicle>>,
+    vehicles: Query<(&Vehicle, &VehicleState)>,
     spatial: SpatialQuery,
     terrain: Option<Res<Terrain>>,
     dir: Option<Res<SaveDir>>,
@@ -309,16 +309,20 @@ fn save_on_leave(
 
 // ---------------------------------------------------------------- машины
 
-/// Машина в файле: где стоит центр кузова и куда она повёрнута.
+/// Машина в файле: какого она вида, где стоит центр кузова и куда она
+/// повёрнута. В старых сохранениях вида нет: там легковая.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct ParkedVehicle {
+    #[serde(default)]
+    pub kind: VehicleKind,
     pub position: Vec3,
     pub rotation: Quat,
 }
 
 impl ParkedVehicle {
-    fn of(state: &VehicleState) -> Self {
+    fn of(vehicle: &Vehicle, state: &VehicleState) -> Self {
         Self {
+            kind: vehicle.kind,
             position: state.position,
             rotation: state.rotation,
         }
@@ -486,6 +490,7 @@ mod tests {
         let path = dir.join("vehicles.ron");
         assert_eq!(Vehicles::load(&path), Vehicles::default());
         let cars = Vehicles(vec![ParkedVehicle {
+            kind: VehicleKind::Ambulance,
             position: Vec3::new(10.0, 52.4, -8.0),
             rotation: Quat::from_rotation_y(-1.2),
         }]);

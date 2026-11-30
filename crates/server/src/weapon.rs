@@ -19,6 +19,7 @@ use lightyear::prelude::*;
 use shared::inventory::{Inventory, ItemCatalog, ItemId};
 use shared::inventory_net::InventoryChannel;
 use shared::seat::Seated;
+use shared::sound::{HEAR_RANGE, SoundAt, SoundChannel, SoundKind};
 use shared::obstacle::Obstacles;
 use shared::weapon::{
     BULLET_MAX_TIME, Fire, GunDef, HitClaim, HitZone, PIERCE_FALLOFF, Reload,
@@ -355,15 +356,19 @@ fn check_hit(
 fn handle_reload(
     time: Res<Time>,
     catalog: Res<ItemCatalog>,
-    mut receivers: Query<(&mut MessageReceiver<Reload>, Option<&PlayerEntity>), With<ClientOf>>,
-    mut players: Query<(&Inventory, &mut Gunner, Has<Seated>)>,
+    mut receivers: Query<(Entity, &mut MessageReceiver<Reload>, Option<&PlayerEntity>), With<ClientOf>>,
+    mut players: Query<(&SimPosition, &Inventory, &mut Gunner, Has<Seated>)>,
+    mut hearers: Query<(Entity, &mut MessageSender<SoundAt>, Option<&PlayerEntity>), With<ClientOf>>,
 ) {
     let now = time.elapsed_secs_f64();
-    for (mut receiver, me) in &mut receivers {
+    let mut started: Vec<(Entity, Vec3)> = Vec::new();
+    for (client, mut receiver, me) in &mut receivers {
         if receiver.receive().count() == 0 {
             continue;
         }
-        let Some((inv, mut gunner, seated)) = me.and_then(|me| players.get_mut(me.0).ok()) else {
+        let Some((position, inv, mut gunner, seated)) =
+            me.and_then(|me| players.get_mut(me.0).ok())
+        else {
             continue;
         };
         let Some((item, gun)) = gun_in_hands(inv, &catalog) else {
@@ -379,6 +384,25 @@ fn handle_reload(
             continue;
         }
         gunner.reload = Some((inv.selected, item, now + gun.reload as f64));
+        started.push((client, position.0 + Vec3::Y * SHOULDER));
+    }
+
+    // Остальным игрокам рядом: звук перезарядки.
+    if started.is_empty() {
+        return;
+    }
+    for (client, mut sender, me) in &mut hearers {
+        let Some((me, ..)) = me.and_then(|me| players.get(me.0).ok()) else {
+            continue;
+        };
+        for &(who, at) in &started {
+            if who != client && at.distance(me.0) <= HEAR_RANGE {
+                sender.send::<SoundChannel>(SoundAt {
+                    kind: SoundKind::Reload,
+                    at,
+                });
+            }
+        }
     }
 }
 
