@@ -27,7 +27,8 @@ use crate::noise::Rng;
 use crate::plan::{PlanHouse, WorldPlan};
 use crate::terrain::{GRID_STEP, TerrainData};
 
-/// Версия расстановки. Поменялись числа или порядок: поднять.
+/// Версия расстановки. Поменялись числа или порядок: поднять (и
+/// [`crate::GENERATOR_VERSION`] тоже).
 pub const POPULATION_VERSION: u32 = 1;
 
 /// Сколько зомби в одном доме (от и до).
