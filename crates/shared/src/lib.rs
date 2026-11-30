@@ -31,6 +31,7 @@ pub mod seat;
 pub mod sound;
 pub mod terrain;
 pub mod vehicle;
+pub mod water;
 pub mod weapon;
 pub mod zombie;
 pub mod zombie_net;
@@ -64,7 +65,8 @@ pub const DEFAULT_PORT: u16 = 5000;
 /// 9: у машины есть вид (PR 41).
 /// 11: травмы игрока (`injuries`).
 /// 12: мопед и мотоциклы (новые виды машин).
-pub const PROTOCOL_ID: u64 = 12;
+/// 13: персонаж плывёт (`MotionState::swimming`).
+pub const PROTOCOL_ID: u64 = 13;
 /// Ключ для netcode. Пока подключение по IP без авторизации, ключ общий.
 /// Steam и настоящая авторизация будут позже.
 pub const PRIVATE_KEY: [u8; 32] = [0; 32];

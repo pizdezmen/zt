@@ -9,10 +9,14 @@
 //!
 //! Обычные дома с участков ([`crate::town`]) тоже в плане: место, поворот и
 //! высота пола ([`PlanHouse`]); сам дом строится по зерну
-//! ([`crate::building::generate_house`]). Особые здания, мебель, лут, леса и
-//! поля в план пока не входят.
+//! ([`crate::building::generate_house`]). С версии 3 в плане ещё покрытие
+//! земли ([`crate::cover`]: по нему растут деревья, см. [`crate::trees`]) и
+//! мосты, где дороги переходят реки ([`crate::bridge`]).
 
+use crate::bridge::find_bridges;
+use crate::cover::{Cover, land_cover};
 use crate::hydro::{Hydro, generate_hydro};
+use crate::index::PlanIndex;
 use crate::relief::{ReliefSettings, generate_varied};
 use crate::roads::{RoadClass, build_roads};
 use crate::settlements::place_settlements;
@@ -147,6 +151,18 @@ impl PlanHouse {
     }
 }
 
+/// Мост: прямой настил от берега до берега по дороге.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlanBridge {
+    /// Концы настила (x, y верха настила, z), м. Концы лежат на земле.
+    pub a: (f32, f32, f32),
+    pub b: (f32, f32, f32),
+    /// Ширина настила, м.
+    pub width: f32,
+    /// Уровень воды под мостом, м.
+    pub water: f32,
+}
+
 /// Вода, дороги и дома мира. У старых миров (без файла плана) пустой.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WorldPlan {
@@ -154,6 +170,10 @@ pub struct WorldPlan {
     pub rivers: Vec<Vec<RiverPoint>>,
     pub roads: Vec<PlanRoad>,
     pub houses: Vec<PlanHouse>,
+    pub bridges: Vec<PlanBridge>,
+    /// Покрытие земли ([`Cover`] как число) в каждой точке сетки высот (как
+    /// `TerrainData::heights`). Пусто у миров до версии 3: там нет деревьев.
+    pub cover: Vec<u8>,
     /// Где появляются игроки, м (X, Z).
     pub spawn: (f32, f32),
 }
@@ -176,6 +196,10 @@ pub fn build_world(seed: u64, size: u32) -> (TerrainData, WorldPlan) {
     let (hydro, mut terrain) = generate_hydro(&varied.terrain);
     let towns = place_settlements(seed, &terrain, &hydro, &varied.landforms);
     let net = build_roads(&terrain, &hydro, &varied.landforms, &towns);
+    let cover: Vec<u8> = land_cover(seed, &terrain, &hydro, &varied.landforms, &towns)
+        .into_iter()
+        .map(|c| c as u8)
+        .collect();
 
     let mut roads: Vec<PlanRoad> = net
         .roads
@@ -227,16 +251,41 @@ pub fn build_world(seed: u64, size: u32) -> (TerrainData, WorldPlan) {
         .min_by_key(|t| t.kind)
         .map(|t| (t.x, t.z))
         .unwrap_or_else(|| dry_near_center(&hydro));
-    (
-        terrain,
-        WorldPlan {
-            lakes,
-            rivers,
-            roads,
-            houses,
-            spawn,
-        },
-    )
+    let mut plan = WorldPlan {
+        lakes,
+        rivers,
+        roads,
+        houses,
+        bridges: Vec::new(),
+        cover,
+        spawn,
+    };
+    let index = PlanIndex::new(&plan, terrain.points);
+    plan.bridges = find_bridges(&terrain, &plan, &index);
+    (terrain, plan)
+}
+
+/// Мир, созданный до версии 3 плана: без покрытия земли и мостов. Генератор
+/// с тех пор мог поменяться, поэтому строим мир по тому же зерну заново и
+/// берём покрытие и мосты, только если рельеф, дороги и вода вышли те же.
+pub fn upgrade(terrain: &TerrainData, plan: &mut WorldPlan) -> bool {
+    if !plan.cover.is_empty() {
+        return false;
+    }
+    let (t2, p2) = build_world(terrain.settings.seed, terrain.settings.size);
+    if t2 != *terrain || p2.roads != plan.roads || p2.rivers != plan.rivers || p2.lakes != plan.lakes {
+        return false;
+    }
+    plan.cover = p2.cover;
+    plan.bridges = p2.bridges;
+    true
+}
+
+impl WorldPlan {
+    /// Покрытие земли в точке сетки высот (`None` у старых миров).
+    pub fn cover_at(&self, i: usize) -> Option<Cover> {
+        self.cover.get(i).and_then(|&c| Cover::from_u8(c))
+    }
 }
 
 /// Пол выше самой высокой земли под домом, м.
@@ -514,11 +563,12 @@ fn carve_channels(hydro: &Hydro, terrain: &mut TerrainData) {
 // --- Файл плана ---
 //
 // `saves/<мир>/plan.bin` и то же по сети: метка "ZTPL", версия, затем
-// сжатое тело (озёра, реки, дороги, точка появления; с версии 2 ещё дома).
-// Файлы версии 1 читаются, домов в них нет.
+// сжатое тело (озёра, реки, дороги, точка появления; с версии 2 ещё дома,
+// с версии 3 мосты и покрытие земли). Старые версии читаются, чего в них
+// нет, то пусто.
 
 const MAGIC: &[u8; 4] = b"ZTPL";
-const FORMAT_VERSION: u32 = 2;
+const FORMAT_VERSION: u32 = 3;
 
 #[derive(Debug)]
 pub struct PlanFormatError(pub String);
@@ -616,6 +666,14 @@ impl WorldPlan {
                 w.f32(v);
             }
         }
+        w.u32(self.bridges.len() as u32);
+        for b in &self.bridges {
+            for v in [b.a.0, b.a.1, b.a.2, b.b.0, b.b.1, b.b.2, b.width, b.water] {
+                w.f32(v);
+            }
+        }
+        w.u32(self.cover.len() as u32);
+        w.0.extend_from_slice(&self.cover);
         let mut out = Vec::new();
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
@@ -631,7 +689,7 @@ impl WorldPlan {
             return Err(err("это не файл плана мира"));
         }
         let version = head.u32()?;
-        if version != 1 && version != FORMAT_VERSION {
+        if !(1..=FORMAT_VERSION).contains(&version) {
             return Err(err(&format!("неизвестная версия формата {version}")));
         }
         let size = head.u32()? as usize;
@@ -674,11 +732,30 @@ impl WorldPlan {
                 houses.push(PlanHouse { seed, x, z, yaw, width, depth, floor, low });
             }
         }
+        let (mut bridges, mut cover) = (Vec::new(), Vec::new());
+        if version >= 3 {
+            for _ in 0..r.len(32)? {
+                let mut v = [0.0f32; 8];
+                for x in &mut v {
+                    *x = r.f32()?;
+                }
+                bridges.push(PlanBridge {
+                    a: (v[0], v[1], v[2]),
+                    b: (v[3], v[4], v[5]),
+                    width: v[6],
+                    water: v[7],
+                });
+            }
+            let n = r.len(1)?;
+            cover = r.take(n)?.to_vec();
+        }
         Ok(WorldPlan {
             lakes,
             rivers,
             roads,
             houses,
+            bridges,
+            cover,
             spawn,
         })
     }

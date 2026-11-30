@@ -21,8 +21,12 @@ use crate::input::{HandledPresses, NewPresses, PlayerInput};
 use crate::injuries::Injuries;
 use crate::needs::Stamina;
 use crate::physics::GameLayer;
-use crate::terrain::Terrain;
+use crate::terrain::{Plan, Terrain};
 use crate::seat::Seated;
+use crate::water::{
+    FLOAT_SPEED_DOWN, FLOAT_SPEED_UP, SWIM_SPEED, WaterHere, ZOMBIE_MAX_DEPTH, float_feet,
+    is_swimming, wading_factor, water_at,
+};
 
 /// Как быстро набирается и сбрасывается скорость (чем больше, тем резче).
 const ACCELERATION: f32 = 12.0;
@@ -173,6 +177,8 @@ pub struct MotionState {
     pub air_time: f32,
     /// Нормаль земли под ногами на прошлом тике (лёжа тело ложится вдоль неё).
     pub ground_up: Vec3,
+    /// Плывёт (см. [`crate::water`]).
+    pub swimming: bool,
 }
 
 /// Куда смотрит персонаж, единичный вектор в мире (X, Z).
@@ -367,6 +373,7 @@ fn find_ground(
 pub fn simulate_characters(
     time: Res<Time>,
     terrain: Option<Res<Terrain>>,
+    plan: Option<Res<Plan>>,
     move_and_slide: MoveAndSlide,
     mut characters: Query<
         (
@@ -396,6 +403,7 @@ pub fn simulate_characters(
         filter: body_filter(),
     };
     let terrain = terrain.as_deref();
+    let plan = plan.as_deref();
     let delta = time.delta();
     // Каждый персонаж считается сам по себе: читает только мир физики и
     // пишет только своё. Поэтому персонажи идут по всем ядрам сразу, а
@@ -412,6 +420,8 @@ pub fn simulate_characters(
         step_character(
             &world,
             terrain,
+            plan,
+            bot_input.is_some(),
             dt,
             delta,
             input,
@@ -434,6 +444,8 @@ pub fn simulate_characters(
 fn step_character(
     world: &BodyWorld,
     terrain: Option<&Terrain>,
+    plan: Option<&Plan>,
+    is_bot: bool,
     dt: f32,
     delta: core::time::Duration,
     input: &PlayerInput,
@@ -458,10 +470,22 @@ fn step_character(
     let state = &mut *state;
     let facing = &mut *facing;
 
+    // --- Вода ---
+    let water_here = |p: Vec3| -> Option<WaterHere> {
+        terrain.zip(plan).and_then(|(t, pl)| water_at(t, pl, p.x, p.z))
+    };
+    let water = water_here(position.0);
+    let swimming = is_swimming(water, position.0.y);
+    if swimming {
+        // Вплавь только стоя и без разовых действий.
+        state.stance = Stance::Standing;
+        state.action = None;
+    }
+
     // --- Стоим ли на земле ---
     let ground = world
         .find_ground(state, facing.0, position.0, GROUND_PROBE)
-        .filter(|_| velocity.0.y <= 0.0);
+        .filter(|_| velocity.0.y <= 0.0 && !swimming);
     let on_ground = ground.is_some();
 
     let fresh = handled.take_new(input.presses);
@@ -469,6 +493,7 @@ fn step_character(
     let has_move = move_dir.length_squared() > 0.01;
     let sprinting = has_move
         && input.sprint
+        && !swimming
         && !input.aiming
         && state.stance == Stance::Standing
         && state.action.is_none()
@@ -489,14 +514,33 @@ fn step_character(
     let takeoff = advance_action(state, dt, has_move);
 
     // --- Куда хочет идти (по горизонтали) ---
-    let intent = wanted_motion(state, facing.0, input, sprinting, move_dir, has_move);
+    let mut intent = wanted_motion(state, facing.0, input, sprinting, move_dir, has_move);
+    if swimming {
+        intent.velocity = move_dir * SWIM_SPEED;
+        intent.moving = intent.moving.map(|(_, dir)| (Gait::Walk, dir));
+    } else if let Some(w) = water {
+        // Вброд: чем глубже, тем медленнее.
+        intent.velocity *= wading_factor(w.level, position.0.y);
+    }
     facing.0 = turn_towards(facing.0, intent.facing, intent.turn_rate * dt).normalize_or(facing.0);
-    let accel = if on_ground { ACCELERATION } else { AIR_ACCELERATION };
+    let accel = if on_ground || swimming { ACCELERATION } else { AIR_ACCELERATION };
     let blend = 1.0 - (-accel * dt).exp();
     let horizontal = velocity.0.xz().lerp(intent.velocity, blend);
 
     // --- Вверх и вниз ---
-    let vertical = vertical_motion(takeoff, on_ground, velocity.0.y, dt);
+    let vertical = match water.filter(|_| swimming) {
+        // Вплавь тело держится у поверхности: всплывает или опускается к ней.
+        Some(w) => {
+            let vy = ((float_feet(w.level) - position.0.y) / dt)
+                .clamp(-FLOAT_SPEED_DOWN, FLOAT_SPEED_UP);
+            Vertical {
+                grounded: false,
+                during: vy,
+                after: 0.0,
+            }
+        }
+        None => vertical_motion(takeoff, on_ground, velocity.0.y, dt),
+    };
 
     // --- Протаскиваем тело по миру ---
     let body = body_shape(state.stance, state.action.map(|a| a.action), facing.0, state.ground_up);
@@ -505,11 +549,26 @@ fn step_character(
     if let Some(terrain) = terrain {
         stay_on_terrain(terrain, &mut feet, &mut new_velocity);
     }
+    // Зомби не плавают: в глубокую воду не заходят (выйти из неё могут).
+    if is_bot {
+        let depth = |p: Vec3| water_here(p).map_or(0.0, |w| w.depth);
+        let next = depth(feet);
+        if next > ZOMBIE_MAX_DEPTH && next > depth(position.0) {
+            feet = position.0;
+            new_velocity.x = 0.0;
+            new_velocity.z = 0.0;
+        }
+    }
     position.0 = feet;
     velocity.0 = new_velocity;
 
     // --- Итог тика и сон ---
-    let airborne = world.settle(&body, terrain, state, feet, velocity.0, dt);
+    let mut airborne = world.settle(&body, terrain, state, feet, velocity.0, dt);
+    if swimming {
+        airborne = false;
+        state.air_time = 0.0;
+    }
+    state.swimming = swimming;
     state.moving = intent.moving;
     if let Some(rest) = &mut rest
         && idle

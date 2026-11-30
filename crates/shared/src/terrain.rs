@@ -8,6 +8,7 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+pub use worldgen::index::PlanIndex;
 pub use worldgen::plan::WorldPlan;
 pub use worldgen::terrain::*;
 
@@ -31,9 +32,16 @@ impl Terrain {
 }
 
 /// План мира: вода, дороги, место появления. Ресурс есть и на сервере, и у
-/// клиента; у старых миров пустой.
-#[derive(Resource, Clone, Debug, Default)]
-pub struct Plan(pub Arc<WorldPlan>);
+/// клиента; у старых миров пустой. Рядом раскладка плана по месту
+/// ([`PlanIndex`]: вода, дороги, дома, мосты рядом с точкой).
+#[derive(Resource, Clone)]
+pub struct Plan(pub Arc<WorldPlan>, pub Arc<PlanIndex>);
+
+impl std::fmt::Debug for Plan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
 
 impl std::ops::Deref for Plan {
     type Target = WorldPlan;
@@ -42,9 +50,29 @@ impl std::ops::Deref for Plan {
     }
 }
 
+impl Default for Plan {
+    /// Пустой план (мир без воды, дорог и домов).
+    fn default() -> Self {
+        let plan = WorldPlan::default();
+        let index = PlanIndex::new(&plan, 2);
+        Self(Arc::new(plan), Arc::new(index))
+    }
+}
+
 impl Plan {
-    pub fn new(plan: WorldPlan) -> Self {
-        Self(Arc::new(plan))
+    /// План мира с рельефом `terrain` (нужен размер сетки высот).
+    pub fn new(plan: WorldPlan, terrain: &TerrainData) -> Self {
+        let index = PlanIndex::new(&plan, terrain.points);
+        Self(Arc::new(plan), Arc::new(index))
+    }
+
+    pub fn index(&self) -> &PlanIndex {
+        &self.1
+    }
+
+    /// Уровень воды над точкой (озеро или река), если она есть.
+    pub fn water_level(&self, x: f32, z: f32) -> Option<f32> {
+        self.1.water_level(&self.0, x, z)
     }
 }
 
@@ -149,8 +177,9 @@ pub fn receive_terrain(
                             plan.rivers.len(),
                             plan.roads.len()
                         );
+                        let plan = Plan::new(plan, &data);
                         commands.insert_resource(Terrain::new(data));
-                        commands.insert_resource(Plan::new(plan));
+                        commands.insert_resource(plan);
                     }
                     Err(e) => error!("Рельеф с сервера не прочитан: {e}"),
                 }
