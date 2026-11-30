@@ -20,7 +20,11 @@ use bevy::prelude::*;
 use lightyear::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use lightyear::prelude::input::native::ActionState;
+
+use crate::input::PlayerInput;
 use crate::movement::{BODY_RADIUS, GRAVITY, STANDING_HEIGHT};
+use crate::seat::Seated;
 
 /// Как долго пуля может лететь, с. Дальше её не ведём.
 pub const BULLET_MAX_TIME: f32 = 2.0;
@@ -52,6 +56,13 @@ pub struct GunDef {
     pub drag: f32,
     /// Перезарядка, с.
     pub reload: f32,
+    /// Сколько дробин в одном выстреле (дробовик). У остальных одна пуля.
+    #[serde(default = "one")]
+    pub pellets: u8,
+    /// Длинный ствол: держат двумя руками у плеча (автомат, ружьё).
+    /// Короткий (пистолет) держат перед собой на вытянутых руках.
+    #[serde(default)]
+    pub long: bool,
     /// Модель (`assets/weapons/<model>.glb`).
     pub model: String,
 }
@@ -183,15 +194,24 @@ pub fn segment_hits_body(a: Vec3, b: Vec3, feet: Vec3) -> Option<f32> {
 
 // ------------------------------------------------------------------ сеть
 
-/// Выстрел, от клиента серверу. `dir` уже с разбросом.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// Выстрел, от клиента серверу. Направления уже с разбросом.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Fire {
-    /// Номер выстрела у этого игрока, растёт на 1 и идёт по кругу.
+    /// Номер первой пули выстрела у этого игрока. Номера растут на 1 на
+    /// каждую пулю (у дробовика дробины `shot`, `shot + 1`, ...) и идут по кругу.
     pub shot: u16,
-    /// Откуда вылетела пуля (дуло).
+    /// Откуда вылетели пули (дуло).
     pub origin: Vec3,
-    /// Куда летит, длина 1.
-    pub dir: Vec3,
+    /// Куда летит каждая пуля, длина 1. Одна, у дробовика [`GunDef::pellets`].
+    pub dirs: Vec<Vec3>,
+}
+
+impl Fire {
+    /// Номер последней пули этого выстрела.
+    pub fn last_shot(&self) -> u16 {
+        self.shot
+            .wrapping_add(self.dirs.len().max(1) as u16 - 1)
+    }
 }
 
 /// Клиент: пуля выстрела `shot` попала в зомби `zombie` в точке `point`.
@@ -233,11 +253,51 @@ pub fn receive_status(
 }
 
 /// Сервер остальным игрокам рядом: кто-то выстрелил (рисуют вспышку и пулю).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ShotFired {
     pub origin: Vec3,
-    pub dir: Vec3,
+    pub dirs: Vec<Vec3>,
     pub item: crate::inventory::ItemId,
+}
+
+/// Поза персонажа с оружием, видна всем: целится ли и куда по высоте.
+/// Сервер пишет её из ввода игрока ([`update_aim_pose`]), клиенты по ней
+/// поднимают руки (см. клиентский `weapon::pose`).
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AimPose {
+    pub raised: bool,
+    /// Радианы, вверх больше нуля.
+    pub pitch: f32,
+}
+
+impl Ease for AimPose {
+    fn interpolating_curve_unbounded(start: Self, end: Self) -> impl Curve<Self> {
+        FunctionCurve::new(Interval::UNIT, move |t| AimPose {
+            raised: if t < 0.5 { start.raised } else { end.raised },
+            pitch: start.pitch + (end.pitch - start.pitch) * t,
+        })
+    }
+}
+
+/// Насколько можно поднять или опустить оружие, радианы.
+pub const MAX_PITCH: f32 = 1.2;
+
+/// Поза из ввода: тот же расчёт у сервера и у предсказания своего игрока.
+pub fn update_aim_pose(
+    mut players: Query<
+        (&ActionState<PlayerInput>, &mut AimPose, Has<Seated>),
+        Without<Interpolated>,
+    >,
+) {
+    for (input, mut pose, seated) in &mut players {
+        let new = AimPose {
+            raised: input.0.aiming && !seated,
+            pitch: input.0.pitch.clamp(-MAX_PITCH, MAX_PITCH),
+        };
+        if *pose != new {
+            *pose = new;
+        }
+    }
 }
 
 /// Стрельба от клиента: надёжно и по порядку (патроны считаются точно).
@@ -266,6 +326,10 @@ pub fn register(app: &mut App) {
         .add_direction(NetworkDirection::ServerToClient);
     app.register_message::<ShotFired>()
         .add_direction(NetworkDirection::ServerToClient);
+    app.component::<AimPose>()
+        .replicate()
+        .predict()
+        .add_linear_interpolation();
 }
 
 /// Номер `a` новее `b` (номера идут по кругу).

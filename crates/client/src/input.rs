@@ -73,6 +73,7 @@ fn read_input(
         input.walk = false;
         input.drive = Vec2::ZERO;
         input.handbrake = false;
+        input.aiming = false;
         return;
     }
     let b = &settings.bindings;
@@ -113,6 +114,7 @@ fn read_input(
         );
         input.handbrake = pressed(Control::Jump);
         input.aim = Some(game_camera.forward_xz());
+        input.aiming = false;
         return;
     }
     input.drive = Vec2::ZERO;
@@ -126,6 +128,15 @@ fn read_input(
     };
     input.sprint = pressed(Control::Sprint);
     input.walk = pressed(Control::Walk);
+    // Прицеливание: зажата кнопка и в руках оружие. По высоте смотрим туда же,
+    // куда камера (сверху ровно).
+    input.aiming = hands_free
+        && pressed(Control::Aim)
+        && crate::weapon::gun_in_hands(&mine, &catalog).is_some();
+    input.pitch = match *mode {
+        CameraMode::ThirdPerson => camera_tf.forward().y.clamp(-1.0, 1.0).asin(),
+        CameraMode::TopDown => 0.0,
+    };
 
     if just(Control::Crouch) {
         input.presses.press_crouch();

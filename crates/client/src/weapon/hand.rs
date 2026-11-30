@@ -6,12 +6,14 @@ use super::*;
 #[derive(Component)]
 pub(super) struct Held {
     item: Option<u16>,
-    model: Option<Entity>,
+    pub(super) model: Option<Entity>,
 }
 
-/// Модель оружия в руке.
+/// Модель оружия в руке. `long`: длинный ствол (держат у плеча).
 #[derive(Component)]
-pub(super) struct GunModel;
+pub(super) struct GunModel {
+    pub(super) long: bool,
+}
 
 /// Точка дула (дочерняя к модели оружия).
 #[derive(Component)]
@@ -74,7 +76,7 @@ pub(super) fn hold_guns(
             let entity = commands
                 .spawn((
                     Name::new("GunModel"),
-                    GunModel,
+                    GunModel { long: gun.long },
                     transform,
                     Visibility::default(),
                     ChildOf(hand),
@@ -85,7 +87,10 @@ pub(super) fn hold_guns(
                     asset_server.load(GltfAssetLabel::Scene(0).from_asset(weapon_file(&gun.model))),
                 ));
             } else {
-                commands.entity(entity).with_child((
+                commands
+                    .entity(entity)
+                    .insert(GunPoints::fallback(gun.long))
+                    .with_child((
                     Mesh3d(assets.placeholder.0.clone()),
                     MeshMaterial3d(assets.placeholder.1.clone()),
                     Transform::from_xyz(0.0, 0.0, -0.08),

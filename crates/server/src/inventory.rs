@@ -129,12 +129,16 @@ pub fn apply(inv: &mut Inventory, catalog: &ItemCatalog, request: InventoryReque
 
 /// Пробный набор (F10, меню разработчика, см. `dev`), пока в игре нет лута: рюкзак, если его нет, и
 /// по несколько штук разных вещей. Что не влезло, пропадает.
-const TEST_ITEMS: [(&str, u16); 14] = [
+const TEST_ITEMS: [(&str, u16); 18] = [
     ("water", 3),
     ("canned_food", 2),
     ("bandage", 5),
     ("medkit", 1),
-    ("ammo_9mm", 30),
+    ("ammo_9mm", 60),
+    ("ammo_45", 18),
+    ("ammo_556", 60),
+    ("ammo_762", 15),
+    ("ammo_12g", 18),
     ("flashlight", 1),
     ("matches", 2),
     ("nails", 40),
@@ -146,6 +150,8 @@ const TEST_ITEMS: [(&str, u16); 14] = [
     ("backpack_small", 1),
 ];
 
+const TEST_GUNS: [&str; 6] = ["pistol_01", "revolver_01", "smg_01", "rifle_01", "hunting_rifle_01", "shotgun_01"];
+
 pub fn give_test_items(inv: &mut Inventory, catalog: &ItemCatalog) {
     let back = &mut inv.equipment[EquipSlot::Back.index()];
     if back.is_none()
@@ -153,11 +159,13 @@ pub fn give_test_items(inv: &mut Inventory, catalog: &ItemCatalog) {
     {
         *back = Some(ItemStack::new(def, 1));
     }
-    // Пистолет сразу в быстрый слот 1 (клавиша 1), чтобы было из чего стрелять.
-    if inv.hotbar[0].is_none()
-        && let Some(def) = catalog.by_key("pistol_01")
-    {
-        inv.hotbar[0] = Some(ItemStack::new(def, 1));
+    // Всё оружие сразу в быстрые слоты 1–6 (клавиши 1–6), чтобы было из чего стрелять.
+    for (slot, key) in TEST_GUNS.into_iter().enumerate() {
+        if inv.hotbar[slot].is_none()
+            && let Some(def) = catalog.by_key(key)
+        {
+            inv.hotbar[slot] = Some(ItemStack::new(def, 1));
+        }
     }
     let mut bags = Bags::new(inv, None);
     for (key, count) in TEST_ITEMS {
@@ -323,11 +331,14 @@ mod tests {
         let mut inv = Inventory::default();
         give_test_items(&mut inv, &c);
         assert_eq!(inv.equipped(EquipSlot::Back).unwrap().item, c.by_key("backpack_hiking").unwrap().id);
-        // Пистолет сразу в первом быстром слоте. Сумка (тоже рюкзак) в рюкзак
-        // не кладётся и уходит в следующий быстрый слот.
+        // Оружие сразу в первых быстрых слотах. Сумка (тоже рюкзак) в рюкзак
+        // не кладётся и уходит в следующий свободный быстрый слот.
         assert_eq!(inv.backpack().iter().flatten().count(), TEST_ITEMS.len() - 1);
-        assert_eq!(inv.hotbar[0].as_ref().unwrap().item, c.by_key("pistol_01").unwrap().id);
-        assert_eq!(inv.hotbar[1].as_ref().unwrap().item, c.by_key("backpack_small").unwrap().id);
+        for (slot, key) in TEST_GUNS.into_iter().enumerate() {
+            assert_eq!(inv.hotbar[slot].as_ref().unwrap().item, c.by_key(key).unwrap().id);
+        }
+        let bag = inv.hotbar[TEST_GUNS.len()].as_ref().unwrap();
+        assert_eq!(bag.item, c.by_key("backpack_small").unwrap().id);
         // Второй раз: рюкзак тот же, вещи докладываются.
         give_test_items(&mut inv, &c);
         let bandages: u16 = inv
