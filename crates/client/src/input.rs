@@ -8,6 +8,7 @@
 //! персонаж стоит: зажатые клавиши не считаются. В машине те же клавиши
 //! ходьбы это руль и газ, а прыжок это ручной тормоз.
 //! С оружием в руках «удар рукой» не бьёт: эта кнопка стреляет (см. `weapon`).
+//! С едой или водой в руках эта кнопка ест или пьёт (см. `vitals`).
 
 use bevy::prelude::*;
 use lightyear::prelude::input::client::InputSystems;
@@ -27,7 +28,8 @@ pub struct InputPlugin;
 impl Plugin for InputPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LocalInput>()
-            .add_systems(Update, read_input)
+            .init_resource::<crate::vitals::ConsumePressed>()
+            .add_systems(Update, read_input.before(crate::vitals::send_consume))
             .add_systems(
                 FixedPreUpdate,
                 write_tick_input.in_set(InputSystems::WriteClientInputs),
@@ -57,10 +59,14 @@ fn read_input(
     mode: Res<CameraMode>,
     camera: Single<(&Camera, &GlobalTransform, &GameCamera)>,
     player: Single<(&GlobalTransform, Has<Seated>), With<LocalPlayer>>,
-    mine: Res<shared::inventory_net::MyInventory>,
-    catalog: Res<shared::inventory::ItemCatalog>,
-    container_target: Res<crate::loot::ContainerTarget>,
+    (mine, catalog, needs, container_target): (
+        Res<shared::inventory_net::MyInventory>,
+        Res<shared::inventory::ItemCatalog>,
+        Res<shared::needs::MyNeeds>,
+        Res<crate::loot::ContainerTarget>,
+    ),
     mut local: ResMut<LocalInput>,
+    mut consume: ResMut<crate::vitals::ConsumePressed>,
 ) {
     let input = &mut local.0;
     let (camera, camera_tf, game_camera) = *camera;
@@ -147,6 +153,17 @@ fn read_input(
         input.presses.press_prone();
     }
 
+    // Еда или вода в руках: «удар» = съесть или выпить одну штуку
+    // (и жест «пить», если персонаж ничего другого не делает).
+    let food_in_hands = crate::vitals::food_in_hands(&mine, &catalog);
+    if just(Control::Punch)
+        && food_in_hands.is_some()
+        && crate::vitals::wants(&needs, food_in_hands)
+    {
+        input.presses.press_action(Action::Drink);
+        consume.0 = true;
+    }
+
     let action = [
         (Control::Jump, Action::Jump),
         (Control::Roll, Action::Roll),
@@ -159,9 +176,10 @@ fn read_input(
         (Control::Drink, Action::Drink),
     ]
     .into_iter()
-    // С оружием в руках эта кнопка стреляет.
+    // С оружием в руках эта кнопка стреляет, с едой ест (выше).
     .filter(|(control, _)| {
-        *control != Control::Punch || crate::weapon::gun_in_hands(&mine, &catalog).is_none()
+        *control != Control::Punch
+            || (crate::weapon::gun_in_hands(&mine, &catalog).is_none() && food_in_hands.is_none())
     })
     .find(|(control, _)| just(*control))
     .map(|(_, action)| action);
