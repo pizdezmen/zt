@@ -55,6 +55,12 @@ impl Plugin for GameServerPlugin {
     }
 }
 
+/// Персонаж игрока этого подключения. Висит на сущности подключения
+/// (`ClientOf`), чтобы по просьбе клиента сразу найти его персонажа, а не
+/// перебирать всех игроков.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlayerEntity(pub Entity);
+
 /// Файл мира (рельеф и план), который сервер отдаёт игрокам.
 #[derive(Resource, Clone)]
 pub struct TerrainFile(pub Arc<Vec<u8>>);
@@ -234,6 +240,7 @@ fn on_connected(
             },
         ))
         .id();
+    commands.entity(trigger.entity).insert(PlayerEntity(entity));
     info!("Игрок {client_id:?} подключился, персонаж {entity:?}");
 }
 

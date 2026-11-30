@@ -17,11 +17,10 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
-use shared::terrain::{GRID_STEP, Plan, Terrain, TerrainData};
+use shared::terrain::{BuiltFor, GRID_STEP, Plan, Terrain, TerrainData};
 use worldgen::plan::{RiverPoint, RoadKind, WorldPlan};
 
 use crate::camera::GameCamera;
-use crate::net::GameState;
 use crate::settings::Settings;
 use crate::terrain::CHUNK_SIZE;
 
@@ -61,19 +60,22 @@ impl Plugin for WorldPlanPlugin {
         app.init_resource::<Built>()
             .add_systems(
                 Update,
-                (build, show_near)
-                    .chain()
-                    .run_if(resource_exists::<Terrain>)
-                    .run_if(resource_exists::<Plan>),
-            )
-            .add_systems(OnEnter(GameState::Menu), clear);
+                (
+                    forget_old_world,
+                    (build, show_near)
+                        .chain()
+                        .run_if(resource_exists::<Terrain>)
+                        .run_if(resource_exists::<Plan>),
+                )
+                    .chain(),
+            );
     }
 }
 
-/// План, для которого уже построены сетки, и их квадраты.
+/// Квадраты воды и дорог текущего мира (построены, если `done`).
 #[derive(Resource, Default)]
 struct Built {
-    plan: Option<std::sync::Arc<WorldPlan>>,
+    done: bool,
     tiles: Vec<Entity>,
 }
 
@@ -266,17 +268,10 @@ fn build(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut commands: Commands,
 ) {
-    if built
-        .plan
-        .as_ref()
-        .is_some_and(|p| std::sync::Arc::ptr_eq(p, &plan.0))
-    {
+    if built.done {
         return;
     }
-    for e in built.tiles.drain(..) {
-        commands.entity(e).despawn();
-    }
-    built.plan = Some(plan.0.clone());
+    built.done = true;
     let started = std::time::Instant::now();
 
     let water_color = linear([0.20, 0.38, 0.50]);
@@ -353,11 +348,21 @@ fn show_near(
     }
 }
 
-fn clear(mut built: ResMut<Built>, mut commands: Commands) {
+/// Мир сменился или вышли в меню: вода и дороги прошлого мира убираются.
+fn forget_old_world(
+    terrain: Option<Res<Terrain>>,
+    plan: Option<Res<Plan>>,
+    mut seen: Local<BuiltFor>,
+    mut built: ResMut<Built>,
+    mut commands: Commands,
+) {
+    if !seen.changed(terrain.as_deref(), plan.as_deref()) {
+        return;
+    }
     for e in built.tiles.drain(..) {
         commands.entity(e).despawn();
     }
-    built.plan = None;
+    built.done = false;
 }
 
 #[cfg(test)]

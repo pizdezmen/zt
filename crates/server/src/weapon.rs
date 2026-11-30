@@ -7,20 +7,19 @@
 //! - точка лежит на пути пули;
 //! - зомби был рядом с этой точкой (с запасом на пинг: клиент видит зомби
 //!   чуть в прошлом);
-//! - между стволом и точкой нет земли и машин.
+//! - между стволом и точкой нет земли, домов и машин (та же проверка, что
+//!   у клиента, `shared::obstacle`).
 
 use std::collections::VecDeque;
 
-use avian3d::prelude::*;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use lightyear::prelude::server::*;
 use lightyear::prelude::*;
 use shared::inventory::{Inventory, ItemCatalog, ItemId};
 use shared::inventory_net::InventoryChannel;
-use shared::physics::GameLayer;
 use shared::seat::Seated;
-use shared::terrain::Terrain;
+use shared::obstacle::Obstacles;
 use shared::weapon::{
     BULLET_MAX_TIME, Fire, GunDef, HitClaim, HitZone, PIERCE_FALLOFF, Reload,
     ShotChannel, ShotFired, WeaponStatus, bullet_at, time_to_distance,
@@ -28,6 +27,7 @@ use shared::weapon::{
 use shared::zombie::{Health, ZombieBody};
 use shared::{BODY_RADIUS, Player, STANDING_HEIGHT, SimPosition};
 
+use crate::PlayerEntity;
 use crate::zombie_net::ZombieKills;
 
 /// Дуло должно быть не дальше этого от плеча игрока, м.
@@ -48,6 +48,8 @@ const RATE_SLACK: f64 = 0.3;
 const SHOT_MEMORY: f32 = 3.0;
 /// Чужие выстрелы видно не дальше, м.
 const SHOT_VISIBLE: f32 = 500.0;
+/// Длина прямого куска, которыми проверяется путь пули, м.
+const CHORD: f32 = 10.0;
 /// Голову засчитываем, только если точка не ниже этого над ступнями, м
 /// (зомби мог сдвинуться, но не присесть).
 const HEAD_MIN: f32 = 1.2;
@@ -137,26 +139,19 @@ fn gun_in_hands<'a>(inv: &Inventory, catalog: &'a ItemCatalog) -> Option<(ItemId
 fn handle_fire(
     time: Res<Time>,
     catalog: Res<ItemCatalog>,
-    mut receivers: Query<(Entity, &mut MessageReceiver<Fire>), With<ClientOf>>,
-    mut players: Query<(
-        &ControlledBy,
-        &SimPosition,
-        &mut Inventory,
-        &mut Gunner,
-        Has<Seated>,
-    )>,
-    mut others: Query<(Entity, &mut MessageSender<ShotFired>), With<ClientOf>>,
-    positions: Query<(&ControlledBy, &SimPosition), With<Player>>,
+    mut receivers: Query<(Entity, &mut MessageReceiver<Fire>, Option<&PlayerEntity>), With<ClientOf>>,
+    mut players: Query<(&SimPosition, &mut Inventory, &mut Gunner, Has<Seated>)>,
+    mut others: Query<(Entity, &mut MessageSender<ShotFired>, Option<&PlayerEntity>), With<ClientOf>>,
 ) {
     let now = time.elapsed_secs_f64();
     let mut fired: Vec<(Entity, ShotFired)> = Vec::new();
-    for (client, mut receiver) in &mut receivers {
+    for (client, mut receiver, me) in &mut receivers {
         let shots: Vec<Fire> = receiver.receive().collect();
         if shots.is_empty() {
             continue;
         }
-        let Some((_, position, mut inv, mut gunner, seated)) =
-            players.iter_mut().find(|(owner, ..)| owner.owner == client)
+        let Some((position, mut inv, mut gunner, seated)) =
+            me.and_then(|me| players.get_mut(me.0).ok())
         else {
             continue;
         };
@@ -212,8 +207,8 @@ fn handle_fire(
     if fired.is_empty() {
         return;
     }
-    for (client, mut sender) in &mut others {
-        let Some((_, me)) = positions.iter().find(|(owner, _)| owner.owner == client) else {
+    for (client, mut sender, me) in &mut others {
+        let Some((me, ..)) = me.and_then(|me| players.get(me.0).ok()) else {
             continue;
         };
         for (shooter, shot) in &fired {
@@ -238,25 +233,21 @@ enum Refused {
 
 fn handle_hits(
     catalog: Res<ItemCatalog>,
-    terrain: Option<Res<Terrain>>,
-    spatial: SpatialQuery,
+    obstacles: Obstacles,
     index: Res<ZombieIndex>,
-    mut receivers: Query<(Entity, &mut MessageReceiver<HitClaim>), With<ClientOf>>,
-    mut players: Query<(&ControlledBy, &mut Gunner)>,
+    mut receivers: Query<(&mut MessageReceiver<HitClaim>, Option<&PlayerEntity>), With<ClientOf>>,
+    mut players: Query<&mut Gunner>,
     mut zombies: Query<(&ZombieBody, &SimPosition, &mut Health)>,
     mut kills: ResMut<ZombieKills>,
     mut commands: Commands,
 ) {
-    let filter = SpatialQueryFilter::from_mask(GameLayer::World);
-    let obstacle =
-        |from: Vec3, dir: Dir3, max: f32| spatial.cast_ray(from, dir, max, true, &filter).is_some();
-    for (client, mut receiver) in &mut receivers {
+    let blocked = |a: Vec3, b: Vec3| obstacles.first_hit(a, b).is_some();
+    for (mut receiver, me) in &mut receivers {
         let claims: Vec<HitClaim> = receiver.receive().collect();
         if claims.is_empty() {
             continue;
         }
-        let Some((_, mut gunner)) = players.iter_mut().find(|(owner, _)| owner.owner == client)
-        else {
+        let Some(mut gunner) = me.and_then(|me| players.get_mut(me.0).ok()) else {
             continue;
         };
         for claim in claims {
@@ -264,14 +255,7 @@ fn handle_hits(
                 .0
                 .get(&claim.zombie)
                 .and_then(|&e| zombies.get(e).ok().map(|(_, feet, hp)| (feet.0, hp.0)));
-            let result = check_hit(
-                &claim,
-                &mut gunner,
-                &catalog,
-                terrain.as_deref(),
-                target,
-                &obstacle,
-            );
+            let result = check_hit(&claim, &mut gunner, &catalog, target, &blocked);
             let entity = index.0.get(&claim.zombie).copied();
             let (damage, entity) = match (result, entity) {
                 (Ok(damage), Some(entity)) => (damage, entity),
@@ -294,15 +278,14 @@ fn handle_hits(
 }
 
 /// Проверка заявки «попал». `target`: где стоит этот зомби на сервере и
-/// сколько у него здоровья (`None`, если его нет). `obstacle`: есть ли
-/// что-то в физике на луче. Удачная: сколько урона.
+/// сколько у него здоровья (`None`, если его нет). `blocked`: есть ли
+/// препятствие на прямом отрезке. Удачная: сколько урона.
 fn check_hit(
     claim: &HitClaim,
     gunner: &mut Gunner,
     catalog: &ItemCatalog,
-    terrain: Option<&Terrain>,
     target: Option<(Vec3, f32)>,
-    obstacle: &dyn Fn(Vec3, Dir3, f32) -> bool,
+    blocked: &dyn Fn(Vec3, Vec3) -> bool,
 ) -> Result<f32, Refused> {
     let shot = gunner
         .shots
@@ -340,26 +323,17 @@ fn check_hit(
         return Err(Refused::TooFar);
     }
 
-    // Земля на пути: по шагам в метр.
-    if let Some(terrain) = terrain {
-        let steps = dist.ceil().max(1.0) as usize;
-        for i in 1..steps {
-            let p = bullet_at(
-                shot.origin,
-                shot.velocity,
-                gun.drag,
-                t * i as f32 / steps as f32,
-            );
-            if p.y < terrain.height(p.x, p.z) - 0.05 {
-                return Err(Refused::Blocked);
-            }
+    // Препятствия на пути пули: путь по дуге, проверяем его прямыми
+    // кусками до точки (последние 0,2 м не считаем: там уже сам зомби).
+    let steps = (dist / CHORD).ceil().max(1.0) as usize;
+    let end = t * ((dist - 0.2).max(0.0) / dist.max(1e-6));
+    let mut prev = shot.origin;
+    for i in 1..=steps {
+        let p = bullet_at(shot.origin, shot.velocity, gun.drag, end * i as f32 / steps as f32);
+        if blocked(prev, p) {
+            return Err(Refused::Blocked);
         }
-    }
-    // Машины (и куски земли в физике) по прямой до точки.
-    if let Ok(dir) = Dir3::new(claim.point - shot.origin)
-        && obstacle(shot.origin, dir, (dist - 0.2).max(0.0))
-    {
-        return Err(Refused::Blocked);
+        prev = p;
     }
 
     let zone = match claim.zone {
@@ -375,17 +349,15 @@ fn check_hit(
 fn handle_reload(
     time: Res<Time>,
     catalog: Res<ItemCatalog>,
-    mut receivers: Query<(Entity, &mut MessageReceiver<Reload>), With<ClientOf>>,
-    mut players: Query<(&ControlledBy, &Inventory, &mut Gunner, Has<Seated>)>,
+    mut receivers: Query<(&mut MessageReceiver<Reload>, Option<&PlayerEntity>), With<ClientOf>>,
+    mut players: Query<(&Inventory, &mut Gunner, Has<Seated>)>,
 ) {
     let now = time.elapsed_secs_f64();
-    for (client, mut receiver) in &mut receivers {
+    for (mut receiver, me) in &mut receivers {
         if receiver.receive().count() == 0 {
             continue;
         }
-        let Some((_, inv, mut gunner, seated)) =
-            players.iter_mut().find(|(owner, ..)| owner.owner == client)
-        else {
+        let Some((inv, mut gunner, seated)) = me.and_then(|me| players.get_mut(me.0).ok()) else {
             continue;
         };
         let Some((item, gun)) = gun_in_hands(inv, &catalog) else {
@@ -494,16 +466,16 @@ mod tests {
     }
 
     const ZOMBIE: Option<(Vec3, f32)> = Some((Vec3::new(0.0, 0.0, -20.0), 100.0));
-    const CLEAR: &dyn Fn(Vec3, Dir3, f32) -> bool = &|_, _, _| false;
+    const CLEAR: &dyn Fn(Vec3, Vec3) -> bool = &|_, _| false;
 
     fn check(
         g: &mut Gunner,
         claim: HitClaim,
         target: Option<(Vec3, f32)>,
-        obstacle: &dyn Fn(Vec3, Dir3, f32) -> bool,
+        obstacle: &dyn Fn(Vec3, Vec3) -> bool,
     ) -> Result<f32, Refused> {
         let (c, _, _) = pistol();
-        check_hit(&claim, g, &c, None, target, obstacle)
+        check_hit(&claim, g, &c, target, obstacle)
     }
 
     #[test]
@@ -561,7 +533,7 @@ mod tests {
         assert_eq!(check(&mut g, claim, None, CLEAR), Err(Refused::NoZombie));
         // Между стволом и зомби машина.
         assert_eq!(
-            check(&mut g, claim, ZOMBIE, &|_, _, _| true),
+            check(&mut g, claim, ZOMBIE, &|_, _| true),
             Err(Refused::Blocked)
         );
     }

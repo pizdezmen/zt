@@ -18,7 +18,7 @@ use shared::zombie::{self, ZombieBody};
 use shared::{Facing, Player, SimPosition};
 
 use crate::inventory::give_test_items;
-use crate::{NextZombieId, place_vehicle, place_zombies};
+use crate::{NextZombieId, PlayerEntity, place_vehicle, place_zombies};
 
 /// Как далеко перед игроком ставить зомби и машину, м.
 const ZOMBIES_AHEAD: f32 = 6.0;
@@ -45,11 +45,11 @@ pub struct DevSystems;
 
 #[allow(clippy::too_many_arguments)]
 fn handle_requests(
-    mut receivers: Query<(Entity, &mut MessageReceiver<DevRequest>, Has<HostClient>), With<ClientOf>>,
-    mut players: Query<
-        (&SimPosition, &Facing, Option<&Seated>, &ControlledBy, &mut Inventory),
-        With<Player>,
+    mut receivers: Query<
+        (Entity, &mut MessageReceiver<DevRequest>, Has<HostClient>, Option<&PlayerEntity>),
+        With<ClientOf>,
     >,
+    mut players: Query<(&SimPosition, &Facing, Option<&Seated>, &mut Inventory), With<Player>>,
     vehicles: Query<&VehicleState, With<Vehicle>>,
     zombies: Query<Entity, With<ZombieBody>>,
     hosts: Query<&RemoteId, (With<ClientOf>, With<HostClient>)>,
@@ -60,7 +60,7 @@ fn handle_requests(
     mut seed: Local<u64>,
     mut commands: Commands,
 ) {
-    for (client, mut receiver, is_host) in &mut receivers {
+    for (client, mut receiver, is_host, me) in &mut receivers {
         let requests: Vec<DevRequest> = receiver.receive().collect();
         if requests.is_empty() {
             continue;
@@ -69,8 +69,7 @@ fn handle_requests(
             warn!("Меню разработчика: отказ {client:?}, это не хозяин игры (выделенный сервер без --dev)");
             continue;
         }
-        let Some((position, facing, seated, _, mut inv)) =
-            players.iter_mut().find(|(_, _, _, owner, _)| owner.owner == client)
+        let Some((position, facing, seated, mut inv)) = me.and_then(|me| players.get_mut(me.0).ok())
         else {
             continue;
         };

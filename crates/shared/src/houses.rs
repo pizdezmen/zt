@@ -14,17 +14,14 @@
 use avian3d::prelude::*;
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
-use lightyear::prelude::Interpolated;
 use worldgen::building::{
     CELL, DOOR_WIDTH, Edge, FLOOR_THICKNESS, PieceKind, RoomKind, WALL_HEIGHT, WALL_THICKNESS,
     generate_house, pieces,
 };
 use worldgen::plan::{PlanHouse, WorldPlan};
 
-use crate::movement::{Character, SimPosition};
-use crate::physics::GameLayer;
-use crate::terrain::{Plan, Terrain, TerrainData};
-use crate::vehicle::{Vehicle, VehicleState};
+use crate::physics::{GameLayer, StreamCharacters, StreamVehicles, stream_points};
+use crate::terrain::{BuiltFor, Plan, Terrain, TerrainData};
 
 /// Дома ближе этого расстояния до персонажа загружаются в физику, м.
 const LOAD_RADIUS: f32 = 48.0;
@@ -239,6 +236,13 @@ impl HouseGrid {
     }
 }
 
+impl HouseBodies {
+    /// Дома плана по клеткам (`None`, пока мира нет).
+    pub fn grid(&self) -> Option<&HouseGrid> {
+        self.grid.as_ref()
+    }
+}
+
 pub struct HousePhysicsPlugin;
 
 impl Plugin for HousePhysicsPlugin {
@@ -254,9 +258,9 @@ pub struct HouseBody(pub u32);
 
 /// Какие дома загружены в физику и для какого плана.
 #[derive(Resource, Default)]
-struct HouseBodies {
+pub struct HouseBodies {
     loaded: HashMap<u32, Entity>,
-    plan: Option<Plan>,
+    built: BuiltFor,
     grid: Option<HouseGrid>,
 }
 
@@ -264,21 +268,15 @@ struct HouseBodies {
 fn stream_house_bodies(
     terrain: Option<Res<Terrain>>,
     plan: Option<Res<Plan>>,
-    characters: Query<&SimPosition, (With<Character>, Without<Interpolated>)>,
-    vehicles: Query<&VehicleState, (With<Vehicle>, Without<Interpolated>)>,
+    characters: StreamCharacters,
+    vehicles: StreamVehicles,
     mut bodies: ResMut<HouseBodies>,
     mut commands: Commands,
 ) {
-    let same_plan = match (&plan, &bodies.plan) {
-        (Some(now), Some(built)) => std::sync::Arc::ptr_eq(&now.0, &built.0),
-        (None, None) => true,
-        _ => false,
-    };
-    if !same_plan {
+    if bodies.built.changed(terrain.as_deref(), plan.as_deref()) {
         for (_, entity) in bodies.loaded.drain() {
             commands.entity(entity).despawn();
         }
-        bodies.plan = plan.as_deref().cloned();
         bodies.grid = plan.as_ref().map(|p| HouseGrid::new(&p.0));
     }
     let (Some(terrain), Some(plan)) = (terrain, plan) else {
@@ -288,14 +286,7 @@ fn stream_house_bodies(
         return;
     }
 
-    // Как у земли: от каждых 0,5 м толпы одна точка.
-    let mut seen = HashSet::new();
-    let positions: Vec<Vec3> = characters
-        .iter()
-        .map(|p| p.0)
-        .chain(vehicles.iter().map(|v| v.position))
-        .filter(|p| seen.insert(((p.x * 2.0).floor() as i32, (p.z * 2.0).floor() as i32)))
-        .collect();
+    let positions = stream_points(&characters, &vehicles);
 
     let mut near_unload = HashSet::new();
     let mut near_load = HashSet::new();

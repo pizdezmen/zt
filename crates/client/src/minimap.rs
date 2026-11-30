@@ -15,7 +15,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use shared::movement::{Facing, Player};
-use shared::terrain::{GRID_STEP, Plan, Terrain, TerrainData};
+use shared::terrain::{BuiltFor, GRID_STEP, Plan, Terrain, TerrainData};
 use worldgen::plan::{RoadKind, WorldPlan};
 
 use crate::camera::GameCamera;
@@ -64,10 +64,14 @@ impl Plugin for MinimapPlugin {
             .add_systems(Startup, spawn)
             .add_systems(
                 Update,
-                (forget_old_world, build_tiles, draw)
-                    .chain()
-                    .run_if(resource_exists::<Terrain>)
-                    .run_if(resource_exists::<Plan>),
+                (
+                    forget_old_world,
+                    (build_tiles, draw)
+                        .chain()
+                        .run_if(resource_exists::<Terrain>)
+                        .run_if(resource_exists::<Plan>),
+                )
+                    .chain(),
             )
             .add_systems(Update, show);
     }
@@ -183,15 +187,16 @@ fn show(
     }
 }
 
-/// Пришёл другой мир: старые квадраты больше не годятся.
-fn forget_old_world(terrain: Res<Terrain>, plan: Res<Plan>, mut tiles: ResMut<MapTiles>) {
-    let same = tiles
-        .world
-        .as_ref()
-        .is_some_and(|(t, p)| Arc::ptr_eq(t, &terrain.0) && Arc::ptr_eq(p, &plan.0));
-    if !same {
+/// Мир сменился или вышли в меню: старые квадраты больше не годятся.
+fn forget_old_world(
+    terrain: Option<Res<Terrain>>,
+    plan: Option<Res<Plan>>,
+    mut built: Local<BuiltFor>,
+    mut tiles: ResMut<MapTiles>,
+) {
+    if built.changed(terrain.as_deref(), plan.as_deref()) {
         *tiles = MapTiles {
-            world: Some((terrain.0.clone(), plan.0.clone())),
+            world: built.world().map(|(t, p)| (t.clone(), p.clone())),
             ..default()
         };
     }

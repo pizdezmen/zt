@@ -19,6 +19,7 @@ pub mod input;
 pub mod inventory;
 pub mod inventory_net;
 pub mod movement;
+pub mod obstacle;
 pub mod perf;
 pub mod physics;
 pub mod protocol;

@@ -13,11 +13,10 @@ use bevy::{
     prelude::*,
 };
 use shared::houses::{Block, BlockKind, HouseGrid, house_blocks, house_transform};
-use shared::terrain::{Plan, Terrain};
+use shared::terrain::{BuiltFor, Plan, Terrain};
 use worldgen::building::RoomKind;
 
 use crate::camera::GameCamera;
-use crate::net::GameState;
 use crate::settings::Settings;
 use crate::terrain::CHUNK_SIZE;
 
@@ -35,17 +34,19 @@ impl Plugin for HousesPlugin {
         app.init_resource::<HouseMeshes>()
             .add_systems(
                 Update,
-                stream_house_meshes
-                    .run_if(resource_exists::<Terrain>)
-                    .run_if(resource_exists::<Plan>),
-            )
-            .add_systems(OnEnter(GameState::Menu), clear);
+                (
+                    forget_old_world,
+                    stream_house_meshes
+                        .run_if(resource_exists::<Terrain>)
+                        .run_if(resource_exists::<Plan>),
+                )
+                    .chain(),
+            );
     }
 }
 
 #[derive(Resource, Default)]
 struct HouseMeshes {
-    plan: Option<Plan>,
     grid: Option<HouseGrid>,
     loaded: HashMap<u32, Entity>,
     material: Option<Handle<StandardMaterial>>,
@@ -115,17 +116,6 @@ fn stream_house_meshes(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut commands: Commands,
 ) {
-    if !state
-        .plan
-        .as_ref()
-        .is_some_and(|p| std::sync::Arc::ptr_eq(&p.0, &plan.0))
-    {
-        for (_, e) in state.loaded.drain() {
-            commands.entity(e).despawn();
-        }
-        state.plan = Some(plan.clone());
-        state.grid = Some(HouseGrid::new(&plan.0));
-    }
     if plan.houses.is_empty() {
         return;
     }
@@ -180,10 +170,19 @@ fn stream_house_meshes(
     }
 }
 
-fn clear(mut state: ResMut<HouseMeshes>, mut commands: Commands) {
+/// Мир сменился или вышли в меню: дома прошлого мира убираем.
+fn forget_old_world(
+    terrain: Option<Res<Terrain>>,
+    plan: Option<Res<Plan>>,
+    mut built: Local<BuiltFor>,
+    mut state: ResMut<HouseMeshes>,
+    mut commands: Commands,
+) {
+    if !built.changed(terrain.as_deref(), plan.as_deref()) {
+        return;
+    }
     for (_, e) in state.loaded.drain() {
         commands.entity(e).despawn();
     }
-    state.plan = None;
-    state.grid = None;
+    state.grid = plan.map(|p| HouseGrid::new(&p.0));
 }
