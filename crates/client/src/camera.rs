@@ -93,6 +93,23 @@ impl GameCamera {
     }
 }
 
+#[cfg(test)]
+impl GameCamera {
+    /// Камера для проверок без игры.
+    pub fn for_tests() -> Self {
+        Self {
+            yaw: 0.0,
+            pitch: 0.0,
+            third_person_distance: 3.2,
+            top_down_distance: 11.0,
+            car_distance: 7.5,
+            mouse_idle: 0.0,
+            focus: Vec3::ZERO,
+            aim: 0.0,
+        }
+    }
+}
+
 pub struct GameCameraPlugin;
 
 impl Plugin for GameCameraPlugin {
