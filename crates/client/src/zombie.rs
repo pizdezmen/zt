@@ -24,8 +24,7 @@ use std::time::Duration;
 
 use bevy::prelude::*;
 use bevy::world_serialization::WorldInstanceReady;
-use shared::crowd::Obstacle;
-use shared::terrain::Terrain;
+use shared::terrain::{Plan, Terrain};
 use shared::{Gait, MoveDir, Stance, move_speed};
 use shared::zombie::Zombie;
 
@@ -36,7 +35,7 @@ use crate::zombie_net::Corpse;
 pub const ZOMBIE_MODEL: &str = "characters/zombies.glb";
 /// Клипы в `zombies.glb`.
 const CLIPS: [&str; 3] = ["idle", "walk", "run"];
-/// Пробный зомби: какая модель и где стоит (X, Z).
+/// Пробный зомби: какая модель и где стоит (X, Z) от места появления игрока.
 const TEST_VARIANT: &str = "Zombie_Police_Male_01";
 const TEST_POSITION: Vec2 = Vec2::new(0.0, -5.0);
 /// Сколько секунд пробный зомби показывает каждый клип.
@@ -51,7 +50,7 @@ impl Plugin for ZombiePlugin {
                 Update,
                 (
                     prepare_assets.run_if(not(resource_exists::<ZombieAssets>)),
-                    (spawn_test_zombie.run_if(resource_exists::<Terrain>), add_models)
+                    (spawn_test_zombie.run_if(resource_exists::<Terrain>).run_if(resource_exists::<Plan>), add_models)
                         .run_if(resource_exists::<ZombieAssets>),
                     attach_animations.run_if(resource_exists::<ZombieAssets>),
                     cycle_test_clips.run_if(resource_exists::<ZombieAssets>),
@@ -167,12 +166,14 @@ fn prepare_assets(
 fn spawn_test_zombie(
     mut commands: Commands,
     terrain: Res<Terrain>,
+    plan: Res<Plan>,
     existing: Query<(), With<TestZombie>>,
 ) {
     if !existing.is_empty() {
         return;
     }
-    let y = terrain.height(TEST_POSITION.x, TEST_POSITION.y);
+    let at = Vec2::new(plan.spawn.0, plan.spawn.1) + TEST_POSITION;
+    let y = terrain.height(at.x, at.y);
     // Модель смотрит в +Z, то есть в сторону места появления игрока.
     commands.spawn((
         Name::new("TestZombie"),
@@ -180,8 +181,10 @@ fn spawn_test_zombie(
             clip: 0,
             timer: Timer::from_seconds(TEST_CLIP_SECS, TimerMode::Repeating),
         },
-        Transform::from_xyz(TEST_POSITION.x, y, TEST_POSITION.y),
-        Obstacle,
+        // Только картинка: на сервере его нет, поэтому и толкать он не
+        // должен (иначе свой персонаж у клиента упирался бы в него, а на
+        // сервере нет, и его бы дёргало назад).
+        Transform::from_xyz(at.x, y, at.y),
     ));
 }
 

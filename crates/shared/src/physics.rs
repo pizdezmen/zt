@@ -19,7 +19,7 @@ use bevy::prelude::*;
 use lightyear::prelude::Interpolated;
 
 use crate::movement::{Character, SimPosition};
-use crate::terrain::{SURFACE_STEP, Terrain, TerrainData};
+use crate::terrain::{BuiltFor, Plan, SURFACE_STEP, Terrain, TerrainData};
 use crate::vehicle::{Vehicle, VehicleState};
 
 /// Сторона куска земли в физике, м.
@@ -66,8 +66,30 @@ pub struct TerrainChunk(pub IVec2);
 #[derive(Resource, Default)]
 struct TerrainChunks {
     loaded: HashMap<IVec2, Entity>,
-    /// Рельеф, из которого построены куски. Сменился мир = всё заново.
-    terrain: Option<Terrain>,
+    /// Мир, из которого построены куски. Сменился мир = всё заново.
+    built: BuiltFor,
+}
+
+/// Вокруг чего грузить мир в физику: персонажи и машины, которых считает
+/// этот процесс (у клиента свой персонаж и своя машина, у сервера все).
+pub type StreamCharacters<'w, 's> =
+    Query<'w, 's, &'static SimPosition, (With<Character>, Without<Interpolated>)>;
+pub type StreamVehicles<'w, 's> =
+    Query<'w, 's, &'static VehicleState, (With<Vehicle>, Without<Interpolated>)>;
+
+/// Точки, вокруг которых грузить землю и дома.
+///
+/// Толпа стоит плотно: от каждых 0,5 м берём одну точку, иначе на тысячах
+/// зомби одни и те же куски проверялись бы тысячи раз. Грузится с запасом,
+/// полметра на это не влияют.
+pub fn stream_points(characters: &StreamCharacters, vehicles: &StreamVehicles) -> Vec<Vec3> {
+    let mut seen = bevy::platform::collections::HashSet::new();
+    characters
+        .iter()
+        .map(|p| p.0)
+        .chain(vehicles.iter().map(|v| v.position))
+        .filter(|p| seen.insert(((p.x * 2.0).floor() as i32, (p.z * 2.0).floor() as i32)))
+        .collect()
 }
 
 /// Номер куска, в котором лежит точка (X, Z).
@@ -117,34 +139,19 @@ pub fn chunk_collider(terrain: &TerrainData, chunk: IVec2) -> (Collider, Vec3) {
 /// Подгружает куски земли вокруг персонажей и убирает лишние.
 fn stream_terrain_chunks(
     terrain: Option<Res<Terrain>>,
-    characters: Query<&SimPosition, (With<Character>, Without<Interpolated>)>,
-    vehicles: Query<&VehicleState, (With<Vehicle>, Without<Interpolated>)>,
+    plan: Option<Res<Plan>>,
+    characters: StreamCharacters,
+    vehicles: StreamVehicles,
     mut chunks: ResMut<TerrainChunks>,
     mut commands: Commands,
 ) {
-    let same_world = match (&terrain, &chunks.terrain) {
-        (Some(now), Some(built)) => std::sync::Arc::ptr_eq(&now.0, &built.0),
-        (None, None) => true,
-        _ => false,
-    };
-    if !same_world {
+    if chunks.built.changed(terrain.as_deref(), plan.as_deref()) {
         for (_, entity) in chunks.loaded.drain() {
             commands.entity(entity).despawn();
         }
-        chunks.terrain = terrain.as_deref().cloned();
     }
     let Some(terrain) = terrain else { return };
-
-    // Толпа стоит плотно: от каждых 0,5 м берём одну точку, иначе на тысячах
-    // зомби одни и те же куски проверялись бы тысячи раз. Земля грузится с
-    // запасом (`LOAD_RADIUS`), полметра на это не влияют.
-    let mut seen = bevy::platform::collections::HashSet::new();
-    let positions: Vec<Vec3> = characters
-        .iter()
-        .map(|p| p.0)
-        .chain(vehicles.iter().map(|v| v.position))
-        .filter(|p| seen.insert(((p.x * 2.0).floor() as i32, (p.z * 2.0).floor() as i32)))
-        .collect();
+    let positions = stream_points(&characters, &vehicles);
 
     chunks.loaded.retain(|&chunk, entity| {
         let keep = positions

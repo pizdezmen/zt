@@ -15,10 +15,9 @@ use bevy::{
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
 };
-use shared::terrain::{SURFACE_STEP, Terrain, TerrainData};
+use shared::terrain::{BuiltFor, Plan, SURFACE_STEP, Terrain, TerrainData};
 
 use crate::camera::GameCamera;
-use crate::net::GameState;
 use crate::settings::Settings;
 
 /// Сторона куска, м.
@@ -34,11 +33,14 @@ impl Plugin for TerrainPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Chunks>().add_systems(
             Update,
-            (setup_material, update_chunks, finish_chunks)
-                .chain()
-                .run_if(resource_exists::<Terrain>),
-        )
-        .add_systems(OnEnter(GameState::Menu), clear_chunks);
+            (
+                forget_old_world,
+                (setup_material, update_chunks, finish_chunks)
+                    .chain()
+                    .run_if(resource_exists::<Terrain>),
+            )
+                .chain(),
+        );
     }
 }
 
@@ -145,8 +147,17 @@ fn update_chunks(
 }
 
 /// Готовые сетки ставим на место старых.
-/// Вышли в меню: земля прошлого мира больше не нужна.
-fn clear_chunks(mut chunks: ResMut<Chunks>, mut commands: Commands) {
+/// Мир сменился или вышли в меню: земля прошлого мира больше не нужна.
+fn forget_old_world(
+    terrain: Option<Res<Terrain>>,
+    plan: Option<Res<Plan>>,
+    mut built: Local<BuiltFor>,
+    mut chunks: ResMut<Chunks>,
+    mut commands: Commands,
+) {
+    if !built.changed(terrain.as_deref(), plan.as_deref()) {
+        return;
+    }
     for (_, chunk) in chunks.0.drain() {
         if let Some(entity) = chunk.entity {
             commands.entity(entity).despawn();

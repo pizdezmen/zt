@@ -168,16 +168,16 @@ pub fn give_test_items(inv: &mut Inventory, catalog: &ItemCatalog) {
 }
 
 fn handle_requests(
-    mut receivers: Query<(Entity, &mut MessageReceiver<InventoryRequest>), With<ClientOf>>,
-    mut players: Query<(&mut Inventory, &ControlledBy)>,
+    mut receivers: Query<(&mut MessageReceiver<InventoryRequest>, Option<&crate::PlayerEntity>), With<ClientOf>>,
+    mut players: Query<&mut Inventory>,
     catalog: Res<ItemCatalog>,
 ) {
-    for (client, mut receiver) in &mut receivers {
+    for (mut receiver, me) in &mut receivers {
         let requests: Vec<InventoryRequest> = receiver.receive().collect();
         if requests.is_empty() {
             continue;
         }
-        let Some((mut inv, _)) = players.iter_mut().find(|(_, owner)| owner.owner == client) else {
+        let Some(mut inv) = me.and_then(|me| players.get_mut(me.0).ok()) else {
             continue;
         };
         // Инвентарь помечается изменённым даже при отказе: клиент получит

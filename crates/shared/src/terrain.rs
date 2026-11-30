@@ -48,6 +48,35 @@ impl Plan {
     }
 }
 
+/// Для какого мира что-то построено (куски земли, дома, дороги, карта).
+///
+/// Одно правило на всех: мир сменился или ушёл (вышли в меню, ресурсы
+/// [`Terrain`] и [`Plan`] убраны) = построенное для прошлого мира
+/// выбрасывается. Система, которая это проверяет, должна работать и без
+/// мира (без `run_if(resource_exists)`), иначе в меню она не заметит ухода.
+#[derive(Default, Clone, Debug)]
+pub struct BuiltFor(Option<(Arc<TerrainData>, Arc<WorldPlan>)>);
+
+impl BuiltFor {
+    /// Сверяет с текущим миром и запоминает его. `true`: мир не тот, что в
+    /// прошлый раз, всё построенное надо выбросить.
+    pub fn changed(&mut self, terrain: Option<&Terrain>, plan: Option<&Plan>) -> bool {
+        let now = terrain.zip(plan).map(|(t, p)| (t.0.clone(), p.0.clone()));
+        let same = match (&self.0, &now) {
+            (Some((t0, p0)), Some((t1, p1))) => Arc::ptr_eq(t0, t1) && Arc::ptr_eq(p0, p1),
+            (None, None) => true,
+            _ => false,
+        };
+        self.0 = now;
+        !same
+    }
+
+    /// Мир, для которого строим сейчас (`None` в меню).
+    pub fn world(&self) -> Option<(&Arc<TerrainData>, &Arc<WorldPlan>)> {
+        self.0.as_ref().map(|(t, p)| (t, p))
+    }
+}
+
 /// Рельеф и план одним файлом для передачи по сети: длина файла рельефа
 /// (4 байта), файл рельефа, файл плана.
 pub fn pack_world(terrain: &TerrainData, plan: &WorldPlan) -> Vec<u8> {

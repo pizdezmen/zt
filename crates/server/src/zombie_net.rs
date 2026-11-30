@@ -66,9 +66,12 @@ pub fn send_zombies(
     time: Res<Time>,
     mut clock: ResMut<ZombieSendClock>,
     bodies: Query<(&ZombieBody, &SimPosition, &Facing, &MotionState)>,
-    players: Query<(&SimPosition, Option<&Seated>, &ControlledBy), With<Player>>,
+    players: Query<(&SimPosition, Option<&Seated>), With<Player>>,
     vehicles: Query<&VehicleState, With<Vehicle>>,
-    mut clients: Query<(Entity, &mut ZombieSync, &mut MessageSender<ZombieUpdate>), With<ClientOf>>,
+    mut clients: Query<
+        (&mut ZombieSync, &mut MessageSender<ZombieUpdate>, Option<&crate::PlayerEntity>),
+        With<ClientOf>,
+    >,
     mut kills: ResMut<ZombieKills>,
 ) {
     if !clock.timer.tick(time.delta()).just_finished() {
@@ -95,11 +98,10 @@ pub fn send_zombies(
     }
     let reach = (ZOMBIE_VIEW_DISTANCE / CELL).ceil() as i32;
 
-    for (client, mut sync, mut sender) in &mut clients {
-        let Some(center) = players
-            .iter()
-            .find(|(_, _, owner)| owner.owner == client)
-            .map(|(p, seated, _)| occupant_place(p, seated, &vehicles))
+    for (mut sync, mut sender, me) in &mut clients {
+        let Some(center) = me
+            .and_then(|me| players.get(me.0).ok())
+            .map(|(p, seated)| occupant_place(p, seated, &vehicles))
         else {
             continue;
         };
