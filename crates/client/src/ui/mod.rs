@@ -352,6 +352,7 @@ fn keyboard(
     mut settings: ResMut<Settings>,
     mut error: ResMut<SessionError>,
     session: Option<Res<Session>>,
+    mut inventory: ResMut<crate::inventory::InventoryOpen>,
     mut commands: Commands,
 ) {
     if let Some((control, slot)) = form.rebinding {
@@ -376,6 +377,11 @@ fn keyboard(
     }
     if keys.just_pressed(KeyCode::Escape) {
         let in_game = *state.get() == GameState::InGame;
+        // Открыт инвентарь: Esc закрывает его, а не открывает паузу.
+        if *screen == Screen::None && inventory.0 {
+            inventory.0 = false;
+            return;
+        }
         if *screen == Screen::None {
             if in_game {
                 *screen = Screen::Pause;

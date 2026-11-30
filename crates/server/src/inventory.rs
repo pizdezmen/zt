@@ -15,7 +15,7 @@ use bevy::prelude::*;
 use lightyear::connection::host::HostClient;
 use lightyear::prelude::server::ClientOf;
 use lightyear::prelude::*;
-use shared::inventory::{Bags, Inventory, ItemCatalog, MoveError};
+use shared::inventory::{Bags, EquipSlot, Inventory, ItemCatalog, ItemStack, MoveError};
 use shared::inventory_net::{InventoryChannel, InventoryRequest, InventorySync, MyInventory, Outfit};
 
 /// Как часто сохранять инвентари всех игроков, секунд.
@@ -121,6 +121,44 @@ pub fn apply(inv: &mut Inventory, catalog: &ItemCatalog, request: InventoryReque
         }
         InventoryRequest::QuickMove { from } => Bags::new(inv, None).quick_move(catalog, from).map(drop),
         InventoryRequest::Select(index) => inv.select(index).then_some(()).ok_or(MoveError::NoSlot),
+        InventoryRequest::GiveTestItems => {
+            give_test_items(inv, catalog);
+            Ok(())
+        }
+    }
+}
+
+/// Пробный набор (F10), пока в игре нет лута: рюкзак, если его нет, и
+/// по несколько штук разных вещей. Что не влезло, пропадает.
+const TEST_ITEMS: [(&str, u16); 14] = [
+    ("water", 3),
+    ("canned_food", 2),
+    ("bandage", 5),
+    ("medkit", 1),
+    ("ammo_9mm", 30),
+    ("flashlight", 1),
+    ("matches", 2),
+    ("nails", 40),
+    ("cloth", 4),
+    ("cap", 1),
+    ("jacket", 1),
+    ("gloves", 1),
+    ("boots", 1),
+    ("backpack_small", 1),
+];
+
+pub fn give_test_items(inv: &mut Inventory, catalog: &ItemCatalog) {
+    let back = &mut inv.equipment[EquipSlot::Back.index()];
+    if back.is_none()
+        && let Some(def) = catalog.by_key("backpack_hiking")
+    {
+        *back = Some(ItemStack::new(def, 1));
+    }
+    let mut bags = Bags::new(inv, None);
+    for (key, count) in TEST_ITEMS {
+        if let Some(def) = catalog.by_key(key) {
+            let _ = bags.add(catalog, def.id, count);
+        }
     }
 }
 
@@ -226,7 +264,7 @@ fn save_on_exit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use shared::inventory::{EquipSlot, ItemStack, Section, SlotRef};
+    use shared::inventory::{Section, SlotRef};
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("zt-inv-{name}-{}", std::process::id()));
@@ -285,5 +323,27 @@ mod tests {
         assert_eq!(apply(&mut inv, &c, InventoryRequest::Select(4)), Ok(()));
         assert_eq!(apply(&mut inv, &c, InventoryRequest::Select(9)), Err(MoveError::NoSlot));
         assert_eq!(inv.selected, 4);
+    }
+
+    #[test]
+    fn test_items_come_with_backpack() {
+        let c = ItemCatalog::builtin();
+        let mut inv = Inventory::default();
+        assert_eq!(apply(&mut inv, &c, InventoryRequest::GiveTestItems), Ok(()));
+        assert_eq!(inv.equipped(EquipSlot::Back).unwrap().item, c.by_key("backpack_hiking").unwrap().id);
+        // Сумка (тоже рюкзак) в рюкзак не кладётся и уходит в быстрый слот.
+        assert_eq!(inv.backpack().iter().flatten().count(), TEST_ITEMS.len() - 1);
+        assert_eq!(inv.hotbar[0].as_ref().unwrap().item, c.by_key("backpack_small").unwrap().id);
+        // Второй раз: рюкзак тот же, вещи докладываются.
+        apply(&mut inv, &c, InventoryRequest::GiveTestItems).unwrap();
+        let bandages: u16 = inv
+            .backpack()
+            .iter()
+            .chain(&inv.hotbar)
+            .flatten()
+            .filter(|s| s.item == c.by_key("bandage").unwrap().id)
+            .map(|s| s.count)
+            .sum();
+        assert_eq!(bandages, 10);
     }
 }

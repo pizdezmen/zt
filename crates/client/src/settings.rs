@@ -145,10 +145,11 @@ pub enum Control {
     UseVehicle,
     SwitchCamera,
     PerfOverlay,
+    Inventory,
 }
 
 impl Control {
-    pub const ALL: [Control; 20] = [
+    pub const ALL: [Control; 21] = [
         Control::Forward,
         Control::Back,
         Control::Left,
@@ -169,6 +170,7 @@ impl Control {
         Control::UseVehicle,
         Control::SwitchCamera,
         Control::PerfOverlay,
+        Control::Inventory,
     ];
 
     pub fn label(self) -> &'static str {
@@ -193,6 +195,7 @@ impl Control {
             Control::UseVehicle => "Сесть в машину / выйти",
             Control::SwitchCamera => "Вид из-за спины / сверху",
             Control::PerfOverlay => "Замеры производительности",
+            Control::Inventory => "Инвентарь",
         }
     }
 }
@@ -251,6 +254,7 @@ impl Default for Bindings {
                     Control::UseVehicle => [key(KeyCode::KeyE), None],
                     Control::SwitchCamera => [key(KeyCode::F5), None],
                     Control::PerfOverlay => [key(KeyCode::F3), None],
+                    Control::Inventory => [key(KeyCode::Tab), None],
                 };
                 (control, slots)
             })
