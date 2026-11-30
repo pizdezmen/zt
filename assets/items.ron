@@ -49,6 +49,10 @@
     (id: 104, key: "backpack_hiking", name: "Походный рюкзак", stack: 1, equip: Some(Back), cells: 30),
     (id: 105, key: "backpack_small", name: "Сумка", stack: 1, equip: Some(Back), cells: 12),
 
+    // Для машин (см. shared/src/vehicle/wear.rs): в руках + E у машины.
+    (id: 500, key: "jerrycan", name: "Канистра бензина", stack: 1),
+    (id: 501, key: "repair_kit", name: "Ремнабор", stack: 1),
+
     (id: 200, key: "pistol_01", name: "Пистолет", stack: 1, gun: Some((
         ammo: "ammo_9mm", capacity: 15, rate: 5.0, damage: 34.0, head_mult: 3.0,
         spread: 1.2, speed: 360.0, drag: 0.3, reload: 1.6, model: "pistol_01",

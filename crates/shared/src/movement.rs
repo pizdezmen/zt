@@ -41,6 +41,13 @@ const MAX_SLOPE_DEGREES: f32 = 50.0;
 const GROUND_SNAP: f32 = 0.4;
 /// Ниже этого над землёй персонаж уже стоит, м.
 const GROUND_PROBE: f32 = 0.05;
+/// Дешёвый шаг зомби (см. [`BodyWorld::open_ground`]): насколько далеко от
+/// тела не должно быть ничего, кроме земли, м (больше шага за тик даже бегом).
+const OPEN_REACH: f32 = 0.6;
+/// И насколько ниже ступней (пол, мост, фундамент под ногами), м.
+const OPEN_BELOW: f32 = 0.4;
+/// Ступни дальше этого от рельефа: стоит не на земле, дешёвый шаг нельзя, м.
+const OPEN_ON_TERRAIN: f32 = 0.05;
 
 /// Объём тела: радиус и высота стоя, присев и лёжа, м.
 pub const BODY_RADIUS: f32 = 0.3;
@@ -513,10 +520,32 @@ fn step_character(
         state.action = None;
     }
 
+    // --- Дешёвый шаг ---
+    // Зомби, который идёт по голой земле (рядом ни стен, ни стволов, ни
+    // машин, ни воды), не трогает физику: высота и склон берутся прямо из
+    // рельефа. Это в десятки раз дешевле бросков формы, а клиент зомби не
+    // считает (только рисует), так что расхождений с ним нет. Игроки всегда
+    // идут полным шагом (их ещё и предсказывает клиент).
+    let open = is_bot
+        && water.is_none()
+        && velocity.0.y <= 0.0
+        && state.air_time == 0.0
+        && state.stance == Stance::Standing
+        && state.action.is_none()
+        && terrain.is_some_and(|t| (position.0.y - t.height(position.0.x, position.0.z)).abs() <= OPEN_ON_TERRAIN)
+        && world.open_ground(position.0);
+    let open_normal = terrain
+        .filter(|_| open)
+        .map(|t| t.normal(position.0.x, position.0.z))
+        .filter(|n| n.y >= MAX_SLOPE_DEGREES.to_radians().cos());
+    let open = open_normal.is_some();
+
     // --- Стоим ли на земле ---
-    let ground = world
-        .find_ground(state, facing.0, position.0, GROUND_PROBE)
-        .filter(|_| velocity.0.y <= 0.0 && !swimming);
+    let ground = match open_normal {
+        Some(n) => Dir3::new(n).ok().map(|n| (n, 0.0)),
+        None => world.find_ground(state, facing.0, position.0, GROUND_PROBE),
+    }
+    .filter(|_| velocity.0.y <= 0.0 && !swimming);
     let on_ground = ground.is_some();
 
     let fresh = handled.take_new(input.presses);
@@ -575,8 +604,17 @@ fn step_character(
 
     // --- Протаскиваем тело по миру ---
     let body = body_shape(state.stance, state.action.map(|a| a.action), facing.0, state.ground_up);
-    let (mut feet, mut new_velocity) =
-        world.slide(&body, position.0, ground, horizontal, vertical, delta);
+    // По голой земле: шаг по рельефу, если туда не круче, чем можно идти.
+    let open_step = terrain.filter(|_| open && takeoff.is_none()).and_then(|t| {
+        let to = position.0.xz() + horizontal * dt;
+        let normal = t.normal(to.x, to.y);
+        (normal.y >= MAX_SLOPE_DEGREES.to_radians().cos())
+            .then(|| (Vec3::new(to.x, t.height(to.x, to.y), to.y), normal))
+    });
+    let (mut feet, mut new_velocity) = match open_step {
+        Some((feet, _)) => (feet, Vec3::new(horizontal.x, 0.0, horizontal.y)),
+        None => world.slide(&body, position.0, ground, horizontal, vertical, delta),
+    };
     if let Some(terrain) = terrain {
         stay_on_terrain(terrain, &mut feet, &mut new_velocity);
     }
@@ -594,7 +632,15 @@ fn step_character(
     velocity.0 = new_velocity;
 
     // --- Итог тика и сон ---
-    let mut airborne = world.settle(&body, terrain, state, feet, velocity.0, dt);
+    let mut airborne = match open_step {
+        Some((_, normal)) => {
+            state.air_time = 0.0;
+            state.ground_up = normal;
+            state.speed = velocity.0.xz().length();
+            false
+        }
+        None => world.settle(&body, terrain, state, feet, velocity.0, dt),
+    };
     if swimming {
         airborne = false;
         state.air_time = 0.0;
@@ -643,6 +689,47 @@ struct Intent {
 }
 
 impl BodyWorld<'_, '_, '_> {
+    /// Вокруг тела, стоящего ступнями в `feet`, нет ничего, кроме земли:
+    /// ни стен и полов домов, ни стволов, ни мостов, ни машин (ближе
+    /// [`OPEN_REACH`] вбок и [`OPEN_BELOW`] вниз). Сначала по рамкам в дереве
+    /// Avian, потом точно по форме: рамка дома или куска с деревьями большая,
+    /// а стены и стволы в ней могут быть далеко.
+    fn open_ground(&self, feet: Vec3) -> bool {
+        let half = Vec3::new(
+            BODY_RADIUS + OPEN_REACH,
+            (STANDING_HEIGHT + OPEN_BELOW) / 2.0,
+            BODY_RADIUS + OPEN_REACH,
+        );
+        let center = feet + Vec3::Y * (half.y - OPEN_BELOW);
+        let probe = avian3d::parry::shape::Cuboid::new(half);
+        let probe_pose = avian3d::parry::math::Pose::from_parts(center, Quat::IDENTITY);
+        let mut open = true;
+        self.move_and_slide.spatial_query.aabb_intersections_with_aabb_callback(
+            ColliderAabb::new(center, half),
+            |entity| {
+                let Ok((collider, position, rotation, layers)) = self.move_and_slide.colliders.get(entity) else {
+                    return true;
+                };
+                if !self.filter.test(entity, layers.copied().unwrap_or_default()) {
+                    return true;
+                }
+                let shape = collider.shape_scaled();
+                // Рельеф: по нему и идём.
+                if shape.as_heightfield().is_some() {
+                    return true;
+                }
+                let pose = avian3d::parry::math::Pose::from_parts(position.0, rotation.0);
+                let touches = avian3d::parry::query::intersection_test(&probe_pose, &probe, &pose, shape.as_ref())
+                    .map_or(true, |i| i.intersecting);
+                if touches {
+                    open = false;
+                }
+                !touches
+            },
+        );
+        open
+    }
+
     /// Земля под телом в нынешней позе ближе `max_distance`.
     fn find_ground(
         &self,
@@ -1285,5 +1372,112 @@ mod tests {
         let z = state_of(&app);
         assert_eq!(z.gait(), None);
         assert!(z.speed() < 0.1, "скорость {}", z.speed());
+    }
+
+    /// Зомби бежит на `obstacle` (поставлен поперёк пути на z = -6) из
+    /// (x, 0): возвращает, где он был за все тики.
+    fn run_into(app: &mut App, x: f32, obstacle: impl Bundle) -> Vec<Vec3> {
+        app.world_mut().spawn(obstacle);
+        let e = spawn_zombie(app, x, 0.0, 0.0);
+        app.world_mut().get_mut::<BotInput>(e).unwrap().0 = PlayerInput {
+            move_dir: Vec2::new(0.0, -1.0),
+            aim: Some(Vec2::new(0.0, -1.0)),
+            ..default()
+        };
+        (0..90)
+            .map(|_| {
+                app.update();
+                pos(app, e)
+            })
+            .collect()
+    }
+
+    /// Неподвижная преграда мира с центром на земле в (x, z).
+    fn world_body(app: &App, x: f32, z: f32, lift: f32, collider: Collider, body: RigidBody) -> impl Bundle {
+        let y = app.world().resource::<Terrain>().height(x, z) + lift;
+        (
+            body,
+            collider,
+            CollisionLayers::new(GameLayer::World, LayerMask::ALL),
+            Transform::from_xyz(x, y, z),
+        )
+    }
+
+    /// По голой земле зомби идёт дешёвым шагом, но стену не проходит.
+    #[test]
+    fn zombie_stops_at_wall() {
+        let mut app = test_app();
+        let wall = world_body(&app, 0.0, -6.0, 1.0, Collider::cuboid(6.0, 4.0, 0.2), RigidBody::Static);
+        let path = run_into(&mut app, 0.0, wall);
+        for p in &path {
+            assert!(p.z > -6.0 + 0.1 + BODY_RADIUS - 0.05, "прошёл сквозь стену: {p}");
+        }
+        assert!(path.last().unwrap().z < -5.0, "не дошёл до стены: {}", path.last().unwrap());
+    }
+
+    /// Ствол дерева на пути: сквозь него не проходит (обходит боком или упирается).
+    #[test]
+    fn zombie_does_not_pass_through_trunk() {
+        let mut app = test_app();
+        let trunk = world_body(&app, 0.0, -6.0, 1.0, Collider::cylinder(0.25, 4.0), RigidBody::Static);
+        let path = run_into(&mut app, 0.05, trunk);
+        for p in &path {
+            let d = p.xz().distance(Vec2::new(0.0, -6.0));
+            assert!(d > 0.25 + BODY_RADIUS - 0.05, "в стволе: {p}, {d} м от оси");
+        }
+    }
+
+    /// Машина (тело, которое двигает физика) на пути: сквозь неё не проходит.
+    #[test]
+    fn zombie_does_not_pass_through_car() {
+        let mut app = test_app();
+        let car = world_body(&app, 0.0, -6.0, 0.9, Collider::cuboid(4.0, 1.4, 2.0), RigidBody::Dynamic);
+        let path = run_into(&mut app, 0.0, car);
+        for p in &path {
+            assert!(p.z > -7.0 + BODY_RADIUS - 0.05, "прошёл сквозь машину: {p}");
+        }
+    }
+
+    /// Зомби не заходит в глубокую воду, а до неё идёт дешёвым шагом.
+    #[test]
+    fn zombie_stops_at_deep_water() {
+        use crate::water::water_at;
+        use worldgen::terrain::GRID_STEP;
+        let mut app = test_app();
+        let terrain = app.world().resource::<Terrain>().clone();
+        // Озеро к югу от z = -20: уровень на 1,5 м выше земли у берега.
+        let n = terrain.points as i64;
+        let origin = -((terrain.points - 1) as f32) * GRID_STEP / 2.0;
+        let cells = (0..n * n)
+            .filter(|i| {
+                let (x, z) = (origin + (i % n) as f32 * GRID_STEP, origin + (i / n) as f32 * GRID_STEP);
+                x.abs() <= 40.0 && z <= -24.0
+            })
+            .map(|i| i as u32)
+            .collect();
+        let level = terrain.height(0.0, -24.0) + 1.5;
+        let plan = crate::terrain::Plan::new(
+            worldgen::plan::WorldPlan {
+                lakes: vec![worldgen::plan::LakeWater { level, cells }],
+                ..default()
+            },
+            &terrain,
+        );
+        app.insert_resource(plan.clone());
+        let e = spawn_zombie(&mut app, 0.0, 0.0, 0.0);
+        app.world_mut().get_mut::<BotInput>(e).unwrap().0 = PlayerInput {
+            move_dir: Vec2::new(0.0, -1.0),
+            aim: Some(Vec2::new(0.0, -1.0)),
+            ..default()
+        };
+        let mut reached_shore = false;
+        for _ in 0..(12.0 * crate::TICK_HZ) as usize {
+            app.update();
+            let p = pos(&app, e);
+            let depth = water_at(&terrain, &plan, p.x, p.z).map_or(0.0, |w| w.depth);
+            assert!(depth <= ZOMBIE_MAX_DEPTH + 0.05, "зашёл в воду: {p}, глубина {depth}");
+            reached_shore |= water_at(&terrain, &plan, p.x, p.z - 0.5).is_some();
+        }
+        assert!(reached_shore, "не дошёл до воды: {}", pos(&app, e));
     }
 }

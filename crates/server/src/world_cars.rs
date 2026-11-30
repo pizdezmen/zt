@@ -23,7 +23,7 @@ use shared::seat::Seated;
 use shared::terrain::{BuiltFor, Plan, Terrain, TerrainData};
 use shared::vehicle::{Untouched, Vehicle, VehicleKind, VehicleState};
 use shared::{Player, SimPosition};
-use worldgen::building::{Edge, CELL, generate_house};
+use worldgen::building::{Edge, CELL};
 use worldgen::plan::{PlanHouse, RoadKind, WorldPlan};
 use worldgen::terrain::GRID_STEP;
 
@@ -199,7 +199,7 @@ fn house_spot(house: &PlanHouse, checks: &Checks) -> Option<CarSpot> {
     }
     let kind = pick(HOUSE_CARS, &mut rng);
     let length = kind.spec().body.z;
-    let plan = generate_house(house.seed);
+    let plan = house.building().floors.swap_remove(0);
     let door = (0..plan.width)
         .find(|&x| plan.edge_z(x, 0) == Edge::FrontDoor)
         .map_or(house.width / 2.0, |x| (x as f32 + 0.5) * CELL);
@@ -659,6 +659,7 @@ fn stream_world_cars(
                         spot.yaw,
                     );
                     commands.entity(entity).insert((
+                        shared::vehicle::VehicleWear::found(spot.kind.spec(), spot.id),
                         WorldCar {
                             id: spot.id,
                             at: spot.at,

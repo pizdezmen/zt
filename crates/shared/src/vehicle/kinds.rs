@@ -112,6 +112,13 @@ pub struct VehicleSpec {
     pub accel: f32,
     /// Наибольшая скорость вперёд, м/с.
     pub max_speed: f32,
+    /// Бак, л (у машины в мире полный, пока сервер не решит иначе).
+    pub fuel_tank: f32,
+    /// Расход, л на км, пока жмёшь газ. Игровой, не настоящий: полного бака
+    /// хватает на несколько десятков км.
+    pub fuel_per_km: f32,
+    /// Прочность: сколько урона выдерживает, пока не сломается (см. `wear`).
+    pub durability: f32,
 }
 
 /// Насколько садится подвеска под весом машины, м.
@@ -291,6 +298,9 @@ static SPECS: [VehicleSpec; 16] = [
         mass: 1200.0,
         accel: 5.4,
         max_speed: 30.0,
+        fuel_tank: 40.0,
+        fuel_per_km: 1.0,
+        durability: 300.0,
     },
     VehicleSpec {
         id: "ambulance",
@@ -308,6 +318,9 @@ static SPECS: [VehicleSpec; 16] = [
         mass: 3500.0,
         accel: 4.0,
         max_speed: 30.0,
+        fuel_tank: 70.0,
+        fuel_per_km: 1.6,
+        durability: 500.0,
     },
     VehicleSpec {
         id: "army_truck",
@@ -327,6 +340,9 @@ static SPECS: [VehicleSpec; 16] = [
         mass: 7000.0,
         accel: 3.0,
         max_speed: 22.0,
+        fuel_tank: 120.0,
+        fuel_per_km: 2.5,
+        durability: 900.0,
     },
     VehicleSpec {
         id: "big_rig",
@@ -346,6 +362,9 @@ static SPECS: [VehicleSpec; 16] = [
         mass: 8000.0,
         accel: 3.0,
         max_speed: 25.0,
+        fuel_tank: 150.0,
+        fuel_per_km: 3.0,
+        durability: 1000.0,
     },
     VehicleSpec {
         id: "buggy",
@@ -363,6 +382,9 @@ static SPECS: [VehicleSpec; 16] = [
         mass: 800.0,
         accel: 6.5,
         max_speed: 30.0,
+        fuel_tank: 25.0,
+        fuel_per_km: 0.8,
+        durability: 200.0,
     },
     VehicleSpec {
         id: "camper",
@@ -380,6 +402,9 @@ static SPECS: [VehicleSpec; 16] = [
         mass: 3500.0,
         accel: 3.5,
         max_speed: 24.0,
+        fuel_tank: 80.0,
+        fuel_per_km: 2.0,
+        durability: 600.0,
     },
     VehicleSpec {
         id: "golf_cart",
@@ -397,6 +422,9 @@ static SPECS: [VehicleSpec; 16] = [
         mass: 400.0,
         accel: 2.5,
         max_speed: 7.0,
+        fuel_tank: 10.0,
+        fuel_per_km: 0.3,
+        durability: 120.0,
     },
     VehicleSpec {
         id: "hot_rod",
@@ -414,6 +442,9 @@ static SPECS: [VehicleSpec; 16] = [
         mass: 1100.0,
         accel: 7.0,
         max_speed: 36.0,
+        fuel_tank: 40.0,
+        fuel_per_km: 1.4,
+        durability: 280.0,
     },
     VehicleSpec {
         id: "ice_cream",
@@ -431,6 +462,9 @@ static SPECS: [VehicleSpec; 16] = [
         mass: 2500.0,
         accel: 3.5,
         max_speed: 22.0,
+        fuel_tank: 60.0,
+        fuel_per_km: 1.5,
+        durability: 450.0,
     },
     VehicleSpec {
         id: "muscle",
@@ -448,6 +482,9 @@ static SPECS: [VehicleSpec; 16] = [
         mass: 1500.0,
         accel: 7.0,
         max_speed: 36.0,
+        fuel_tank: 60.0,
+        fuel_per_km: 1.6,
+        durability: 350.0,
     },
     VehicleSpec {
         id: "news_van",
@@ -465,6 +502,9 @@ static SPECS: [VehicleSpec; 16] = [
         mass: 2500.0,
         accel: 4.0,
         max_speed: 27.0,
+        fuel_tank: 60.0,
+        fuel_per_km: 1.4,
+        durability: 450.0,
     },
     VehicleSpec {
         id: "prison_bus",
@@ -482,6 +522,9 @@ static SPECS: [VehicleSpec; 16] = [
         mass: 11000.0,
         accel: 2.5,
         max_speed: 22.0,
+        fuel_tank: 150.0,
+        fuel_per_km: 3.0,
+        durability: 1000.0,
     },
     VehicleSpec {
         id: "ute",
@@ -499,6 +542,9 @@ static SPECS: [VehicleSpec; 16] = [
         mass: 1800.0,
         accel: 5.0,
         max_speed: 32.0,
+        fuel_tank: 60.0,
+        fuel_per_km: 1.3,
+        durability: 400.0,
     },
     VehicleSpec {
         id: "moped",
@@ -512,6 +558,9 @@ static SPECS: [VehicleSpec; 16] = [
         mass: 90.0,
         accel: 3.0,
         max_speed: 13.0,
+        fuel_tank: 6.0,
+        fuel_per_km: 0.25,
+        durability: 100.0,
     },
     VehicleSpec {
         id: "motorbike",
@@ -524,6 +573,9 @@ static SPECS: [VehicleSpec; 16] = [
         mass: 200.0,
         accel: 6.0,
         max_speed: 38.0,
+        fuel_tank: 15.0,
+        fuel_per_km: 0.5,
+        durability: 150.0,
     },
     VehicleSpec {
         id: "motorbike_apoco",
@@ -536,6 +588,9 @@ static SPECS: [VehicleSpec; 16] = [
         mass: 230.0,
         accel: 5.5,
         max_speed: 34.0,
+        fuel_tank: 18.0,
+        fuel_per_km: 0.6,
+        durability: 180.0,
     },
 ];
 
