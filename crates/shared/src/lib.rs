@@ -15,6 +15,7 @@ pub mod crowd;
 pub mod dev;
 pub mod ground;
 pub mod houses;
+pub mod injuries;
 pub mod input;
 pub mod inventory;
 pub mod inventory_net;
@@ -27,8 +28,10 @@ pub mod physics;
 pub mod player_health;
 pub mod protocol;
 pub mod seat;
+pub mod sound;
 pub mod terrain;
 pub mod vehicle;
+pub mod water;
 pub mod weapon;
 pub mod zombie;
 pub mod zombie_net;
@@ -60,8 +63,11 @@ pub const DEFAULT_PORT: u16 = 5000;
 
 /// Номер версии протокола: клиент и сервер с разными номерами не соединятся.
 /// 9: у машины есть вид (PR 41).
-/// 10: топливо и прочность машины (VehicleWear).
-pub const PROTOCOL_ID: u64 = 10;
+/// 11: травмы игрока (`injuries`).
+/// 12: мопед и мотоциклы (новые виды машин).
+/// 13: персонаж плывёт (`MotionState::swimming`).
+/// 14: топливо и прочность машины (`VehicleWear`).
+pub const PROTOCOL_ID: u64 = 14;
 /// Ключ для netcode. Пока подключение по IP без авторизации, ключ общий.
 /// Steam и настоящая авторизация будут позже.
 pub const PRIVATE_KEY: [u8; 32] = [0; 32];

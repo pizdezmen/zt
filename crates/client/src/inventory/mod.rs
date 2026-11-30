@@ -43,6 +43,7 @@ pub struct InventoryUiPlugin;
 impl Plugin for InventoryUiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Drag>()
+            .add_systems(Startup, screen::spawn_hover_name)
             .add_systems(
                 Update,
                 (
@@ -52,6 +53,7 @@ impl Plugin for InventoryUiPlugin {
                     mouse,
                     screen::rebuild.run_if(screen::needs_rebuild),
                     screen::move_ghost,
+                    screen::hover_name,
                     hotbar::rebuild.run_if(hotbar::needs_rebuild),
                 )
                     .chain(),

@@ -19,6 +19,7 @@ use lightyear::prelude::*;
 use shared::inventory::{Inventory, ItemCatalog, ItemId};
 use shared::inventory_net::InventoryChannel;
 use shared::seat::Seated;
+use shared::sound::{HEAR_RANGE, SoundAt, SoundChannel, SoundKind};
 use shared::obstacle::Obstacles;
 use shared::weapon::{
     BULLET_MAX_TIME, Fire, GunDef, HitClaim, HitZone, PIERCE_FALLOFF, Reload,
@@ -28,6 +29,7 @@ use shared::zombie::{Health, ZombieBody};
 use shared::{BODY_RADIUS, Player, STANDING_HEIGHT, SimPosition};
 
 use crate::PlayerEntity;
+use crate::population::Population;
 use crate::zombie_net::ZombieKills;
 
 /// Дуло должно быть не дальше этого от плеча игрока, м.
@@ -245,6 +247,7 @@ fn handle_hits(
     mut players: Query<&mut Gunner>,
     mut zombies: Query<(&ZombieBody, &SimPosition, &mut Health)>,
     mut kills: ResMut<ZombieKills>,
+    mut population: Option<ResMut<Population>>,
     mut commands: Commands,
 ) {
     let blocked = |a: Vec3, b: Vec3| obstacles.first_hit(a, b).is_some();
@@ -257,15 +260,28 @@ fn handle_hits(
             continue;
         };
         for claim in claims {
+            // Зомби телом, а если его нет, зомби мира, который сейчас записью
+            // (игрок видит и его, см. `population`).
             let target = index
                 .0
                 .get(&claim.zombie)
-                .and_then(|&e| zombies.get(e).ok().map(|(_, feet, hp)| (feet.0, hp.0)));
+                .and_then(|&e| zombies.get(e).ok().map(|(_, feet, hp)| (feet.0, hp.0)))
+                .or_else(|| {
+                    let record = population.as_ref()?.record(claim.zombie)?;
+                    Some((record.feet, record.health))
+                });
             let result = check_hit(&claim, &mut gunner, &catalog, target, &blocked);
             let entity = index.0.get(&claim.zombie).copied();
             let (damage, entity) = match (result, entity) {
                 (Ok(damage), Some(entity)) => (damage, entity),
-                (Ok(_), None) => continue,
+                (Ok(damage), None) => {
+                    if let Some(population) = population.as_mut()
+                        && population.wound(claim.zombie, damage)
+                    {
+                        kills.0.push(claim.zombie);
+                    }
+                    continue;
+                }
                 (Err(why), _) => {
                     debug!("Попадание {claim:?} не засчитано: {why:?}");
                     continue;
@@ -355,15 +371,19 @@ fn check_hit(
 fn handle_reload(
     time: Res<Time>,
     catalog: Res<ItemCatalog>,
-    mut receivers: Query<(&mut MessageReceiver<Reload>, Option<&PlayerEntity>), With<ClientOf>>,
-    mut players: Query<(&Inventory, &mut Gunner, Has<Seated>)>,
+    mut receivers: Query<(Entity, &mut MessageReceiver<Reload>, Option<&PlayerEntity>), With<ClientOf>>,
+    mut players: Query<(&SimPosition, &Inventory, &mut Gunner, Has<Seated>)>,
+    mut hearers: Query<(Entity, &mut MessageSender<SoundAt>, Option<&PlayerEntity>), With<ClientOf>>,
 ) {
     let now = time.elapsed_secs_f64();
-    for (mut receiver, me) in &mut receivers {
+    let mut started: Vec<(Entity, Vec3)> = Vec::new();
+    for (client, mut receiver, me) in &mut receivers {
         if receiver.receive().count() == 0 {
             continue;
         }
-        let Some((inv, mut gunner, seated)) = me.and_then(|me| players.get_mut(me.0).ok()) else {
+        let Some((position, inv, mut gunner, seated)) =
+            me.and_then(|me| players.get_mut(me.0).ok())
+        else {
             continue;
         };
         let Some((item, gun)) = gun_in_hands(inv, &catalog) else {
@@ -379,6 +399,25 @@ fn handle_reload(
             continue;
         }
         gunner.reload = Some((inv.selected, item, now + gun.reload as f64));
+        started.push((client, position.0 + Vec3::Y * SHOULDER));
+    }
+
+    // Остальным игрокам рядом: звук перезарядки.
+    if started.is_empty() {
+        return;
+    }
+    for (client, mut sender, me) in &mut hearers {
+        let Some((me, ..)) = me.and_then(|me| players.get(me.0).ok()) else {
+            continue;
+        };
+        for &(who, at) in &started {
+            if who != client && at.distance(me.0) <= HEAR_RANGE {
+                sender.send::<SoundChannel>(SoundAt {
+                    kind: SoundKind::Reload,
+                    at,
+                });
+            }
+        }
     }
 }
 

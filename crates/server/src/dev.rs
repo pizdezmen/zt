@@ -18,6 +18,7 @@ use shared::zombie::{self, ZombieBody};
 use shared::{Facing, Player, SimPosition};
 
 use crate::inventory::give_test_items;
+use crate::population::Resident;
 use crate::{NextZombieId, PlayerEntity, place_vehicle, place_zombies};
 
 /// Как далеко перед игроком ставить зомби и машину, м.
@@ -51,7 +52,7 @@ fn handle_requests(
     >,
     mut players: Query<(&SimPosition, &Facing, Option<&Seated>, &mut Inventory), With<Player>>,
     vehicles: Query<(&Vehicle, &VehicleState)>,
-    zombies: Query<Entity, With<ZombieBody>>,
+    zombies: Query<Entity, (With<ZombieBody>, Without<Resident>)>,
     hosts: Query<&RemoteId, (With<ClientOf>, With<HostClient>)>,
     catalog: Res<ItemCatalog>,
     terrain: Option<Res<Terrain>>,
@@ -141,12 +142,13 @@ fn handle_requests(
     }
 }
 
-/// Нагрузочная проверка: довести число зомби на карте до `wanted`. Новые
+/// Нагрузочная проверка: довести число зомби из меню разработчика (зомби
+/// мира не в счёт, их не трогает) до `wanted`. Новые
 /// встают в круг вокруг `center`, круг тем шире, чем больше зомби (см.
 /// [`zombie::crowd_radius`]). Лишние удаляются.
 fn set_zombie_count(
     commands: &mut Commands,
-    zombies: &Query<Entity, With<ZombieBody>>,
+    zombies: &Query<Entity, (With<ZombieBody>, Without<Resident>)>,
     next_id: &mut NextZombieId,
     terrain: Option<&Terrain>,
     seed: &mut u64,
