@@ -28,6 +28,7 @@ mod ui;
 mod vehicle;
 mod weapon;
 mod world;
+mod world_plan;
 mod zombie;
 mod zombie_net;
 
@@ -93,6 +94,7 @@ fn main() {
         vehicle::VehiclePlugin,
         inventory::InventoryUiPlugin,
     ));
+    app.add_plugins(world_plan::WorldPlanPlugin);
     app.add_plugins(weapon::WeaponPlugin);
 
     if let Some(mode) = start {

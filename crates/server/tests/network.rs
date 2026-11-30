@@ -42,7 +42,7 @@ fn server_app_on(port: u16) -> App {
         })
         .add_plugins((SharedPlugin, GameServerPlugin))
         .add_systems(Startup, start_server);
-    insert_terrain(app.world_mut(), test_terrain());
+    insert_terrain(app.world_mut(), test_terrain(), Default::default());
     spawn_network_server(app.world_mut(), port);
     app.finish();
     app.cleanup();
@@ -261,7 +261,7 @@ fn local_game_moves_player() {
             })
             .in_set(InputSystems::WriteClientInputs),
         );
-    insert_terrain(app.world_mut(), test_terrain());
+    insert_terrain(app.world_mut(), test_terrain(), Default::default());
     let server = ::server::spawn_local_server(app.world_mut());
     app.world_mut()
         .spawn((Client, LinkOf { endpoint: server }));

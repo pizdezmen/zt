@@ -29,9 +29,9 @@ fn main() {
     );
 
     let args = world::WorldArgs::from_env();
-    let terrain = world::load_or_create(&args);
+    let (terrain, plan) = world::load_or_create(&args);
     app.insert_resource(server::inventory::PlayerSaves::for_world(&args.name));
-    insert_terrain(app.world_mut(), terrain);
+    insert_terrain(app.world_mut(), terrain, plan);
     spawn_network_server(app.world_mut(), port);
     info!("Сервер слушает UDP-порт {port}");
     app.run();

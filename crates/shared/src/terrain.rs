@@ -8,6 +8,7 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+pub use worldgen::plan::WorldPlan;
 pub use worldgen::terrain::*;
 
 /// Готовый рельеф: настройки и сетка высот. Ресурс есть и на сервере, и у
@@ -29,10 +30,50 @@ impl Terrain {
     }
 }
 
+/// План мира: вода, дороги, место появления. Ресурс есть и на сервере, и у
+/// клиента; у старых миров пустой.
+#[derive(Resource, Clone, Debug, Default)]
+pub struct Plan(pub Arc<WorldPlan>);
+
+impl std::ops::Deref for Plan {
+    type Target = WorldPlan;
+    fn deref(&self) -> &WorldPlan {
+        &self.0
+    }
+}
+
+impl Plan {
+    pub fn new(plan: WorldPlan) -> Self {
+        Self(Arc::new(plan))
+    }
+}
+
+/// Рельеф и план одним файлом для передачи по сети: длина файла рельефа
+/// (4 байта), файл рельефа, файл плана.
+pub fn pack_world(terrain: &TerrainData, plan: &WorldPlan) -> Vec<u8> {
+    let t = terrain.to_bytes();
+    let mut out = Vec::with_capacity(t.len() + 4);
+    out.extend_from_slice(&(t.len() as u32).to_le_bytes());
+    out.extend_from_slice(&t);
+    out.extend_from_slice(&plan.to_bytes());
+    out
+}
+
+/// Обратно к рельефу и плану.
+pub fn unpack_world(bytes: &[u8]) -> Result<(TerrainData, WorldPlan), String> {
+    let (len, rest) = bytes.split_at_checked(4).ok_or("файл мира обрезан")?;
+    let len = u32::from_le_bytes(len.try_into().unwrap()) as usize;
+    let (t, p) = rest.split_at_checked(len).ok_or("файл мира обрезан")?;
+    let terrain = TerrainData::from_bytes(t).map_err(|e| e.to_string())?;
+    let plan = WorldPlan::from_bytes(p).map_err(|e| e.to_string())?;
+    Ok((terrain, plan))
+}
+
 // --- Передача рельефа по сети ---
 
-/// Кусок файла рельефа. Сервер шлёт файл подключившемуся игроку кусками,
-/// клиент собирает их и создаёт у себя ресурс [`Terrain`].
+/// Кусок файла мира ([`pack_world`]). Сервер шлёт файл подключившемуся
+/// игроку кусками, клиент собирает их и создаёт у себя ресурсы [`Terrain`]
+/// и [`Plan`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TerrainPiece {
     pub index: u32,
@@ -70,13 +111,17 @@ pub fn receive_terrain(
             }
             if !download.pieces.is_empty() && download.pieces.iter().all(Option::is_some) {
                 let bytes: Vec<u8> = download.pieces.drain(..).flatten().flatten().collect();
-                match TerrainData::from_bytes(&bytes) {
-                    Ok(data) => {
+                match unpack_world(&bytes) {
+                    Ok((data, plan)) => {
                         info!(
-                            "Рельеф получен: мир {} м, зерно {}",
-                            data.settings.size, data.settings.seed
+                            "Рельеф получен: мир {} м, зерно {}, рек {}, дорог {}",
+                            data.settings.size,
+                            data.settings.seed,
+                            plan.rivers.len(),
+                            plan.roads.len()
                         );
                         commands.insert_resource(Terrain::new(data));
+                        commands.insert_resource(Plan::new(plan));
                     }
                     Err(e) => error!("Рельеф с сервера не прочитан: {e}"),
                 }
