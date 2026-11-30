@@ -19,7 +19,7 @@ use crate::{
     camera::{CameraMode, GameCamera},
     player::LocalPlayer,
     settings::{Control, Settings},
-    ui::Screen,
+    focus::Focus,
 };
 
 pub struct InputPlugin;
@@ -52,9 +52,7 @@ fn read_input(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     settings: Res<Settings>,
-    screen: Res<Screen>,
-    inventory: Res<crate::inventory::InventoryOpen>,
-    dev_menu: Res<crate::dev_menu::DevMenuOpen>,
+    focus: Focus,
     window: Single<&Window>,
     mode: Res<CameraMode>,
     camera: Single<(&Camera, &GlobalTransform, &GameCamera)>,
@@ -68,7 +66,7 @@ fn read_input(
     let (player, seated) = *player;
 
     // Меню открыто или только что закрыто кликом (этот клик не удар).
-    if *screen != Screen::None || screen.is_changed() {
+    if !focus.takes_input() {
         // Стоим на месте. Счётчики нажатий не трогаем.
         input.move_dir = Vec2::ZERO;
         input.sprint = false;
@@ -81,8 +79,8 @@ fn read_input(
     let pressed = |c| b.pressed(c, &keys, &mouse);
     // С открытым инвентарём можно ходить, но мышь и разовые действия
     // (удар, прыжок, сесть в машину) заняты экраном.
-    let busy = inventory.0 || dev_menu.0;
-    let just = |c| !busy && b.just_pressed(c, &keys, &mouse);
+    let hands_free = focus.hands_free();
+    let just = |c| hands_free && b.just_pressed(c, &keys, &mouse);
 
     // dir.x: вправо, dir.y: вперёд (от камеры).
     let mut dir = Vec2::ZERO;

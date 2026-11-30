@@ -12,11 +12,10 @@
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
-use lightyear::connection::host::HostClient;
 use lightyear::prelude::server::ClientOf;
 use lightyear::prelude::*;
 use shared::inventory::{Bags, EquipSlot, Inventory, ItemCatalog, ItemStack, MoveError};
-use shared::inventory_net::{InventoryChannel, InventoryRequest, InventorySync, MyInventory, Outfit};
+use shared::inventory_net::{InventoryChannel, InventoryRequest, InventorySync, Outfit};
 
 /// Как часто сохранять инвентари всех игроков, секунд.
 const AUTOSAVE_SECS: f32 = 60.0;
@@ -60,7 +59,7 @@ impl Plugin for InventoryPlugin {
             Update,
             (
                 handle_requests,
-                (send_to_owner, update_outfit, mirror_for_host).in_set(SendInventory),
+                (send_to_owner, update_outfit).in_set(SendInventory),
                 autosave,
             )
                 .chain(),
@@ -125,14 +124,10 @@ pub fn apply(inv: &mut Inventory, catalog: &ItemCatalog, request: InventoryReque
         }
         InventoryRequest::QuickMove { from } => Bags::new(inv, None).quick_move(catalog, from).map(drop),
         InventoryRequest::Select(index) => inv.select(index).then_some(()).ok_or(MoveError::NoSlot),
-        InventoryRequest::GiveTestItems => {
-            give_test_items(inv, catalog);
-            Ok(())
-        }
     }
 }
 
-/// Пробный набор (F10), пока в игре нет лута: рюкзак, если его нет, и
+/// Пробный набор (F10, меню разработчика, см. `dev`), пока в игре нет лута: рюкзак, если его нет, и
 /// по несколько штук разных вещей. Что не влезло, пропадает.
 const TEST_ITEMS: [(&str, u16); 14] = [
     ("water", 3),
@@ -196,10 +191,11 @@ fn handle_requests(
     }
 }
 
-/// После каждого изменения шлём хозяину его инвентарь целиком.
+/// После каждого изменения шлём хозяину его инвентарь целиком. Своему игроку
+/// в одиночной игре тоже сообщением: lightyear доставляет его без сети.
 fn send_to_owner(
     players: Query<(&Inventory, &ControlledBy), Changed<Inventory>>,
-    mut senders: Query<&mut MessageSender<InventorySync>, (With<ClientOf>, Without<HostClient>)>,
+    mut senders: Query<&mut MessageSender<InventorySync>, With<ClientOf>>,
 ) {
     for (inv, owner) in &players {
         if let Ok(mut sender) = senders.get_mut(owner.owner) {
@@ -211,20 +207,6 @@ fn send_to_owner(
 fn update_outfit(mut players: Query<(&Inventory, &mut Outfit), Changed<Inventory>>) {
     for (inv, mut outfit) in &mut players {
         outfit.set_if_neq(Outfit::of(inv));
-    }
-}
-
-/// Своя игра: клиент живёт в одном процессе с сервером, копируем напрямую.
-fn mirror_for_host(
-    players: Query<(&Inventory, &ControlledBy), Changed<Inventory>>,
-    hosts: Query<(), With<HostClient>>,
-    mine: Option<ResMut<MyInventory>>,
-) {
-    let Some(mut mine) = mine else { return };
-    for (inv, owner) in &players {
-        if hosts.contains(owner.owner) {
-            mine.0 = Some(inv.clone());
-        }
     }
 }
 
@@ -339,7 +321,7 @@ mod tests {
     fn test_items_come_with_backpack() {
         let c = ItemCatalog::builtin();
         let mut inv = Inventory::default();
-        assert_eq!(apply(&mut inv, &c, InventoryRequest::GiveTestItems), Ok(()));
+        give_test_items(&mut inv, &c);
         assert_eq!(inv.equipped(EquipSlot::Back).unwrap().item, c.by_key("backpack_hiking").unwrap().id);
         // Пистолет сразу в первом быстром слоте. Сумка (тоже рюкзак) в рюкзак
         // не кладётся и уходит в следующий быстрый слот.
@@ -347,7 +329,7 @@ mod tests {
         assert_eq!(inv.hotbar[0].as_ref().unwrap().item, c.by_key("pistol_01").unwrap().id);
         assert_eq!(inv.hotbar[1].as_ref().unwrap().item, c.by_key("backpack_small").unwrap().id);
         // Второй раз: рюкзак тот же, вещи докладываются.
-        apply(&mut inv, &c, InventoryRequest::GiveTestItems).unwrap();
+        give_test_items(&mut inv, &c);
         let bandages: u16 = inv
             .backpack()
             .iter()

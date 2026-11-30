@@ -14,7 +14,6 @@ use std::collections::VecDeque;
 use avian3d::prelude::*;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
-use lightyear::connection::host::HostClient;
 use lightyear::prelude::server::*;
 use lightyear::prelude::*;
 use shared::inventory::{Inventory, ItemCatalog, ItemId};
@@ -23,7 +22,7 @@ use shared::physics::GameLayer;
 use shared::seat::Seated;
 use shared::terrain::Terrain;
 use shared::weapon::{
-    BULLET_MAX_TIME, Fire, GunDef, HitClaim, HitZone, MyWeaponStatus, PIERCE_FALLOFF, Reload,
+    BULLET_MAX_TIME, Fire, GunDef, HitClaim, HitZone, PIERCE_FALLOFF, Reload,
     ShotChannel, ShotFired, WeaponStatus, bullet_at, time_to_distance,
 };
 use shared::zombie::{Health, ZombieBody};
@@ -444,12 +443,9 @@ fn finish_reload(
 fn send_status(
     time: Res<Time>,
     players: Query<(&ControlledBy, &Gunner), Changed<Gunner>>,
-    mut senders: Query<&mut MessageSender<WeaponStatus>, (With<ClientOf>, Without<HostClient>)>,
-    hosts: Query<(), With<HostClient>>,
-    mine: Option<ResMut<MyWeaponStatus>>,
+    mut senders: Query<&mut MessageSender<WeaponStatus>, With<ClientOf>>,
 ) {
     let now = time.elapsed_secs_f64();
-    let mut mine = mine;
     for (owner, gunner) in &players {
         let status = WeaponStatus {
             last_shot: gunner.last_shot,
@@ -457,11 +453,7 @@ fn send_status(
                 .reload
                 .map_or(0.0, |(_, _, done)| (done - now).max(0.0) as f32),
         };
-        if hosts.contains(owner.owner) {
-            if let Some(mine) = mine.as_mut() {
-                mine.0 = Some(status);
-            }
-        } else if let Ok(mut sender) = senders.get_mut(owner.owner) {
+        if let Ok(mut sender) = senders.get_mut(owner.owner) {
             sender.send::<InventoryChannel>(status);
         }
     }

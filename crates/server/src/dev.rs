@@ -2,7 +2,8 @@
 //!
 //! Слушает только хозяина игры (своя игра, в том числе с друзьями через
 //! Steam). Выделенный сервер, запущенный с `--dev` ([`DevMode`]), слушает
-//! всех. Остальным отказывает (в лог).
+//! всех. Остальным отказывает (в лог). Проверочные клавиши F6–F10 идут сюда
+//! же и проверяются так же.
 
 use bevy::prelude::*;
 use lightyear::connection::host::HostClient;
@@ -13,9 +14,10 @@ use shared::inventory::{Bags, Inventory, ItemCatalog};
 use shared::seat::Seated;
 use shared::terrain::Terrain;
 use shared::vehicle::{self, Vehicle, VehicleState};
-use shared::zombie;
+use shared::zombie::{self, ZombieBody};
 use shared::{Facing, Player, SimPosition};
 
+use crate::inventory::give_test_items;
 use crate::{NextZombieId, place_vehicle, place_zombies};
 
 /// Как далеко перед игроком ставить зомби и машину, м.
@@ -28,9 +30,18 @@ pub struct DevPlugin;
 
 impl Plugin for DevPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, handle_requests.before(crate::inventory::SendInventory));
+        app.add_systems(
+            Update,
+            handle_requests
+                .in_set(DevSystems)
+                .before(crate::inventory::SendInventory),
+        );
     }
 }
+
+/// Просьбы меню разработчика (после них зомби уже стоят или убраны).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DevSystems;
 
 #[allow(clippy::too_many_arguments)]
 fn handle_requests(
@@ -40,6 +51,7 @@ fn handle_requests(
         With<Player>,
     >,
     vehicles: Query<&VehicleState, With<Vehicle>>,
+    zombies: Query<Entity, With<ZombieBody>>,
     hosts: Query<&RemoteId, (With<ClientOf>, With<HostClient>)>,
     catalog: Res<ItemCatalog>,
     terrain: Option<Res<Terrain>>,
@@ -107,9 +119,51 @@ fn handle_requests(
                         .unwrap_or(at + ahead * VEHICLE_AHEAD);
                     place_vehicle(&mut commands, terrain, interpolate, spot, yaw);
                 }
+                DevRequest::SetZombieCount { count } => {
+                    set_zombie_count(
+                        &mut commands,
+                        &zombies,
+                        &mut next_id,
+                        terrain.as_deref(),
+                        &mut seed,
+                        at,
+                        count as usize,
+                    );
+                }
+                DevRequest::GiveTestKit => {
+                    give_test_items(&mut inv, &catalog);
+                    info!("Меню разработчика: пробный набор");
+                }
             }
         }
     }
+}
+
+/// Нагрузочная проверка: довести число зомби на карте до `wanted`. Новые
+/// встают в круг вокруг `center`, круг тем шире, чем больше зомби (см.
+/// [`zombie::crowd_radius`]). Лишние удаляются.
+fn set_zombie_count(
+    commands: &mut Commands,
+    zombies: &Query<Entity, With<ZombieBody>>,
+    next_id: &mut NextZombieId,
+    terrain: Option<&Terrain>,
+    seed: &mut u64,
+    center: Vec2,
+    wanted: usize,
+) {
+    let existing: Vec<Entity> = zombies.iter().collect();
+    if existing.len() >= wanted {
+        for entity in &existing[wanted..] {
+            commands.entity(*entity).despawn();
+        }
+        info!("Зомби: убрано {}, осталось {wanted}", existing.len() - wanted);
+        return;
+    }
+    let radius = zombie::crowd_radius(wanted as u32);
+    *seed += 1;
+    let new = wanted - existing.len();
+    place_zombies(commands, &mut zombie::Rng(*seed), next_id, terrain, center, radius, new, None);
+    info!("Зомби: поставлено {new}, всего {wanted}, круг радиусом {radius:.0} м");
 }
 
 /// Положить вещь в инвентарь. Возвращает, сколько не влезло.

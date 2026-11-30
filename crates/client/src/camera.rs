@@ -17,12 +17,10 @@ use avian3d::prelude::{SpatialQuery, SpatialQueryFilter};
 use shared::physics::GameLayer;
 use shared::terrain::Terrain;
 
-use crate::net::GameState;
 use crate::player::LocalPlayer;
 use shared::seat::Seated;
 use shared::vehicle::{Vehicle, VehicleState};
 use crate::settings::{Control, Settings};
-use crate::ui::Screen;
 
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CameraMode {
@@ -148,22 +146,14 @@ fn switch_mode(
     }
 }
 
-/// Курсор спрятан и захвачен только в игре, без меню и инвентаря, в виде из-за спины.
+/// Курсор спрятан и захвачен только в игре, без меню и окон, в виде из-за спины.
 fn grab_cursor(
     mode: Res<CameraMode>,
-    screen: Res<Screen>,
-    state: Res<State<GameState>>,
-    inventory: Res<crate::inventory::InventoryOpen>,
-    dev_menu: Res<crate::dev_menu::DevMenuOpen>,
+    focus: crate::focus::Focus,
     window: Single<&Window>,
     mut cursor: Single<&mut CursorOptions>,
 ) {
-    let lock = *mode == CameraMode::ThirdPerson
-        && *screen == Screen::None
-        && !inventory.0
-        && !dev_menu.0
-        && *state.get() == GameState::InGame
-        && window.focused;
+    let lock = *mode == CameraMode::ThirdPerson && focus.playing() && window.focused;
     let grab_mode = if lock {
         CursorGrabMode::Locked
     } else {

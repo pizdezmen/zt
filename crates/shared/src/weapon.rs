@@ -215,8 +215,8 @@ pub struct WeaponStatus {
     pub reload_left: f32,
 }
 
-/// Своё последнее [`WeaponStatus`] у клиента. В одиночной игре сервер
-/// кладёт его сюда напрямую, как инвентарь.
+/// Своё последнее [`WeaponStatus`] у клиента (и в одиночной игре тоже
+/// приходит сообщением).
 #[derive(Resource, Default, Debug)]
 pub struct MyWeaponStatus(pub Option<WeaponStatus>);
 

@@ -6,7 +6,9 @@ use bevy::ui::RelativeCursorPosition;
 use shared::inventory::{EquipSlot, HOTBAR_SLOTS, Inventory, ItemCatalog, ItemStack, Section, SlotRef};
 use shared::inventory_net::MyInventory;
 
-use super::{Drag, InventoryOpen, LEFT_SLOTS, RIGHT_SLOTS, SlotNode, stack_at};
+use crate::focus::Panel;
+
+use super::{Drag, LEFT_SLOTS, RIGHT_SLOTS, SlotNode, stack_at};
 use crate::ui::UiFont;
 
 const DIM_BG: Color = Color::srgba(0.0, 0.0, 0.0, 0.35);
@@ -44,8 +46,8 @@ type Built = Or<(With<InvRoot>, With<Ghost>)>;
 #[derive(Component)]
 pub(super) struct Ghost;
 
-pub(super) fn needs_rebuild(open: Res<InventoryOpen>, mine: Res<MyInventory>, drag: Res<Drag>) -> bool {
-    open.is_changed() || mine.is_changed() || drag.is_changed()
+pub(super) fn needs_rebuild(panel: Res<Panel>, mine: Res<MyInventory>, drag: Res<Drag>) -> bool {
+    panel.is_changed() || mine.is_changed() || drag.is_changed()
 }
 
 struct Ctx<'a> {
@@ -58,7 +60,7 @@ struct Ctx<'a> {
 pub(super) fn rebuild(
     mut commands: Commands,
     roots: Query<Entity, Built>,
-    open: Res<InventoryOpen>,
+    panel: Res<Panel>,
     mine: Res<MyInventory>,
     drag: Res<Drag>,
     font: Res<UiFont>,
@@ -67,7 +69,7 @@ pub(super) fn rebuild(
     for root in &roots {
         commands.entity(root).despawn();
     }
-    if !open.0 {
+    if *panel != Panel::Inventory {
         return;
     }
     let empty = Inventory::default();
