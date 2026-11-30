@@ -41,7 +41,7 @@ IP и настройка роутера не нужны: Steam соединяе�
 
 ### Переносимая версия (папка с игрой)
 
-`powershell -ExecutionPolicy Bypass -File tools\package.ps1` собирает папку `dist\ZT` и архив `dist\ZT.zip`: `game.exe`, `steam_api64.dll` и из `assets` только то, что игра грузит (шрифты, `player.glb`, `zombies.glb`; архивы и прочие файлы из `assets` не попадают). Папку можно скопировать на любой компьютер с Windows и запустить `game.exe`, Rust там не нужен. Миры (`saves/`) и `settings.ron` у собранной игры лежат рядом с exe, поэтому папку можно переносить целиком вместе с мирами. Скрипт в конце запускает игру из папки на 20 секунд и проверяет лог (`-NoCheck` пропускает это, `-NoZip` не делает архив). Собирает в свою папку `target\dist-build` (первый раз долго), библиотека C++ зашита в exe, отдельно ставить Visual C++ Redistributable не надо.
+`powershell -ExecutionPolicy Bypass -File tools\package.ps1` собирает папку `dist\ZT` и архив `dist\ZT.zip`: `game.exe`, `steam_api64.dll` и из `assets` только то, что игра грузит (шрифты, `player.glb`, `zombies.glb`, `car.glb`; архивы и прочие файлы из `assets` не попадают). Папку можно скопировать на любой компьютер с Windows и запустить `game.exe`, Rust там не нужен. Миры (`saves/`) и `settings.ron` у собранной игры лежат рядом с exe, поэтому папку можно переносить целиком вместе с мирами. Скрипт в конце запускает игру из папки на 20 секунд и проверяет лог (`-NoCheck` пропускает это, `-NoZip` не делает архив). Собирает в свою папку `target\dist-build` (первый раз долго), библиотека C++ зашита в exe, отдельно ставить Visual C++ Redistributable не надо.
 
 Свой персонаж у клиента предсказывается (двигается сразу, сервер потом сверяет, при расхождении откат), чужие плавно интерполируются по пакетам с сервера.
 
@@ -64,6 +64,16 @@ blender --background --python tools/convert_mixamo.py -- mixamo assets/character
 Имя анимации = имя файла: `Crouched Walking.fbx` → `crouched_walking`.
 
 Высоту прыжка даёт физика, поэтому из клипов `jumping` и `running_jump` подъём тела убран (это делает `tools/jumps_in_place.py`, `convert_mixamo.py` вызывает его сам). Если `player.glb` собран раньше, достаточно один раз: `python tools/jumps_in_place.py assets/characters/player.glb`.
+
+### Машина
+
+Модель машины (легковая SM_Veh_Car_Medium_01 из платного набора Synty POLYGON Apocalypse) в репозиторий тоже не кладём. Собрать `car.glb` прямо из `.unitypackage` набора, распаковывать не нужно:
+
+```
+python tools/convert_synty_car.py "assets/POLYGON - Apocalypse Pack v1.09" assets/vehicles/car.glb
+```
+
+Без `car.glb` игра запускается, машина тогда коробка. Размеры кузова, колёс и мест в `crates/shared/src/vehicle.rs` сняты с этой модели (скрипт печатает их в конце).
 
 ## Физика
 
