@@ -246,23 +246,28 @@ fn build_tiles(mut tiles: ResMut<MapTiles>, me: Option<Single<&Transform, With<L
 
 /// Рисует квадрат карты: трава, озёра, реки, дороги, дома.
 fn draw_tile(terrain: &TerrainData, plan: &WorldPlan, key: IVec2) -> Vec<[u8; 3]> {
-    let origin = key.as_vec2() * TILE_M;
+    draw_area(terrain, plan, key.as_vec2() * TILE_M, M_PER_PX, TILE_PX)
+}
+
+/// Рисует квадрат мира со стороной `side` пикселей по `m` метров, левый
+/// верхний угол (наименьшие X, Z) в `origin`. Нужен и миникарте, и карте мира.
+pub(crate) fn draw_area(terrain: &TerrainData, plan: &WorldPlan, origin: Vec2, m: f32, side: usize) -> Vec<[u8; 3]> {
     let half = terrain.half_size();
-    let mut px = vec![[0.0f32; 3]; TILE_PX * TILE_PX];
-    for j in 0..TILE_PX {
-        for i in 0..TILE_PX {
-            let x = origin.x + (i as f32 + 0.5) * M_PER_PX;
-            let z = origin.y + (j as f32 + 0.5) * M_PER_PX;
-            px[j * TILE_PX + i] = if x.abs() > half || z.abs() > half {
+    let mut px = vec![[0.0f32; 3]; side * side];
+    for j in 0..side {
+        for i in 0..side {
+            let x = origin.x + (i as f32 + 0.5) * m;
+            let z = origin.y + (j as f32 + 0.5) * m;
+            px[j * side + i] = if x.abs() > half || z.abs() > half {
                 OUTSIDE.map(|c| c as f32 / 255.0)
             } else {
                 terrain.grass_color(x, z).map(|c| c * 0.9)
             };
         }
     }
-    let mut canvas = Canvas { origin, px };
+    let mut canvas = Canvas { origin, px, m, side };
     let tile_min = origin;
-    let tile_max = origin + TILE_M;
+    let tile_max = origin + (side as f32 * m);
     let touches = |lo: Vec2, hi: Vec2| lo.x <= tile_max.x && hi.x >= tile_min.x && lo.y <= tile_max.y && hi.y >= tile_min.y;
 
     // Озёра: клетки сетки рельефа.
@@ -282,7 +287,7 @@ fn draw_tile(terrain: &TerrainData, plan: &WorldPlan, key: IVec2) -> Vec<[u8; 3]
     for river in &plan.rivers {
         for w in river.windows(2) {
             let (a, b) = (Vec2::new(w[0].x, w[0].z), Vec2::new(w[1].x, w[1].z));
-            let r = w[0].width.max(w[1].width).max(M_PER_PX) / 2.0;
+            let r = w[0].width.max(w[1].width).max(m) / 2.0;
             if touches(a.min(b) - r, a.max(b) + r) {
                 canvas.capsule(a, b, r, WATER);
             }
@@ -292,7 +297,7 @@ fn draw_tile(terrain: &TerrainData, plan: &WorldPlan, key: IVec2) -> Vec<[u8; 3]
     let mut roads: Vec<_> = plan.roads.iter().collect();
     roads.sort_by(|a, b| a.kind.width().total_cmp(&b.kind.width()));
     for road in roads {
-        let r = road.kind.width().max(M_PER_PX * 1.5) / 2.0;
+        let r = road.kind.width().max(m * 1.5) / 2.0;
         for w in road.points.windows(2) {
             let (a, b) = (Vec2::from(w[0]), Vec2::from(w[1]));
             if touches(a.min(b) - r, a.max(b) + r) {
@@ -316,20 +321,23 @@ fn draw_tile(terrain: &TerrainData, plan: &WorldPlan, key: IVec2) -> Vec<[u8; 3]
 struct Canvas {
     origin: Vec2,
     px: Vec<[f32; 3]>,
+    /// Метров на пиксель и пикселей по стороне.
+    m: f32,
+    side: usize,
 }
 
 impl Canvas {
     /// Пиксели, которые задевает прямоугольник мира, с центрами пикселей.
     fn each(&mut self, lo: Vec2, hi: Vec2, mut f: impl FnMut(Vec2, &mut [f32; 3])) {
-        let a = ((lo - self.origin) / M_PER_PX).floor().as_ivec2().max(IVec2::ZERO);
-        let b = ((hi - self.origin) / M_PER_PX)
+        let a = ((lo - self.origin) / self.m).floor().as_ivec2().max(IVec2::ZERO);
+        let b = ((hi - self.origin) / self.m)
             .ceil()
             .as_ivec2()
-            .min(IVec2::splat(TILE_PX as i32 - 1));
+            .min(IVec2::splat(self.side as i32 - 1));
         for j in a.y..=b.y {
             for i in a.x..=b.x {
-                let p = self.origin + (Vec2::new(i as f32, j as f32) + 0.5) * M_PER_PX;
-                f(p, &mut self.px[j as usize * TILE_PX + i as usize]);
+                let p = self.origin + (Vec2::new(i as f32, j as f32) + 0.5) * self.m;
+                f(p, &mut self.px[j as usize * self.side + i as usize]);
             }
         }
     }
@@ -346,10 +354,11 @@ impl Canvas {
     fn capsule(&mut self, a: Vec2, b: Vec2, r: f32, color: [f32; 3]) {
         let ab = b - a;
         let len2 = ab.length_squared().max(1e-6);
-        self.each(a.min(b) - r - M_PER_PX, a.max(b) + r + M_PER_PX, |p, c| {
+        let m = self.m;
+        self.each(a.min(b) - r - m, a.max(b) + r + m, |p, c| {
             let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
             let d = p.distance(a + ab * t);
-            let cover = ((r - d) / M_PER_PX + 0.5).clamp(0.0, 1.0);
+            let cover = ((r - d) / m + 0.5).clamp(0.0, 1.0);
             if cover > 0.0 {
                 *c = mix(*c, color, cover);
             }
@@ -359,13 +368,14 @@ impl Canvas {
     /// Дом: светлый прямоугольник с тёмной каймой.
     fn house(&mut self, house: &worldgen::plan::PlanHouse) {
         let (cx, cz) = house.center();
-        let r = house.radius() + M_PER_PX;
+        let r = house.radius() + self.m;
         let c0 = Vec2::new(cx, cz);
+        let m = self.m;
         self.each(c0 - r, c0 + r, |p, c| {
             let (u, v) = house.to_local(p.x, p.y);
             let inside = (u.min(house.width - u)).min(v.min(house.depth - v));
             if inside >= 0.0 {
-                *c = if inside < M_PER_PX * 0.8 { HOUSE_EDGE } else { HOUSE };
+                *c = if inside < m * 0.8 && m <= 2.5 { HOUSE_EDGE } else { HOUSE };
             }
         });
     }
@@ -513,7 +523,7 @@ fn arrow(data: &mut [u8], c: Vec2, dir: Vec2, size: f32) {
 }
 
 /// Расстояние со знаком от точки до треугольника (внутри меньше нуля).
-fn tri_dist(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> f32 {
+pub(crate) fn tri_dist(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> f32 {
     let edge = |a: Vec2, b: Vec2| {
         let e = b - a;
         let t = ((p - a).dot(e) / e.length_squared()).clamp(0.0, 1.0);

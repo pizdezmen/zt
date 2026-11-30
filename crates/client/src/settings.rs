@@ -149,6 +149,7 @@ pub enum Control {
     Reload,
     Aim,
     DevMenu,
+    WorldMap,
     /// Быстрые слоты 1–9.
     Slot1,
     Slot2,
@@ -162,7 +163,7 @@ pub enum Control {
 }
 
 impl Control {
-    pub const ALL: [Control; 33] = [
+    pub const ALL: [Control; 34] = [
         Control::Forward,
         Control::Back,
         Control::Left,
@@ -187,6 +188,7 @@ impl Control {
         Control::Reload,
         Control::Aim,
         Control::DevMenu,
+        Control::WorldMap,
         Control::Slot1,
         Control::Slot2,
         Control::Slot3,
@@ -237,6 +239,7 @@ impl Control {
             Control::Reload => "Перезарядка",
             Control::Aim => "Прицелиться",
             Control::DevMenu => "Меню разработчика",
+            Control::WorldMap => "Карта мира",
             Control::Slot1 => "Быстрый слот 1",
             Control::Slot2 => "Быстрый слот 2",
             Control::Slot3 => "Быстрый слот 3",
@@ -309,6 +312,7 @@ impl Default for Bindings {
                     Control::Reload => [key(KeyCode::KeyR), None],
                     Control::Aim => [Some(Mouse(MouseButton::Right)), None],
                     Control::DevMenu => [key(KeyCode::F1), None],
+                    Control::WorldMap => [key(KeyCode::KeyM), None],
                     Control::Slot1 => [key(KeyCode::Digit1), None],
                     Control::Slot2 => [key(KeyCode::Digit2), None],
                     Control::Slot3 => [key(KeyCode::Digit3), None],
