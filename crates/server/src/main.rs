@@ -28,7 +28,9 @@ fn main() {
         log_perf.run_if(resource_changed::<shared::perf::PerfReport>),
     );
 
-    let terrain = world::load_or_create(&world::WorldArgs::from_env());
+    let args = world::WorldArgs::from_env();
+    let terrain = world::load_or_create(&args);
+    app.insert_resource(server::inventory::PlayerSaves::for_world(&args.name));
     insert_terrain(app.world_mut(), terrain);
     spawn_network_server(app.world_mut(), port);
     info!("Сервер слушает UDP-порт {port}");

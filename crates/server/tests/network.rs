@@ -485,3 +485,99 @@ fn client_drives_car() {
         .0;
     assert!(on_client.distance(feet) < 0.5, "у клиента игрок не там: {on_client} / {feet}");
 }
+
+const INVENTORY_PORT: u16 = 5920;
+
+/// Свой инвентарь клиента (то, что прислал сервер).
+fn my_inventory(client: &App) -> Option<inventory::Inventory> {
+    client.world().resource::<inventory_net::MyInventory>().0.clone()
+}
+
+fn server_inventory(server: &mut App) -> inventory::Inventory {
+    server
+        .world_mut()
+        .query_filtered::<&inventory::Inventory, With<Player>>()
+        .single(server.world())
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn inventory_goes_through_server() {
+    use inventory::{Bags, EquipSlot, ItemCatalog, ItemStack, Section, SlotRef};
+    use inventory_net::{InventoryChannel, InventoryRequest, Outfit};
+
+    let mut server = server_app_on(INVENTORY_PORT);
+    let mut client = client_app_on(INVENTORY_PORT);
+    run_both(&mut server, &mut client, Duration::from_secs(2));
+
+    // Вход: пустой инвентарь уже у клиента.
+    assert_eq!(my_inventory(&client), Some(inventory::Inventory::default()));
+
+    // Сервер выдаёт рюкзак, бинты и ботинки.
+    let c = ItemCatalog::builtin();
+    let bandage = c.by_key("bandage").unwrap().id;
+    let boots = c.by_key("boots").unwrap();
+    {
+        let mut q = server
+            .world_mut()
+            .query_filtered::<&mut inventory::Inventory, With<Player>>();
+        let mut inv = q.single_mut(server.world_mut()).unwrap();
+        inv.equipment[EquipSlot::Back.index()] =
+            Some(ItemStack::new(c.by_key("backpack_hiking").unwrap(), 1));
+        inv.hotbar[0] = Some(ItemStack::new(boots, 1));
+        Bags::new(&mut inv, None).add(&c, bandage, 7).unwrap();
+    }
+    run_both(&mut server, &mut client, Duration::from_millis(500));
+    assert_eq!(my_inventory(&client).as_ref(), Some(&server_inventory(&mut server)));
+
+    // Клиент просит: 3 бинта в быстрый слот 2, ботинки на ноги, ботинки на
+    // голову (сервер откажет) и выбрать слот 2.
+    let requests = [
+        InventoryRequest::Move {
+            from: SlotRef::new(Section::Backpack, 0),
+            to: SlotRef::new(Section::Hotbar, 2),
+            count: 3,
+        },
+        InventoryRequest::Move {
+            from: SlotRef::new(Section::Hotbar, 0),
+            to: SlotRef::new(Section::Equipment, EquipSlot::Feet as u16),
+            count: 1,
+        },
+        InventoryRequest::Move {
+            from: SlotRef::new(Section::Equipment, EquipSlot::Feet as u16),
+            to: SlotRef::new(Section::Equipment, EquipSlot::Head as u16),
+            count: 1,
+        },
+        InventoryRequest::Select(2),
+    ];
+    {
+        let mut q = client
+            .world_mut()
+            .query_filtered::<&mut MessageSender<InventoryRequest>, With<Client>>();
+        let mut sender = q.single_mut(client.world_mut()).unwrap();
+        for r in requests {
+            sender.send::<InventoryChannel>(r);
+        }
+    }
+    run_both(&mut server, &mut client, Duration::from_millis(500));
+
+    let inv = server_inventory(&mut server);
+    assert_eq!(inv.backpack()[0].as_ref().unwrap().count, 4);
+    assert_eq!(inv.hotbar[2].as_ref().unwrap().count, 3);
+    assert_eq!(inv.equipped(EquipSlot::Feet).unwrap().item, boots.id);
+    assert!(inv.equipped(EquipSlot::Head).is_none());
+    assert_eq!(inv.selected, 2);
+    assert_eq!(my_inventory(&client), Some(inv));
+
+    // Остальные видят одежду и вещь в руках (у клиента это его персонаж).
+    let outfit = client
+        .world_mut()
+        .query_filtered::<&Outfit, With<Player>>()
+        .iter(client.world())
+        .next()
+        .cloned()
+        .expect("одежда не дошла до клиента");
+    assert_eq!(outfit.worn(EquipSlot::Feet), Some(boots.id));
+    assert_eq!(outfit.in_hands, Some(bandage));
+}

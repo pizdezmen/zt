@@ -168,7 +168,9 @@ pub struct ItemStack {
     pub item: ItemId,
     pub count: u16,
     /// Ячейки внутри предмета (у рюкзака). У остальных пусто.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Поле пишется всегда: по сети идёт формат без имён полей, и
+    /// пропущенное поле сдвинуло бы всё, что идёт после него.
+    #[serde(default)]
     pub cells: Vec<Slot>,
 }
 

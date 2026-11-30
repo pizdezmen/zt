@@ -42,6 +42,9 @@ impl Plugin for ProtocolPlugin {
         // Зомби для нагрузочной проверки (см. `zombie`).
         crate::zombie::register(app);
 
+        // Инвентарь (см. `inventory_net`).
+        crate::inventory_net::register(app);
+
         app.component::<Player>().replicate();
         // Машины (см. `vehicle`): у водителя предсказываются, у остальных
         // интерполируются. Кто где сидит, решает сервер.
