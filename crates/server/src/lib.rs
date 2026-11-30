@@ -15,6 +15,7 @@ pub mod saves;
 pub mod weapon;
 pub mod world;
 pub mod zombie_brain;
+pub mod zombie_nav;
 pub mod zombie_net;
 
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -30,9 +31,8 @@ use lightyear::prelude::*;
 use shared::perf::{Part, PerfChannel, PerfReport};
 use shared::terrain::{PIECE_SIZE, Plan, Terrain, TerrainChannel, TerrainPiece, pack_world};
 use shared::inventory_net::Outfit;
-use shared::needs::{Needs, Stamina};
-use shared::player_health::PlayerHealth;
-use shared::vehicle::{self, HandledUse, Vehicle, VehicleState};
+use shared::needs::Stamina;
+use shared::vehicle::{self, HandledUse, Vehicle, VehicleKind, VehicleState};
 use shared::zombie::{self, ZombieBody};
 use shared::{Facing, PRIVATE_KEY, PROTOCOL_ID, Player, SimPosition};
 
@@ -231,6 +231,8 @@ fn on_connected(
     let save_key = saves::SaveKey::of(client_id, is_host);
     let saved = saves::starting_player(saves.as_deref(), &save_key);
     let inv = saved.inventory;
+    // Здоровье, сытость, вода и травмы: как ушёл. Нет в файле: всё полное.
+    let vitals = saved.vitals.unwrap_or_default();
     let (position, facing) = match saved.place {
         // Был здесь раньше: туда же, где ушёл (не ниже земли и не за краем).
         Some(place) => {
@@ -258,9 +260,7 @@ fn on_connected(
             SimPosition(position),
             facing,
             HandledUse::default(),
-            Stamina::default(),
-            Needs::default(),
-            PlayerHealth::default(),
+            (Stamina::default(), vitals.needs(), vitals.health(), vitals.injuries),
             Outfit::of(&inv),
             inv,
             save_key,
@@ -346,48 +346,58 @@ fn spawn_car(
     // Мир уже сохранялся: машины там, где их оставили.
     if let Some(saved) = saved.filter(|s| !s.0.is_empty()) {
         for car in &saved.0 {
-            place_vehicle_at(&mut commands, interpolate.clone(), car.position, car.rotation);
+            place_vehicle_at(&mut commands, interpolate.clone(), car.kind, car.position, car.rotation);
         }
         return;
     }
     let spawn = plan.as_ref().map_or(Vec2::ZERO, |p| Vec2::new(p.spawn.0, p.spawn.1));
     // Перёд машины смотрит в +X.
-    place_vehicle(&mut commands, &terrain, interpolate, spawn + CAR_SPOT, -core::f32::consts::FRAC_PI_2);
+    place_vehicle(
+        &mut commands,
+        &terrain,
+        interpolate,
+        VehicleKind::CarMedium,
+        spawn + CAR_SPOT,
+        -core::f32::consts::FRAC_PI_2,
+    );
 }
 
-/// Поставить машину в точку (X, Z) на земле, повернув на `yaw` вокруг
+/// Поставить машину вида `kind` в точку (X, Z) на земле, повернув на `yaw` вокруг
 /// вертикали (при `yaw` = 0 перёд машины смотрит в −Z). `interpolate`: кому машину интерполировать (всем, кроме хозяина
 /// одиночной игры, который видит машину сервера напрямую).
 pub fn place_vehicle(
     commands: &mut Commands,
     terrain: &Terrain,
     interpolate: NetworkTarget,
+    kind: VehicleKind,
     spot: Vec2,
     yaw: f32,
 ) -> Entity {
     let spot = terrain.clamp_to_map(spot);
-    // Чуть выше, чем стоит на колёсах (центр кузова ~1.2 м над землёй): падает на подвеску.
-    let position = Vec3::new(spot.x, terrain.height(spot.x, spot.y) + 1.4, spot.y);
-    place_vehicle_at(commands, interpolate, position, Quat::from_rotation_y(yaw))
+    // Чуть выше, чем стоит на колёсах: падает на подвеску.
+    let lift = kind.spec().ride_height() + 0.2;
+    let position = Vec3::new(spot.x, terrain.height(spot.x, spot.y) + lift, spot.y);
+    place_vehicle_at(commands, interpolate, kind, position, Quat::from_rotation_y(yaw))
 }
 
-/// Поставить машину ровно сюда (центр кузова) и так повёрнутой. Например,
-/// там, где её оставили в прошлый раз.
+/// Поставить машину вида `kind` ровно сюда (центр кузова) и так повёрнутой.
+/// Например, там, где её оставили в прошлый раз.
 pub fn place_vehicle_at(
     commands: &mut Commands,
     interpolate: NetworkTarget,
+    kind: VehicleKind,
     position: Vec3,
     rotation: Quat,
 ) -> Entity {
     let entity = commands
         .spawn((
             Name::new("Vehicle"),
-            Vehicle,
+            Vehicle::new(kind),
             VehicleState::parked(position, rotation),
             Replicate::to_clients(NetworkTarget::All),
             InterpolationTarget::to_clients(interpolate),
         ))
         .id();
-    info!("Машина {entity:?} стоит в {position}");
+    info!("Машина {entity:?} ({}) стоит в {position}", kind.spec().name);
     entity
 }

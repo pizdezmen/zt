@@ -262,7 +262,7 @@ fn wake_and_sleep(
     population: Option<ResMut<Population>>,
     kills: Res<ZombieKills>,
     players: Query<(&SimPosition, Option<&Seated>), With<Player>>,
-    vehicles: Query<&VehicleState, With<Vehicle>>,
+    vehicles: Query<(&Vehicle, &VehicleState)>,
     residents: Query<(Entity, &ZombieBody, &SimPosition, &Facing, &Health, &Resident)>,
     mut commands: Commands,
 ) {
