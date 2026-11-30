@@ -14,5 +14,6 @@ pub mod plan;
 pub mod relief;
 pub mod roads;
 pub mod settlements;
+pub mod special;
 pub mod terrain;
 pub mod town;

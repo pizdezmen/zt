@@ -57,11 +57,15 @@ fn color(kind: BlockKind) -> [f32; 4] {
         BlockKind::Wall => [0.80, 0.76, 0.68],
         BlockKind::Roof => [0.36, 0.33, 0.31],
         BlockKind::Furniture(k) => shared::houses::furniture_def(k).map_or([1.0, 0.0, 1.0], |d| [d.color.0, d.color.1, d.color.2]),
-        BlockKind::Foundation | BlockKind::Ramp => [0.50, 0.49, 0.47],
+        BlockKind::Foundation | BlockKind::Ramp | BlockKind::Stairs => [0.50, 0.49, 0.47],
         BlockKind::Floor(room) => match room {
             RoomKind::Kitchen => [0.62, 0.60, 0.55],
             RoomKind::Bathroom => [0.58, 0.66, 0.70],
             RoomKind::Hall => [0.48, 0.40, 0.32],
+            RoomKind::Storage | RoomKind::Backroom | RoomKind::Stairs => [0.52, 0.52, 0.50],
+            RoomKind::Grocery | RoomKind::Pharmacy | RoomKind::Clothing | RoomKind::Hardware | RoomKind::Office => {
+                [0.70, 0.68, 0.62]
+            }
             _ => [0.55, 0.42, 0.30],
         },
     };
@@ -158,7 +162,15 @@ fn stream_house_meshes(
     wanted.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     for &(_, i) in wanted.iter().take(MAX_BUILD_PER_FRAME) {
         let house = &plan.houses[i as usize];
-        let mesh = house_mesh(&house_blocks(house, &terrain));
+        // Марши лестниц рисуются ступенями.
+        let blocks: Vec<Block> = house_blocks(house, &terrain)
+            .into_iter()
+            .flat_map(|b| match b.kind {
+                BlockKind::Stairs => shared::houses::stair_steps(&b),
+                _ => vec![b],
+            })
+            .collect();
+        let mesh = house_mesh(&blocks);
         let e = commands
             .spawn((
                 Name::new("House"),

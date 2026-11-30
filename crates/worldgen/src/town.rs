@@ -9,10 +9,11 @@
 //!
 //! Квартал режется на два ряда участков, каждый ряд смотрит на свою улицу.
 //! На участке дом из [`crate::building`] фасадом к улице, если влезает;
-//! в центре города вместо домов места под магазины и многоэтажки, в
-//! промышленном районе под склады (это заготовки на потом, тут только место).
+//! в центре города вместо домов магазины и многоэтажки, в промышленном
+//! районе склады ([`crate::special`]).
 
-use crate::building::generate_house;
+use crate::building::{CELL, generate_house};
+use crate::special::{BuildingKind, ShopKind, pick_size};
 use crate::hydro::{Hydro, Stream};
 use crate::noise::{hash2, mix};
 use crate::settlements::{Settlement, SettlementKind};
@@ -76,10 +77,12 @@ pub enum Lot {
         seed: u64,
         footprint: [P; 4],
     },
-    /// Место под особое здание (заготовка на потом).
-    Shop([P; 4]),
-    Apartments([P; 4]),
-    Warehouse([P; 4]),
+    /// Особое здание ([`crate::special`]): магазин, склад, многоэтажка.
+    Special {
+        kind: BuildingKind,
+        seed: u64,
+        footprint: [P; 4],
+    },
 }
 
 /// Участок: четыре угла (перед слева, перед справа, зад справа, зад слева;
@@ -317,7 +320,7 @@ pub fn plan_town(seed: u64, s: &Settlement, hydro: &Hydro) -> TownPlan {
                         [sq[3], sq[2], sq[1], sq[0]]
                     };
                     let id = (i * 1000 + j) * 4 + row as i64;
-                    let lot = make_lot(seed, district, &corners, id, k as i64, &|p: P| {
+                    let lot = make_lot(seed, kind, district, &corners, id, k as i64, &|p: P| {
                         hydro.is_water(hydro.index_at(p.0, p.1))
                     });
                     plots.push(Plot {
@@ -367,7 +370,7 @@ pub fn plan_town(seed: u64, s: &Settlement, hydro: &Hydro) -> TownPlan {
                         p(fl, off + depth),
                     ];
                     let id = (i * 1000 + 999) * 4 + if side > 0.0 { 2 } else { 3 };
-                    let lot = make_lot(seed, District::Rural, &corners, id, k as i64, &water);
+                    let lot = make_lot(seed, kind, District::Rural, &corners, id, k as i64, &water);
                     plots.push(Plot {
                         corners,
                         district: District::Rural,
@@ -420,6 +423,7 @@ fn place_rect(c: &[P; 4], w: f32, d: f32, front: f32) -> Option<[P; 4]> {
 
 fn make_lot(
     seed: u64,
+    town: SettlementKind,
     district: District,
     c: &[P; 4],
     id: i64,
@@ -432,12 +436,42 @@ fn make_lot(
     let r = roll(seed, id, k);
     let fw = len(c[0], c[1]).min(len(c[3], c[2]));
     let depth = len(c[0], c[3]).min(len(c[1], c[2]));
-    let fill =
-        |front: f32, share: f32| place_rect(c, fw - 4.0, (depth - front - 3.0) * share, front);
+    // Особое здание: размер по месту на участке (с отступом `front` от
+    // улицы и не глубже доли `share` участка), прямоугольник по размеру.
+    let special = |kind: BuildingKind, front: f32, share: f32| {
+        let bseed = hash2(seed ^ 0x5BEC, id, k);
+        let max_w = ((fw - 4.0) / CELL).floor().max(0.0) as u32;
+        let max_d = (((depth - front - 3.0) * share) / CELL).floor().max(0.0) as u32;
+        let (w, d) = pick_size(kind, bseed, max_w, max_d)?;
+        let footprint = place_rect(c, w as f32 * CELL, d as f32 * CELL, front)?;
+        (!footprint.iter().any(|&p| wet(p))).then_some(Lot::Special {
+            kind,
+            seed: bseed,
+            footprint,
+        })
+    };
+    // Вид магазина и этажность по второму броску.
+    let r2 = roll(seed ^ 0x5407, id, k);
+    let shop = match r2 {
+        x if x < 0.4 => ShopKind::Grocery,
+        x if x < 0.6 => ShopKind::Pharmacy,
+        x if x < 0.8 => ShopKind::Clothing,
+        _ => ShopKind::Hardware,
+    };
+    let floors = match town {
+        SettlementKind::City => 4 + (r2 < 0.5) as u8,
+        _ => 3 + (r2 < 0.5) as u8,
+    };
     match district {
-        District::Center if r < 0.55 => fill(1.0, 0.6).map_or(Lot::Empty, Lot::Shop),
-        District::Center => fill(4.0, 0.7).map_or(Lot::Empty, Lot::Apartments),
-        District::Industrial if r < 0.85 => fill(8.0, 0.75).map_or(Lot::Empty, Lot::Warehouse),
+        District::Center if r < 0.55 => {
+            special(BuildingKind::Shop(shop), 1.0, 0.6).unwrap_or(Lot::Empty)
+        }
+        District::Center => {
+            special(BuildingKind::Apartments { floors }, 4.0, 0.7).unwrap_or(Lot::Empty)
+        }
+        District::Industrial if r < 0.85 => {
+            special(BuildingKind::Warehouse, 8.0, 0.75).unwrap_or(Lot::Empty)
+        }
         District::Industrial => Lot::Empty,
         _ => {
             let empty = match district {
