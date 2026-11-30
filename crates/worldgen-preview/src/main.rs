@@ -27,7 +27,13 @@
 //!   трассы, светлые дороги, коричневые грунтовки, чёрные квадраты мосты;
 //! - `cover.png`: ПРЕДЛОЖЕНИЕ, что покрывает землю: тёмно-зелёный лес,
 //!   светло-зелёные луга, жёлтые поля, коричневая пашня, серо-зелёные
-//!   болота, серые скалы, розовато-серая застройка; поверх вода и дороги;
+//!   болота, серые скалы, розовато-серая застройка; поверх вода, дороги и
+//!   улицы поселений;
+//! - `town_city.png`, `town_town.png`, `town_village.png`, `town_hamlet.png`:
+//!   ПРЕДЛОЖЕНИЕ, по одному поселению каждой ступени изнутри: районы цветом
+//!   (бежевый центр, жёлтый жилой, зелёная окраина, серый склады, зелёный
+//!   сельский), улицы, участки, дома с комнатами (красная черта = вход),
+//!   места под магазины (рыжие), многоэтажки (сиреневые), склады (серые);
 //! - `report.txt`: настройки, высоты, размер файла рельефа, дома, время.
 
 use std::path::PathBuf;
@@ -37,6 +43,7 @@ mod canvas;
 mod houses;
 mod layers;
 mod map;
+mod town;
 
 use worldgen::building::{self, HousePlan};
 use worldgen::cover::{Cover, land_cover};
@@ -44,6 +51,7 @@ use worldgen::hydro::{Stream, generate_hydro};
 use worldgen::relief::{Landform, ReliefSettings, generate_varied};
 use worldgen::roads::{RoadClass, build_roads};
 use worldgen::settlements::{SettlementKind, place_settlements};
+use worldgen::town::{Lot, TownPlan, plan_town};
 use worldgen::terrain::{TerrainSettings, generate};
 
 use houses::{draw_houses, room_name};
@@ -163,7 +171,44 @@ fn main() {
     let mut cover_map = canvas::Canvas::new(cover_base, carved.half_size(), px);
     layers::draw_water(&mut cover_map, &hydro);
     layers::draw_roads(&mut cover_map, &net);
+    // Предложение: поселения изнутри. Улицы всех поселений на cover.png,
+    // по одному поселению каждой ступени крупно в town_*.png.
+    let started = Instant::now();
+    let town_plans: Vec<TownPlan> = towns.iter().map(|t| plan_town(args.seed, t, &hydro)).collect();
+    let town_time = started.elapsed();
+    for plan in &town_plans {
+        for st in &plan.streets {
+            cover_map.line(st.a, st.b, st.width.max(px), [150, 140, 135]);
+        }
+    }
     layers::draw_settlement_marks(&mut cover_map, &towns);
+    let mut town_images = Vec::new();
+    for kind in SettlementKind::ALL {
+        if let Some(plan) = town_plans.iter().find(|p| p.kind == kind) {
+            let (tpx, extent) = match kind {
+                SettlementKind::City => (1.0, 1800.0),
+                SettlementKind::Town => (0.5, 950.0),
+                SettlementKind::Village => (0.4, 620.0),
+                SettlementKind::Hamlet => (0.2, 260.0),
+            };
+            let name = format!("town_{}.png", town_file(kind));
+            town_images.push((name, town::draw_town(plan, &hydro, (extent / tpx) as u32, tpx)));
+        }
+    }
+    let lots = |f: fn(&Lot) -> bool| town_plans.iter().flat_map(|p| &p.plots).filter(|p| f(&p.lot)).count();
+    let town_report = format!(
+        "улиц {:.1} км, кварталов {}, участков {}, домов {}, мест под магазины {}, многоэтажки {}, склады {}, \
+         построено за {:.2} с",
+        town_plans.iter().flat_map(|p| &p.streets).map(|s| ((s.b.0 - s.a.0).powi(2) + (s.b.1 - s.a.1).powi(2)).sqrt()).sum::<f32>()
+            / 1000.0,
+        town_plans.iter().map(|p| p.blocks.len()).sum::<usize>(),
+        town_plans.iter().map(|p| p.plots.len()).sum::<usize>(),
+        lots(|l| matches!(l, Lot::House { .. })),
+        lots(|l| matches!(l, Lot::Shop(_))),
+        lots(|l| matches!(l, Lot::Apartments(_))),
+        lots(|l| matches!(l, Lot::Warehouse(_))),
+        town_time.as_secs_f32(),
+    );
     let cover_report: Vec<String> = Cover::ALL
         .iter()
         .map(|&k| {
@@ -220,6 +265,14 @@ fn main() {
         }
     }
 
+    for (name, img) in &town_images {
+        let path = args.out.join(name);
+        if let Err(e) = img.save(&path) {
+            eprintln!("не удалось записать {}: {e}", path.display());
+            std::process::exit(1);
+        }
+    }
+
     let started = Instant::now();
     let plans: Vec<HousePlan> = (0..args.houses as u64)
         .map(|i| building::generate_house(args.seed.wrapping_add(i)))
@@ -256,6 +309,7 @@ fn main() {
          Поселения (предложение, world.png): {}, расставлены за {:.2} с\n\
          Дороги (предложение, world.png): {roads_report}\n\
          Покрытие (предложение, cover.png): {}, посчитано за {:.2} с\n\
+         Поселения изнутри (предложение, town_*.png): {town_report}\n\
          Дома ({}):\n{house_report}",
         s.seed,
         s.size,
@@ -306,6 +360,15 @@ fn settlement_name(k: SettlementKind) -> &'static str {
         SettlementKind::Town => "городки",
         SettlementKind::Village => "сёла",
         SettlementKind::Hamlet => "хутора",
+    }
+}
+
+fn town_file(k: SettlementKind) -> &'static str {
+    match k {
+        SettlementKind::City => "city",
+        SettlementKind::Town => "town",
+        SettlementKind::Village => "village",
+        SettlementKind::Hamlet => "hamlet",
     }
 }
 
