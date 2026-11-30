@@ -10,6 +10,7 @@ pub mod changes;
 pub mod dev;
 pub mod inventory;
 pub mod needs;
+pub mod population;
 pub mod saves;
 pub mod weapon;
 pub mod world;
@@ -53,6 +54,7 @@ impl Plugin for GameServerPlugin {
                 dev::DevPlugin,
                 zombie_brain::ZombieBrainPlugin,
                 saves::SavesPlugin,
+                population::PopulationPlugin,
                 world_cars::WorldCarsPlugin,
             ))
             .add_observer(on_new_link)
