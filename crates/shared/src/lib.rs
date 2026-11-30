@@ -20,6 +20,7 @@ pub mod input;
 pub mod inventory;
 pub mod inventory_net;
 pub mod loot;
+pub mod melee;
 pub mod movement;
 pub mod needs;
 pub mod obstacle;
@@ -66,7 +67,8 @@ pub const DEFAULT_PORT: u16 = 5000;
 /// 11: травмы игрока (`injuries`).
 /// 12: мопед и мотоциклы (новые виды машин).
 /// 13: персонаж плывёт (`MotionState::swimming`).
-pub const PROTOCOL_ID: u64 = 13;
+/// 14: ближний бой (удары Swing, Chop, Stab).
+pub const PROTOCOL_ID: u64 = 14;
 /// Ключ для netcode. Пока подключение по IP без авторизации, ключ общий.
 /// Steam и настоящая авторизация будут позже.
 pub const PRIVATE_KEY: [u8; 32] = [0; 32];
