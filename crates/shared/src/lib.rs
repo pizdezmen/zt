@@ -23,6 +23,7 @@ pub mod movement;
 pub mod obstacle;
 pub mod perf;
 pub mod physics;
+pub mod player_health;
 pub mod protocol;
 pub mod seat;
 pub mod terrain;

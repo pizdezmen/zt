@@ -16,6 +16,7 @@ mod animation;
 mod camera;
 mod focus;
 mod foot_ik;
+mod health_bar;
 mod houses;
 mod hud;
 mod loot;
@@ -106,6 +107,7 @@ fn main() {
     app.add_plugins(loot::LootPlugin);
     app.add_plugins(dev_menu::DevMenuPlugin);
     app.add_plugins(weapon::WeaponPlugin);
+    app.add_plugins(health_bar::HealthBarPlugin);
 
     if let Some(mode) = start {
         app.add_systems(Startup, move |mut commands: Commands| {
