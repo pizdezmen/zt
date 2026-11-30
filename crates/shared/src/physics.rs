@@ -49,6 +49,18 @@ pub enum GameLayer {
     Body,
 }
 
+/// Слои для всего неподвижного и твёрдого в мире: земля, деревья, мосты,
+/// дома, машины.
+///
+/// Такое тело есть в мире для наших запросов (лучи колёс, MoveAndSlide
+/// персонажей, пули), а сами запросы смотрят только на то, в каком оно слое.
+/// Столкновения тел между собой Avian для него не ищет (`LayerMask::NONE`):
+/// мы их нигде не читаем, а иначе каждая машина рядом с игроком каждый тик
+/// считала бы касания с землёй и домами.
+pub fn world_layers() -> CollisionLayers {
+    CollisionLayers::new(GameLayer::World, LayerMask::NONE)
+}
+
 pub struct WorldPhysicsPlugin;
 
 impl Plugin for WorldPhysicsPlugin {
@@ -233,7 +245,7 @@ fn spawn_bridges(
                 BridgeBody(i as u32),
                 RigidBody::Static,
                 Collider::compound(parts),
-                CollisionLayers::new(GameLayer::World, LayerMask::ALL),
+                world_layers(),
                 Transform::from_translation(origin),
             ))
             .id();
@@ -298,7 +310,7 @@ fn stream_terrain_chunks(
                         TerrainChunk(chunk),
                         RigidBody::Static,
                         collider,
-                        CollisionLayers::new(GameLayer::World, LayerMask::ALL),
+                        world_layers(),
                         Transform::from_translation(center),
                     ))
                     .id();
@@ -312,7 +324,7 @@ fn stream_terrain_chunks(
                                 TreeTrunks(chunk),
                                 RigidBody::Static,
                                 collider,
-                                CollisionLayers::new(GameLayer::World, LayerMask::ALL),
+                                world_layers(),
                                 Transform::from_translation(center),
                             ))
                             .id()

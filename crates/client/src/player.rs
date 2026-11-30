@@ -12,6 +12,8 @@ use lightyear::prelude::*;
 use shared::seat::Seated;
 use shared::{Facing, Player, PlayerInput, PreviousSim, SimPosition};
 
+use crate::correction::VisualError;
+
 use crate::foot_ik::{FootIkRig, Skeleton};
 
 pub const PLAYER_MODEL: &str = "characters/player.glb";
@@ -29,7 +31,9 @@ impl Plugin for PlayerPlugin {
             .add_observer(mark_local_player)
             .add_systems(
                 PostUpdate,
-                sync_transforms.before(TransformSystems::Propagate),
+                sync_transforms
+                    .after(crate::correction::CorrectionSystems)
+                    .before(TransformSystems::Propagate),
             );
     }
 }
@@ -99,13 +103,14 @@ pub fn sync_transforms(
             &PreviousSim,
             &Facing,
             Has<Interpolated>,
+            Option<&VisualError>,
         ),
         // Сидящих в машине ставит на место `vehicle`.
         (With<Player>, Without<Seated>),
     >,
 ) {
     let alpha = fixed_time.overstep_fraction();
-    for (mut transform, position, previous, facing, interpolated) in &mut players {
+    for (mut transform, position, previous, facing, interpolated, error) in &mut players {
         if interpolated {
             transform.translation = position.0;
             transform.rotation = facing_rotation(facing.0);
@@ -113,6 +118,10 @@ pub fn sync_transforms(
             transform.translation = previous.position.lerp(position.0, alpha);
             transform.rotation =
                 facing_rotation(previous.facing).slerp(facing_rotation(facing.0), alpha);
+            // После отката: плавно, а не скачком (см. `correction`).
+            if let Some(error) = error {
+                transform.translation += error.position;
+            }
         }
     }
 }

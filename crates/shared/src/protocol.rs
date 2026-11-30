@@ -64,6 +64,8 @@ impl Plugin for ProtocolPlugin {
         app.component::<VehicleState>()
             .replicate()
             .predict()
+            .with_rollback_condition(vehicle_needs_rollback)
+            .custom_correction()
             .add_linear_interpolation();
         app.component::<Seated>().replicate();
         // Здоровье игрока: меняет только сервер (см. `player_health`).
@@ -71,15 +73,50 @@ impl Plugin for ProtocolPlugin {
         app.component::<SimPosition>()
             .replicate()
             .predict()
+            .with_rollback_condition(|a, b| a.0.distance_squared(b.0) > POSITION_TOLERANCE.powi(2))
+            .custom_correction()
             .add_linear_interpolation();
         app.component::<Facing>()
             .replicate()
             .predict()
+            .with_rollback_condition(|a, b| a.0.angle_to(b.0).abs() > ANGLE_TOLERANCE)
             .add_linear_interpolation();
-        app.component::<Velocity>().replicate().predict();
+        app.component::<Velocity>()
+            .replicate()
+            .predict()
+            .with_rollback_condition(|a, b| a.0.distance_squared(b.0) > SPEED_TOLERANCE.powi(2));
         app.component::<MotionState>().replicate().predict();
         app.component::<HandledPresses>().replicate().predict();
     }
+}
+
+// Откат: предсказание сверяется с сервером, и если расходится, тики
+// пересчитываются заново. Расхождения в последних знаках (порядок прихода
+// ввода, округления) не стоят пересчёта: откатываемся, только когда разница
+// заметна. Пока она меньше порога, предсказание идёт своим ходом; когда
+// превысит, откат вернёт его к серверу. Скачок картинки после отката
+// сглаживает клиент (`client::correction`), поэтому здесь `custom_correction`.
+
+/// Расхождение места, при котором откатываемся, м.
+pub const POSITION_TOLERANCE: f32 = 0.02;
+/// Расхождение поворота (взгляд, кузов, руль), рад (~0,6°).
+pub const ANGLE_TOLERANCE: f32 = 0.01;
+/// Расхождение скорости, м/с (и вращения, рад/с).
+pub const SPEED_TOLERANCE: f32 = 0.05;
+
+/// Машина у водителя расходится с сервером заметно: нужен откат.
+pub fn vehicle_needs_rollback(server: &VehicleState, predicted: &VehicleState) -> bool {
+    server.asleep != predicted.asleep
+        || server.position.distance_squared(predicted.position) > POSITION_TOLERANCE.powi(2)
+        || server.rotation.angle_between(predicted.rotation) > ANGLE_TOLERANCE
+        || server.linear.distance_squared(predicted.linear) > SPEED_TOLERANCE.powi(2)
+        || server.angular.distance_squared(predicted.angular) > SPEED_TOLERANCE.powi(2)
+        || (server.steer - predicted.steer).abs() > ANGLE_TOLERANCE
+        || server
+            .suspension
+            .iter()
+            .zip(predicted.suspension)
+            .any(|(a, b)| (a - b).abs() > POSITION_TOLERANCE)
 }
 
 impl Ease for SimPosition {

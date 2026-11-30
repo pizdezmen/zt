@@ -518,6 +518,123 @@ fn client_drives_car() {
     assert!(on_client.distance(feet) < 0.5, "у клиента игрок не там: {on_client} / {feet}");
 }
 
+const CAR_LAG_PORT: u16 = 5929;
+
+/// Сколько раз клиент откатывался и сколько тиков пересчитал заново.
+#[derive(Resource, Default, Debug)]
+struct Rollbacks {
+    started: u32,
+    replayed_ticks: u32,
+    in_rollback: bool,
+}
+
+/// Машина при пинге: клиент рулит (газ, повороты, тормоз) при задержке
+/// пакетов от сервера 60 ± 15 мс, а сервер считает машину чуть иначе, чем
+/// клиент (миллиметры). Такие расхождения не стоят пересчёта
+/// (`shared::protocol::vehicle_needs_rollback`): откатов почти нет, а
+/// предсказание не уходит от сервера. Печатает, сколько было откатов, для
+/// замера.
+#[test]
+fn car_rollbacks_with_lag() {
+    use lightyear::core::timeline::Rollback;
+    use lightyear::link::RecvLinkConditioner as LinkConditioner;
+    use lightyear::link::prelude::LinkConditionerConfig;
+
+    let mut server = server_app_on(CAR_LAG_PORT);
+    // На сервере машина чуть-чуть отличается от предсказания (как на
+    // настоящем сервере: ввод пришёл на тик позже, зомби задел, другое
+    // железо): каждый тик сдвиг на несколько миллиметров туда-сюда.
+    server.add_systems(
+        FixedUpdate,
+        (|mut cars: Query<&mut vehicle::VehicleState>, mut n: Local<u32>| {
+            *n += 1;
+            let wobble = if *n % 2 == 0 { 0.003 } else { -0.003 };
+            for mut car in &mut cars {
+                if !car.asleep {
+                    car.position.x += wobble;
+                }
+            }
+        })
+        .after(vehicle::VehicleSystems::Drive),
+    );
+    let mut client = client_app_on(CAR_LAG_PORT);
+    let link = client
+        .world_mut()
+        .query_filtered::<Entity, With<Client>>()
+        .single(client.world())
+        .unwrap();
+    let conditioner = LinkConditioner::new(LinkConditionerConfig {
+        incoming_latency: Duration::from_millis(60),
+        incoming_jitter: Duration::from_millis(15),
+        ..default()
+    });
+    let mut link_component = client.world_mut().get_mut::<Link>(link).unwrap();
+    *link_component = std::mem::take(&mut *link_component).with_conditioner(conditioner);
+    client
+        .init_resource::<Rollbacks>()
+        .add_systems(Update, predict_own_car)
+        .add_systems(
+            FixedPreUpdate,
+            |rollback: Option<Res<Rollback>>, mut count: ResMut<Rollbacks>| {
+                let now = rollback.is_some();
+                if now {
+                    count.replayed_ticks += 1;
+                    if !count.in_rollback {
+                        count.started += 1;
+                    }
+                }
+                count.in_rollback = now;
+            },
+        );
+    run_both(&mut server, &mut client, Duration::from_secs(2));
+
+    // К машине и за руль.
+    let mut input = PlayerInput {
+        move_dir: Vec2::new(0.0, -1.0),
+        aim: Some(Vec2::new(0.0, -1.0)),
+        ..default()
+    };
+    client.world_mut().resource_mut::<TestInput>().0 = input.clone();
+    run_both(&mut server, &mut client, Duration::from_millis(1500));
+    input.move_dir = Vec2::ZERO;
+    input.presses.press_use_vehicle();
+    client.world_mut().resource_mut::<TestInput>().0 = input.clone();
+    run_both(&mut server, &mut client, Duration::from_millis(2000));
+    let car = client
+        .world_mut()
+        .query_filtered::<Entity, With<vehicle::Vehicle>>()
+        .single(client.world())
+        .unwrap();
+    assert!(client.world().get::<Predicted>(car).is_some(), "машина не стала предсказанной");
+
+    // Едем: газ, влево, вправо, тормоз.
+    *client.world_mut().resource_mut::<Rollbacks>() = Rollbacks::default();
+    let started = std::time::Instant::now();
+    for drive in [
+        Vec2::new(0.0, 1.0),
+        Vec2::new(-1.0, 1.0),
+        Vec2::new(1.0, 1.0),
+        Vec2::new(0.0, 1.0),
+        Vec2::new(0.0, -1.0),
+    ] {
+        input.drive = drive;
+        client.world_mut().resource_mut::<TestInput>().0 = input.clone();
+        run_both(&mut server, &mut client, Duration::from_millis(1200));
+    }
+    let secs = started.elapsed().as_secs_f32();
+    let count = client.world().resource::<Rollbacks>();
+    eprintln!(
+        "За {secs:.1} с езды при пинге: откатов {}, пересчитано тиков {}",
+        count.started, count.replayed_ticks
+    );
+    // Без порога было больше сотни откатов за эти 6 с (каждый пакет).
+    assert!(count.started < 10, "слишком много откатов: {count:?}");
+    let on_server = car_state::<()>(&mut server);
+    let on_client = car_state::<With<Predicted>>(&mut client);
+    let gap = on_client.position.distance(on_server.position);
+    assert!(gap < 3.0, "клиент и сервер разошлись на {gap} м");
+}
+
 const INVENTORY_PORT: u16 = 5920;
 
 /// Свой инвентарь клиента (то, что прислал сервер).

@@ -19,6 +19,7 @@ use shared::Player;
 use shared::seat::Seated;
 use shared::vehicle::{MAX_WHEELS, PreviousVehicle, Vehicle, VehicleKind, VehicleState};
 
+use crate::correction::VisualError;
 use crate::player::LocalPlayer;
 
 pub struct VehiclePlugin;
@@ -30,7 +31,9 @@ impl Plugin for VehiclePlugin {
             .add_systems(Update, predict_own_car)
             .add_systems(
                 PostUpdate,
-                sync_vehicles.before(TransformSystems::Propagate),
+                sync_vehicles
+                    .after(crate::correction::CorrectionSystems)
+                    .before(TransformSystems::Propagate),
             );
     }
 }
@@ -223,6 +226,7 @@ pub fn sync_vehicles(
             &VehicleState,
             &PreviousVehicle,
             Has<Interpolated>,
+            Option<&VisualError>,
         ),
         (With<Vehicle>, Without<Player>, Without<Wheel>),
     >,
@@ -231,8 +235,12 @@ pub fn sync_vehicles(
 ) {
     let alpha = fixed_time.overstep_fraction();
     let mut poses = Vec::new();
-    for (entity, vehicle, mut transform, state, previous, interpolated) in &mut cars {
-        let (pose, steer, suspension) = render_pose(state, previous, interpolated, alpha);
+    for (entity, vehicle, mut transform, state, previous, interpolated, error) in &mut cars {
+        let (mut pose, steer, suspension) = render_pose(state, previous, interpolated, alpha);
+        // Своя машина после отката: плавно, а не скачком (см. `correction`).
+        if let Some(error) = error.filter(|_| !interpolated) {
+            error.apply(&mut pose);
+        }
         *transform = pose;
         poses.push((entity, vehicle.spec(), pose, steer, suspension, state.forward_speed()));
     }
