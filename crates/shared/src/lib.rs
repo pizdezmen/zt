@@ -23,6 +23,7 @@ pub mod needs;
 pub mod obstacle;
 pub mod perf;
 pub mod physics;
+pub mod player_health;
 pub mod protocol;
 pub mod seat;
 pub mod terrain;
@@ -57,7 +58,7 @@ pub const TICK_DURATION: Duration = Duration::from_nanos((1e9 / TICK_HZ) as u64)
 pub const DEFAULT_PORT: u16 = 5000;
 
 /// Номер версии протокола: клиент и сервер с разными номерами не соединятся.
-pub const PROTOCOL_ID: u64 = 6;
+pub const PROTOCOL_ID: u64 = 7;
 /// Ключ для netcode. Пока подключение по IP без авторизации, ключ общий.
 /// Steam и настоящая авторизация будут позже.
 pub const PRIVATE_KEY: [u8; 32] = [0; 32];

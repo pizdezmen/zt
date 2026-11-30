@@ -1,5 +1,5 @@
 //! Полосы игрока слева внизу (макет А, `hud/hud2-a.png`):
-//! сверху место под здоровье ([`HealthRow`], его заполняет код здоровья),
+//! сверху здоровье ([`HealthRow`], строку туда ставит `health_bar`),
 //! ниже выносливость с числом, под ней сытость и вода короткими полосами.
 //!
 //! Здесь же «съесть или выпить»: с едой или водой в руках кнопка удара
@@ -27,8 +27,7 @@ pub const STAMINA_COLOR: Color = Color::srgb(0.84, 0.71, 0.24);
 const WINDED_COLOR: Color = Color::srgb(0.55, 0.47, 0.2);
 pub const FOOD_COLOR: Color = Color::srgb(0.78, 0.53, 0.22);
 pub const WATER_COLOR: Color = Color::srgb(0.29, 0.6, 0.86);
-/// Цвет для полосы здоровья (её рисует код здоровья).
-#[allow(dead_code)]
+/// Цвет полосы здоровья (её рисует `health_bar`).
 pub const HEALTH_COLOR: Color = Color::srgb(0.78, 0.22, 0.2);
 
 /// Длина длинной полосы (здоровье, выносливость) и коротких (еда, вода).
@@ -50,8 +49,8 @@ impl Plugin for VitalsPlugin {
 #[derive(Component)]
 struct VitalsPanel;
 
-/// Место под строку здоровья, самая верхняя в панели. Пока пустое:
-/// строку туда ставит код здоровья через [`bar_row`].
+/// Место под строку здоровья, самая верхняя в панели: строку туда ставит
+/// `health_bar` через [`bar_row`].
 #[derive(Component)]
 pub struct HealthRow;
 
@@ -70,7 +69,6 @@ struct StaminaNumber;
 #[derive(Resource)]
 pub struct VitalIcons {
     /// Для строки здоровья.
-    #[allow(dead_code)]
     pub heart: Handle<Image>,
     pub bolt: Handle<Image>,
     pub food: Handle<Image>,
@@ -121,7 +119,7 @@ pub fn send_consume(
 
 // ------------------------------------------------------------------ панель
 
-fn spawn_panel(mut commands: Commands, font: Res<UiFont>, icons: Res<VitalIcons>) {
+pub fn spawn_panel(mut commands: Commands, font: Res<UiFont>, icons: Res<VitalIcons>) {
     commands
         .spawn((
             VitalsPanel,
@@ -141,7 +139,7 @@ fn spawn_panel(mut commands: Commands, font: Res<UiFont>, icons: Res<VitalIcons>
             Visibility::Hidden,
         ))
         .with_children(|p| {
-            // Пустой контейнер без отступа: пока здоровья нет, места не занимает.
+            // Строка здоровья (её ставит `health_bar`).
             p.spawn((
                 HealthRow,
                 Node {

@@ -3,7 +3,9 @@
 //! Модели и клипы лежат в `zombies.glb` (собирается локально из набора Synty
 //! POLYGON City Zombies, см. `tools/convert_synty_zombies.py`, в репозиторий
 //! его не кладём). В glb каждый зомби своей сценой, все на одном скелете,
-//! клипы `idle`, `walk`, `run` перенесены на этот скелет с Mixamo.
+//! клипы `idle`, `walk`, `run`, `attack` перенесены на этот скелет с Mixamo
+//! (`attack` = удар рукой игрока). В старом glb без `attack` бьющий зомби
+//! просто стоит.
 //! Нет файла — зомби не видно (на сервере они всё равно есть).
 //!
 //! Нагрузочная проверка (F6–F9, всего зомби на карте) живёт в меню
@@ -34,7 +36,7 @@ use crate::zombie_net::Corpse;
 
 pub const ZOMBIE_MODEL: &str = "characters/zombies.glb";
 /// Клипы в `zombies.glb`.
-const CLIPS: [&str; 3] = ["idle", "walk", "run"];
+const CLIPS: [&str; 4] = ["idle", "walk", "run", "attack"];
 /// Пробный зомби: какая модель и где стоит (X, Z) от места появления игрока.
 const TEST_VARIANT: &str = "Zombie_Police_Male_01";
 const TEST_POSITION: Vec2 = Vec2::new(0.0, -5.0);
@@ -82,6 +84,7 @@ pub(crate) struct ZombieAssets {
 const IDLE: usize = 0;
 const WALK: usize = 1;
 const RUN: usize = 2;
+const ATTACK: usize = 3;
 
 /// Имя дочерней сущности с моделью зомби.
 const MODEL_NAME: &str = "ZombieModel";
@@ -297,19 +300,30 @@ fn drive_animations(
             continue;
         };
         let gait = zombie.gait.filter(|_| !zombie.airborne);
-        let clip = match gait {
+        let mut clip = match gait {
             None => IDLE,
             Some(Gait::Walk) => WALK,
             Some(Gait::Run | Gait::Sprint) => RUN,
         };
+        // Удар: клип с начала, один раз (между ударами зомби стоит, так что
+        // следующий удар снова начнётся с начала).
+        if zombie.attacking && assets.by_clip[ATTACK].is_some() {
+            clip = ATTACK;
+        }
         let Some(node) = assets.by_clip[clip] else {
             continue;
         };
         if clip != animator.clip {
-            transitions
-                .play(&mut player, node, Duration::from_millis(250))
-                .repeat();
+            let active = transitions.play(&mut player, node, Duration::from_millis(150));
+            if clip == ATTACK {
+                active.replay();
+            } else {
+                active.repeat();
+            }
             animator.clip = clip;
+        }
+        if clip == ATTACK {
+            continue;
         }
         // Клипы зомби перенесены с клипов игрока, скорость шага у них та же.
         let rate = match gait {

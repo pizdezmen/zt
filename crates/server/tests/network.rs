@@ -347,6 +347,19 @@ fn zombies_reach_client() {
     run_both(&mut server, &mut client, Duration::from_secs(1));
     assert_eq!(zombies_on_server(&mut server), 0, "просьба без --dev выполнена");
 
+    // Здесь проверяем стоящих зомби: без здоровья игрок им не цель (мозг
+    // зомби бьёт только тех, у кого есть здоровье), и толпа не двинется.
+    let players: Vec<Entity> = server
+        .world_mut()
+        .query_filtered::<Entity, With<Player>>()
+        .iter(server.world())
+        .collect();
+    for player in players {
+        server
+            .world_mut()
+            .entity_mut(player)
+            .remove::<shared::player_health::PlayerHealth>();
+    }
     server.world_mut().insert_resource(DevMode);
     ask(&mut client, 300);
     run_both(&mut server, &mut client, Duration::from_secs(1));
@@ -594,4 +607,57 @@ fn inventory_goes_through_server() {
         .expect("одежда не дошла до клиента");
     assert_eq!(outfit.worn(EquipSlot::Feet), Some(boots.id));
     assert_eq!(outfit.in_hands, Some(bandage));
+}
+
+const ATTACK_PORT: u16 = 5931;
+
+fn server_health(server: &mut App) -> shared::player_health::PlayerHealth {
+    *server
+        .world_mut()
+        .query_filtered::<&shared::player_health::PlayerHealth, With<Player>>()
+        .single(server.world())
+        .unwrap()
+}
+
+/// Зомби замечает игрока, подходит и бьёт; здоровье доходит до клиента; на
+/// нуле игрок появляется заново с полным здоровьем.
+#[test]
+fn zombie_attacks_player() {
+    let mut server = server_app_on(ATTACK_PORT);
+    let mut client = client_app_on(ATTACK_PORT);
+    run_both(&mut server, &mut client, Duration::from_secs(2));
+    assert_eq!(server_health(&mut server).current, 100.0);
+
+    // Один зомби встаёт в 6 м перед игроком.
+    server.world_mut().insert_resource(DevMode);
+    client
+        .world_mut()
+        .query_filtered::<&mut MessageSender<DevRequest>, With<Client>>()
+        .single_mut(client.world_mut())
+        .unwrap()
+        .send::<DevChannel>(DevRequest::SpawnZombies { variant: None, count: 1 });
+    run_both(&mut server, &mut client, Duration::from_secs(5));
+
+    let health = server_health(&mut server);
+    assert!(health.current < 100.0, "зомби не ударил: {health:?}");
+    let on_client: Vec<shared::player_health::PlayerHealth> = client
+        .world_mut()
+        .query_filtered::<&shared::player_health::PlayerHealth, With<Player>>()
+        .iter(client.world())
+        .copied()
+        .collect();
+    assert_eq!(on_client.len(), 1, "здоровье не дошло до клиента");
+    assert!(on_client[0].current < 100.0, "у клиента здоровье не убавилось: {on_client:?}");
+
+    // Почти мёртв: следующий удар убивает, игрок появляется заново.
+    server
+        .world_mut()
+        .query_filtered::<&mut shared::player_health::PlayerHealth, With<Player>>()
+        .single_mut(server.world_mut())
+        .unwrap()
+        .current = 1.0;
+    run_both(&mut server, &mut client, Duration::from_secs(3));
+    let health = server_health(&mut server);
+    assert_eq!(health.deaths, 1, "{health:?}");
+    assert!(health.current > 80.0, "{health:?}");
 }

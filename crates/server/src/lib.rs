@@ -13,6 +13,7 @@ pub mod needs;
 pub mod saves;
 pub mod weapon;
 pub mod world;
+pub mod zombie_brain;
 pub mod zombie_net;
 
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -29,6 +30,7 @@ use shared::perf::{Part, PerfChannel, PerfReport};
 use shared::terrain::{PIECE_SIZE, Plan, Terrain, TerrainChannel, TerrainPiece, pack_world};
 use shared::inventory_net::Outfit;
 use shared::needs::{Needs, Stamina};
+use shared::player_health::PlayerHealth;
 use shared::vehicle::{self, HandledUse, Vehicle, VehicleState};
 use shared::zombie::{self, ZombieBody};
 use shared::{Facing, PRIVATE_KEY, PROTOCOL_ID, Player, SimPosition};
@@ -48,6 +50,7 @@ impl Plugin for GameServerPlugin {
                 needs::NeedsPlugin,
                 weapon::WeaponPlugin,
                 dev::DevPlugin,
+                zombie_brain::ZombieBrainPlugin,
                 saves::SavesPlugin,
             ))
             .add_observer(on_new_link)
@@ -255,6 +258,7 @@ fn on_connected(
             HandledUse::default(),
             Stamina::default(),
             Needs::default(),
+            PlayerHealth::default(),
             Outfit::of(&inv),
             inv,
             save_key,
@@ -309,6 +313,7 @@ pub fn place_zombies(
             },
             SimPosition(position),
             Facing(zombie::facing_of(yaw)),
+            zombie_brain::ZombieMind::default(),
         ));
     }
 }
