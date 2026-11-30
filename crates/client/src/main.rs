@@ -31,6 +31,7 @@ mod settings;
 mod sound;
 mod steam;
 mod terrain;
+mod vitals;
 mod ui;
 mod vehicle;
 mod weapon;
@@ -104,6 +105,7 @@ fn main() {
     app.add_plugins(focus::FocusPlugin);
     app.add_plugins(world_plan::WorldPlanPlugin);
     app.add_plugins(minimap::MinimapPlugin);
+    app.add_plugins(vitals::VitalsPlugin);
     app.add_plugins(houses::HousesPlugin);
     app.add_plugins(loot::LootPlugin);
     app.add_plugins(dev_menu::DevMenuPlugin);
