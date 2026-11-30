@@ -50,7 +50,7 @@ fn handle_requests(
         With<ClientOf>,
     >,
     mut players: Query<(&SimPosition, &Facing, Option<&Seated>, &mut Inventory), With<Player>>,
-    vehicles: Query<&VehicleState, With<Vehicle>>,
+    vehicles: Query<(&Vehicle, &VehicleState)>,
     zombies: Query<Entity, With<ZombieBody>>,
     hosts: Query<&RemoteId, (With<ClientOf>, With<HostClient>)>,
     catalog: Res<ItemCatalog>,
@@ -101,7 +101,7 @@ fn handle_requests(
                     );
                     info!("Меню разработчика: зомби ×{count}, модель {variant:?}");
                 }
-                DevRequest::SpawnVehicle => {
+                DevRequest::SpawnVehicle { kind } => {
                     let Some(terrain) = terrain.as_deref() else { continue };
                     // Как у первой машины: хозяин одиночной игры видит машину
                     // сервера напрямую, остальным она интерполируется.
@@ -112,11 +112,14 @@ fn handle_requests(
                     // Перёд машины туда же, куда смотрит игрок.
                     let yaw = (-ahead.x).atan2(-ahead.y);
                     // Не в другую машину: если место занято, ставим дальше.
+                    // Большие машины (автобус, тягач) ставим дальше, чтобы не на игрока.
+                    let first = VEHICLE_AHEAD + (kind.spec().body.z - 5.0).max(0.0) / 2.0;
+                    let gap = VEHICLE_GAP.max(kind.spec().body.z + 1.0);
                     let spot = (0..8)
-                        .map(|i| at + ahead * (VEHICLE_AHEAD + i as f32 * VEHICLE_GAP))
-                        .find(|p| vehicles.iter().all(|v| v.position.xz().distance(*p) > VEHICLE_GAP))
-                        .unwrap_or(at + ahead * VEHICLE_AHEAD);
-                    place_vehicle(&mut commands, terrain, interpolate, spot, yaw);
+                        .map(|i| at + ahead * (first + i as f32 * gap))
+                        .find(|p| vehicles.iter().all(|(_, v)| v.position.xz().distance(*p) > gap))
+                        .unwrap_or(at + ahead * first);
+                    place_vehicle(&mut commands, terrain, interpolate, kind, spot, yaw);
                 }
                 DevRequest::SetZombieCount { count } => {
                     set_zombie_count(

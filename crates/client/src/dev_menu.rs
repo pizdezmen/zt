@@ -5,13 +5,13 @@
 //! - вещи из каталога предметов ([`ItemCatalog`], `assets/items.ron`),
 //!   по группам: оружие, снаряжение, остальное;
 //! - зомби из моделей в `zombies.glb` (по одной кнопке на модель);
-//! - машина (вид машины пока один);
+//! - машины: по кнопке на вид машины ([`VehicleKind::ALL`]);
 //! - нагрузочная проверка: всего зомби на карте 1 000 … 50 000 (клавиши
 //!   F6–F9) и пробный набор вещей (F10). Клавиши работают и с закрытым
 //!   меню, но это те же просьбы к серверу, с той же проверкой.
 //!
-//! Новая вещь в `items.ron` или новая модель в `zombies.glb` появляются в
-//! меню сами, без правок этого файла.
+//! Новая вещь в `items.ron`, новая модель в `zombies.glb` или новый вид машины
+//! появляются в меню сами, без правок этого файла.
 //!
 //! Меню только просит сервер ([`DevRequest`]), выполняет сервер. Сервер
 //! слушает хозяина игры, а на выделенном сервере всех, только если тот
@@ -26,6 +26,7 @@ use bevy::prelude::*;
 use lightyear::prelude::{Client, MessageSender};
 use shared::dev::{DevChannel, DevRequest};
 use shared::inventory::{ItemCatalog, ItemDef};
+use shared::vehicle::VehicleKind;
 use shared::zombie::SPAWN_COUNTS;
 
 use crate::focus::{Focus, Panel, in_game};
@@ -60,7 +61,7 @@ enum DevButton {
     Item(shared::inventory::ItemId),
     /// Зомби с моделью (номер в `zombies.glb`), `None` = случайные.
     Zombie(Option<u8>),
-    Vehicle,
+    Vehicle(VehicleKind),
     /// Всего зомби на карте (нагрузочная проверка).
     ZombieTotal(u32),
     TestKit,
@@ -137,7 +138,7 @@ fn press(
             }
             DevButton::Item(item) => DevRequest::GiveItem { item, count },
             DevButton::Zombie(variant) => DevRequest::SpawnZombies { variant, count },
-            DevButton::Vehicle => DevRequest::SpawnVehicle,
+            DevButton::Vehicle(kind) => DevRequest::SpawnVehicle { kind },
             DevButton::ZombieTotal(count) => DevRequest::SetZombieCount { count },
             DevButton::TestKit => DevRequest::GiveTestKit,
         };
@@ -280,7 +281,9 @@ fn rebuild(
                 });
 
                 section(panel, font, "Машины", |list| {
-                    button(list, font, "Машина", DevButton::Vehicle, false);
+                    for kind in VehicleKind::ALL {
+                        button(list, font, kind.spec().name, DevButton::Vehicle(kind), false);
+                    }
                 });
 
                 section(panel, font, "Проверка", |list| {

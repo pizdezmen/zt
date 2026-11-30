@@ -67,7 +67,7 @@ pub fn send_zombies(
     mut clock: ResMut<ZombieSendClock>,
     bodies: Query<(&ZombieBody, &SimPosition, &Facing, &MotionState)>,
     players: Query<(&SimPosition, Option<&Seated>), With<Player>>,
-    vehicles: Query<&VehicleState, With<Vehicle>>,
+    vehicles: Query<(&Vehicle, &VehicleState)>,
     mut clients: Query<
         (&mut ZombieSync, &mut MessageSender<ZombieUpdate>, Option<&crate::PlayerEntity>),
         With<ClientOf>,
