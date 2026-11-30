@@ -659,6 +659,7 @@ fn stream_world_cars(
                         spot.yaw,
                     );
                     commands.entity(entity).insert((
+                        shared::vehicle::VehicleWear::found(spot.kind.spec(), spot.id),
                         WorldCar {
                             id: spot.id,
                             at: spot.at,

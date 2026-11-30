@@ -68,7 +68,8 @@ pub const DEFAULT_PORT: u16 = 5000;
 /// 12: мопед и мотоциклы (новые виды машин).
 /// 13: персонаж плывёт (`MotionState::swimming`).
 /// 14: ближний бой (удары Swing, Chop, Stab).
-pub const PROTOCOL_ID: u64 = 14;
+/// 15: топливо и прочность машины (`VehicleWear`).
+pub const PROTOCOL_ID: u64 = 15;
 /// Ключ для netcode. Пока подключение по IP без авторизации, ключ общий.
 /// Steam и настоящая авторизация будут позже.
 pub const PRIVATE_KEY: [u8; 32] = [0; 32];
