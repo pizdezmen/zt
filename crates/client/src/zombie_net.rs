@@ -112,6 +112,7 @@ fn apply(zombie: &mut Zombie, state: &ZombieState) {
     zombie.gait = state.gait();
     zombie.airborne = state.airborne();
     zombie.speed = state.speed();
+    zombie.attacking = state.attacking();
 }
 
 fn receive_zombies(
