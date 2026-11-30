@@ -14,7 +14,7 @@ lightyear = { workspace = true, features = [
     "input_native",
 ] }
 serde = { workspace = true }
+worldgen = { path = "../worldgen" }
 avian3d = { workspace = true }
-miniz_oxide = "0.8"
 # Каталог предметов assets/items.ron.
 ron = "0.12"
