@@ -301,6 +301,77 @@ fn local_game_moves_player() {
     assert!(positions[0].0.x > 0.5, "персонаж не двигается: {positions:?}");
 }
 
+/// Своя игра, открытая для друга (как по приглашению Steam): хозяин играет
+/// в том же процессе, что и сервер, друг подключается по сети. Сервер должен
+/// двигать персонажа друга. Раньше персонаж друга у хозяина помечался
+/// «интерполируемым» (как чужой для хозяина), и сервер его не считал: друг
+/// стоял на месте, хотя ввод доходил (машина ездила).
+#[test]
+fn friend_moves_in_hosted_game() {
+    const HOSTED_PORT: u16 = 5941;
+    let mut host = App::new();
+    host.add_plugins((MinimalPlugins, StatesPlugin))
+        .add_plugins((
+            ServerPlugins {
+                tick_duration: TICK_DURATION,
+            },
+            ClientPlugins {
+                tick_duration: TICK_DURATION,
+            },
+        ))
+        .add_plugins((SharedPlugin, GameServerPlugin));
+    insert_terrain(host.world_mut(), test_terrain(), Default::default());
+    let server = spawn_network_server(host.world_mut(), HOSTED_PORT);
+    host.world_mut()
+        .spawn((Client, LinkOf { endpoint: server }));
+    host.add_systems(
+        Startup,
+        (
+            start_server,
+            |mut commands: Commands, client: Single<Entity, With<Client>>| {
+                commands.trigger(Connect {
+                    entity: client.into_inner(),
+                });
+            },
+        )
+            .chain(),
+    );
+    host.finish();
+    host.cleanup();
+    // Хозяин успевает зайти первым.
+    for _ in 0..20 {
+        host.update();
+        std::thread::sleep(Duration::from_millis(4));
+    }
+
+    let mut friend = client_app_on(HOSTED_PORT);
+    run_both(&mut host, &mut friend, Duration::from_secs(2));
+    let players = host
+        .world_mut()
+        .query_filtered::<(), With<Player>>()
+        .iter(host.world())
+        .count();
+    assert_eq!(players, 2, "друг не зашёл");
+
+    // Друг идёт вперёд (-Z), хозяин стоит.
+    friend.world_mut().resource_mut::<TestInput>().0 = PlayerInput {
+        move_dir: Vec2::new(0.0, -1.0),
+        aim: Some(Vec2::new(0.0, -1.0)),
+        ..default()
+    };
+    run_both(&mut host, &mut friend, Duration::from_millis(800));
+    let positions: Vec<_> = host
+        .world_mut()
+        .query_filtered::<&SimPosition, With<Player>>()
+        .iter(host.world())
+        .copied()
+        .collect();
+    assert!(
+        positions.iter().any(|p| p.0.z < -0.3),
+        "сервер не двигает персонажа друга: {positions:?}"
+    );
+}
+
 /// Что клиент узнал о зомби из своего канала.
 #[derive(Resource, Default)]
 struct GotZombies {

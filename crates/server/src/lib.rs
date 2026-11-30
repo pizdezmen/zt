@@ -269,6 +269,13 @@ fn on_connected(
             (Vec3::new(x, y, z), Facing::default())
         }
     };
+    // Интерполировать персонажа у всех, кроме его хозяина и кроме хозяина
+    // своей игры: тот живёт в одном процессе с сервером, и lightyear пометил
+    // бы персонажа `Interpolated` прямо на сервере. Тогда сервер перестал бы
+    // его считать (друг по Steam стоял на месте, хотя машина ездила).
+    let mut skip = vec![client_id];
+    skip.extend(clients.iter().filter(|(_, host)| *host).map(|(id, _)| id.0));
+    let interpolate = NetworkTarget::AllExcept(skip.into_iter().collect());
     let entity = commands
         .spawn((
             Name::new("Player"),
@@ -282,7 +289,7 @@ fn on_connected(
             save_key,
             Replicate::to_clients(NetworkTarget::All),
             PredictionTarget::to_clients(NetworkTarget::Single(client_id)),
-            InterpolationTarget::to_clients(NetworkTarget::AllExceptSingle(client_id)),
+            InterpolationTarget::to_clients(interpolate),
             ControlledBy {
                 owner: trigger.entity,
                 lifetime: default(),
