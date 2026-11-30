@@ -12,7 +12,7 @@ pub fn room_name(kind: RoomKind) -> &'static str {
     }
 }
 
-fn room_color(kind: RoomKind) -> [u8; 3] {
+pub fn room_color(kind: RoomKind) -> [u8; 3] {
     match kind {
         RoomKind::Hall => [205, 200, 190],
         RoomKind::Living => [236, 214, 160],
