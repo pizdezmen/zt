@@ -205,7 +205,7 @@ fn start_local(world: &mut World, args: &world::WorldArgs) -> Result<(), String>
                     target: ListenTarget::Peer {
                         virtual_port: STEAM_PORT,
                     },
-                    config: SessionConfig::default(),
+                    config: steam_session(),
                 },
             ))
             .id(),
@@ -301,7 +301,7 @@ fn start_steam(world: &mut World, host: u64) -> Result<(), String> {
                     steam_id: SteamId::from_raw(host),
                     virtual_port: STEAM_PORT,
                 },
-                config: SessionConfig::default(),
+                config: steam_session(),
             },
         ))
         .id();
@@ -591,5 +591,18 @@ mod session_tests {
         assert!(app.world().resource::<SessionError>().0.is_some());
 
         std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+/// Настройки Steam-соединения. По умолчанию Steam шлёт не больше 256 КБ/с на
+/// соединение, а сервер может слать игроку до [`shared::LINK_BYTES_PER_SEC`]
+/// (толпа зомби рядом): поднимаем с запасом на заголовки пакетов.
+fn steam_session() -> SessionConfig {
+    let rate = shared::LINK_BYTES_PER_SEC as usize * 3 / 2;
+    SessionConfig {
+        send_rate_min: rate,
+        send_rate_max: rate,
+        send_buffer_size: rate,
+        ..default()
     }
 }

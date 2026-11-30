@@ -14,7 +14,7 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions},
 };
 
-use avian3d::prelude::{SpatialQuery, SpatialQueryFilter};
+use avian3d::prelude::{Collider, ShapeCastConfig, SpatialQuery, SpatialQueryFilter};
 use shared::physics::GameLayer;
 use shared::terrain::Terrain;
 
@@ -39,8 +39,10 @@ const AIM_DISTANCE: f32 = 1.4;
 const AIM_SHARPNESS: f32 = 12.0;
 const TP_MIN_DISTANCE: f32 = 1.5;
 const TP_MAX_DISTANCE: f32 = 7.0;
-/// Камера не ближе этого к стене, в которую упёрлась, м.
-const WALL_GAP: f32 = 0.25;
+/// Камера не ближе этого к стене или потолку, в которые упёрлась, м: от
+/// игрока к камере летит шар такого радиуса, поэтому край кадра тоже не
+/// заходит за стену и сквозь перекрытие между этажами.
+const WALL_GAP: f32 = 0.3;
 const MIN_PITCH: f32 = -1.2;
 const MAX_PITCH: f32 = 0.6;
 const MOUSE_SENSITIVITY: f32 = 0.003;
@@ -90,6 +92,23 @@ impl GameCamera {
     pub fn right_xz(&self) -> Vec2 {
         let f = self.forward_xz();
         Vec2::new(-f.y, f.x)
+    }
+}
+
+#[cfg(test)]
+impl GameCamera {
+    /// Камера для проверок без игры.
+    pub fn for_tests() -> Self {
+        Self {
+            yaw: 0.0,
+            pitch: 0.0,
+            third_person_distance: 3.2,
+            top_down_distance: 11.0,
+            car_distance: 7.5,
+            mouse_idle: 0.0,
+            focus: Vec3::ZERO,
+            aim: 0.0,
+        }
     }
 }
 
@@ -280,12 +299,19 @@ fn follow_player(
             let distance = cam.third_person_distance.min(AIM_DISTANCE.lerp(cam.third_person_distance, 1.0 - cam.aim));
             let offset = Vec3::new(SHOULDER_OFFSET, 0.0, distance);
             cam_tf.translation = cam.focus + rotation * offset;
-            // Стена (дома и т. п.) между игроком и камерой: камера ближе к игроку.
+            // Стена, потолок (дома и т. п.) между игроком и камерой: камера
+            // ближе к игроку.
             let to_cam = cam_tf.translation - cam.focus;
             if let Ok(dir) = Dir3::new(to_cam) {
                 let filter = SpatialQueryFilter::from_mask(GameLayer::World);
-                if let Some(hit) = spatial.cast_ray(cam.focus, dir, to_cam.length(), true, &filter) {
-                    cam_tf.translation = cam.focus + dir * (hit.distance - WALL_GAP).max(0.0);
+                let config = ShapeCastConfig {
+                    max_distance: to_cam.length(),
+                    ignore_origin_penetration: true,
+                    ..ShapeCastConfig::DEFAULT
+                };
+                let ball = Collider::sphere(WALL_GAP);
+                if let Some(hit) = spatial.cast_shape(&ball, cam.focus, Quat::IDENTITY, dir, &config, &filter) {
+                    cam_tf.translation = cam.focus + dir * hit.distance;
                 }
             }
             // Не уходим под землю, когда смотрим снизу вверх.

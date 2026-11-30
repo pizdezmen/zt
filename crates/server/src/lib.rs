@@ -13,6 +13,7 @@ pub mod melee;
 pub mod needs;
 pub mod population;
 pub mod saves;
+pub mod vehicle_wear;
 pub mod weapon;
 pub mod world;
 pub mod world_cars;
@@ -58,6 +59,7 @@ impl Plugin for GameServerPlugin {
                 saves::SavesPlugin,
                 population::PopulationPlugin,
                 world_cars::WorldCarsPlugin,
+                vehicle_wear::VehicleWearPlugin,
             ))
             .add_observer(on_new_link)
             .add_observer(on_connected)
@@ -204,10 +206,20 @@ pub fn start_server(mut commands: Commands, server: Single<Entity, With<Server>>
 }
 
 /// Новый клиент стучится: готовим отправку ему состояния мира.
-fn on_new_link(trigger: On<Add<LinkOf>>, mut commands: Commands) {
-    commands
-        .entity(trigger.entity)
-        .insert((ReplicationSender, Name::new("Client")));
+///
+/// Сетевому клиенту ставим потолок трафика [`shared::LINK_BYTES_PER_SEC`]:
+/// если всё не влезает, lightyear шлёт сначала важное (по приоритету
+/// каналов), а устаревшие пакеты зомби выбрасывает (см.
+/// `shared::zombie_net::register`), вместо того чтобы копить очередь.
+/// Свой клиент в одиночной игре (в том же процессе) без потолка.
+fn on_new_link(trigger: On<Add<LinkOf>>, local: Query<(), With<Client>>, mut commands: Commands) {
+    let mut link = commands.entity(trigger.entity);
+    link.insert((ReplicationSender, Name::new("Client")));
+    if !local.contains(trigger.entity) {
+        // Заменяем целиком (убрать и поставить заново): так lightyear
+        // заново заводит каналы и размер кусков под это соединение.
+        link.remove::<Transport>().insert(Transport::new(shared::link_budget()));
+    }
 }
 
 /// Клиент подключился: отправляем ему рельеф и создаём персонажа.
@@ -350,7 +362,10 @@ fn spawn_car(
     // Мир уже сохранялся: машины там, где их оставили.
     if let Some(saved) = saved.filter(|s| !s.0.is_empty()) {
         for car in &saved.0 {
-            place_vehicle_at(&mut commands, interpolate.clone(), car.kind, car.position, car.rotation);
+            let entity = place_vehicle_at(&mut commands, interpolate.clone(), car.kind, car.position, car.rotation);
+            if let Some(wear) = car.wear {
+                commands.entity(entity).insert(wear);
+            }
         }
         return;
     }

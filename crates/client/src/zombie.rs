@@ -21,15 +21,23 @@
 //!
 //! Убитый зомби (труп, см. `zombie_net.rs`) пока без клипа смерти: анимация
 //! замирает, и тело заваливается на спину.
+//!
+//! Анимация по расстоянию ([`ZombieAnimLod`]): кости считаются только у
+//! зомби, которых видно на экране; ближние каждый кадр, дальние реже
+//! (раз в 2–4 кадра, вразнобой), пропущенное время догоняется. IK ног
+//! только у ближних (см. [`IK_DISTANCE`]) и только в кадр, когда кости
+//! посчитаны. Невидимые зомби замирают в последней позе.
 
 use std::time::Duration;
 
+use bevy::mesh::skinning::SkinnedMesh;
 use bevy::prelude::*;
 use bevy::world_serialization::WorldInstanceReady;
 use shared::terrain::{Plan, Terrain};
 use shared::{Gait, MoveDir, Stance, move_speed};
 use shared::zombie::Zombie;
 
+use crate::camera::GameCamera;
 use crate::foot_ik::{FootIkRig, Skeleton};
 use crate::net::GameState;
 use crate::zombie_net::Corpse;
@@ -47,7 +55,8 @@ pub struct ZombiePlugin;
 
 impl Plugin for ZombiePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, load_gltf)
+        app.init_resource::<ZombieAnimLod>()
+            .add_systems(Startup, load_gltf)
             .add_systems(
                 Update,
                 (
@@ -56,7 +65,9 @@ impl Plugin for ZombiePlugin {
                         .run_if(resource_exists::<ZombieAssets>),
                     attach_animations.run_if(resource_exists::<ZombieAssets>),
                     cycle_test_clips.run_if(resource_exists::<ZombieAssets>),
-                    drive_animations.run_if(resource_exists::<ZombieAssets>),
+                    (drive_animations, lod_animations)
+                        .chain()
+                        .run_if(resource_exists::<ZombieAssets>),
                     fall_corpses,
                 ),
             )
@@ -74,6 +85,8 @@ pub(crate) struct ZombieAssets {
     /// (по модулю длины).
     pub(crate) scenes: Vec<(String, Handle<WorldAsset>)>,
     graph: Handle<AnimationGraph>,
+    /// Пустой граф: с ним Bevy не считает кости зомби (кадр пропущен).
+    frozen: Handle<AnimationGraph>,
     /// Узлы графа, какие нашлись, в порядке [`CLIPS`].
     clips: Vec<AnimationNodeIndex>,
     /// Узел каждого клипа из [`CLIPS`] по его номеру (`None` = клипа нет).
@@ -96,6 +109,63 @@ struct ZombieAnimator {
     owner: Entity,
     /// Какой клип играет (номер в [`CLIPS`]).
     clip: usize,
+    /// Меши модели: по ним видно, на экране ли зомби.
+    meshes: Vec<Entity>,
+    /// Сколько секунд анимация стоит (пропущенные кадры), догоняем при
+    /// следующем расчёте.
+    skipped: f32,
+}
+
+/// Анимация зомби по расстоянию и видимости. `enabled: false` = все зомби
+/// каждый кадр, как раньше (для замера).
+#[derive(Resource, Debug)]
+pub struct ZombieAnimLod {
+    pub enabled: bool,
+}
+
+impl Default for ZombieAnimLod {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+/// Ближе этого (м) кости зомби считаются каждый кадр.
+const EVERY_FRAME: f32 = 30.0;
+/// До этого через кадр, дальше раз в 3 кадра.
+const EVERY_2ND: f32 = 60.0;
+/// Дальше этого раз в 4 кадра.
+const EVERY_4TH: f32 = 120.0;
+/// Ближе этого (м) у зомби IK ног. Меньше [`EVERY_FRAME`], чтобы IK
+/// успевал плавно выключиться, пока кости ещё считаются каждый кадр.
+pub const IK_DISTANCE: f32 = 25.0;
+
+/// На корне зомби: что ему положено в этом кадре (пишет
+/// `lod_animations`, читает IK ног).
+#[derive(Component, Debug, Clone, Copy)]
+pub struct ZombieLod {
+    /// Кости посчитаны анимацией в этом кадре.
+    pub animated: bool,
+    /// Достаточно близко для IK ног.
+    pub ik: bool,
+}
+
+impl Default for ZombieLod {
+    fn default() -> Self {
+        Self { animated: true, ik: true }
+    }
+}
+
+/// Раз во сколько кадров считать кости зомби на таком расстоянии.
+fn update_period(distance: f32) -> u32 {
+    if distance < EVERY_FRAME {
+        1
+    } else if distance < EVERY_2ND {
+        2
+    } else if distance < EVERY_4TH {
+        3
+    } else {
+        4
+    }
 }
 
 /// Пробный зомби этого клиента.
@@ -161,6 +231,7 @@ fn prepare_assets(
     commands.insert_resource(ZombieAssets {
         scenes,
         graph: graphs.add(graph),
+        frozen: graphs.add(AnimationGraph::new()),
         clips,
         by_clip,
     });
@@ -216,6 +287,7 @@ fn add_models(
         let mut e = commands.entity(entity);
         e.insert((
             HasModel,
+            ZombieLod::default(),
             Visibility::default(),
             FootIkRig {
                 model: MODEL_NAME,
@@ -266,6 +338,8 @@ fn attach_animations(
     mut players: Query<(Entity, &mut AnimationPlayer), Added<AnimationPlayer>>,
     parents: Query<&ChildOf>,
     zombies: Query<Has<Zombie>, Or<(With<Zombie>, With<TestZombie>)>>,
+    descendants: Query<&Children>,
+    skinned: Query<(), With<SkinnedMesh>>,
 ) {
     let Some(&idle) = assets.clips.first() else {
         return;
@@ -283,7 +357,16 @@ fn attach_animations(
         let mut e = commands.entity(entity);
         e.insert((AnimationGraphHandle(assets.graph.clone()), transitions));
         if from_server {
-            e.insert(ZombieAnimator { owner, clip: IDLE });
+            let meshes = descendants
+                .iter_descendants(owner)
+                .filter(|d| skinned.contains(*d))
+                .collect();
+            e.insert(ZombieAnimator {
+                owner,
+                clip: IDLE,
+                meshes,
+                skipped: 0.0,
+            });
         }
     }
 }
@@ -337,6 +420,74 @@ fn drive_animations(
         };
         if let Some(active) = player.animation_mut(node) {
             active.set_speed(rate);
+        }
+    }
+}
+
+/// Какие зомби считают кости в этом кадре: только видимые, дальние реже.
+/// В пропущенный кадр подставляем пустой граф (Bevy тогда не трогает их
+/// кости), в кадр расчёта догоняем пропущенное время.
+fn lod_animations(
+    time: Res<Time>,
+    mut frame: Local<u32>,
+    lod: Res<ZombieAnimLod>,
+    assets: Res<ZombieAssets>,
+    cameras: Query<&GlobalTransform, With<GameCamera>>,
+    roots: Query<&GlobalTransform>,
+    visibility: Query<&ViewVisibility>,
+    mut animators: Query<(
+        Entity,
+        &mut ZombieAnimator,
+        &mut AnimationPlayer,
+        &mut AnimationGraphHandle,
+    )>,
+    mut lods: Query<&mut ZombieLod>,
+) {
+    *frame = frame.wrapping_add(1);
+    let dt = time.delta_secs();
+    let eye = cameras.iter().next().map(|c| c.translation());
+    for (entity, mut animator, mut player, mut graph) in &mut animators {
+        let distance = match (eye, roots.get(animator.owner)) {
+            (Some(eye), Ok(root)) => eye.distance(root.translation()),
+            _ => 0.0,
+        };
+        let on_screen = animator.meshes.is_empty()
+            || animator
+                .meshes
+                .iter()
+                .any(|m| visibility.get(*m).is_ok_and(|v| v.get()));
+        let animate = !lod.enabled
+            || (on_screen
+                && (*frame).wrapping_add(entity.index_u32()) % update_period(distance) == 0);
+        if animate {
+            if graph.0 != assets.graph {
+                graph.0 = assets.graph.clone();
+            }
+            // Догоняем время, которое анимация стояла (клип сам
+            // заворачивается по длине при следующем шаге).
+            let skipped = core::mem::take(&mut animator.skipped);
+            if skipped > 0.0 {
+                for (_, active) in player.playing_animations_mut() {
+                    if !active.is_paused() {
+                        let t = active.seek_time() + skipped * active.speed();
+                        active.seek_to(t);
+                    }
+                }
+            }
+        } else {
+            if graph.0 != assets.frozen {
+                graph.0 = assets.frozen.clone();
+            }
+            animator.skipped += dt;
+        }
+        if let Ok(mut zombie_lod) = lods.get_mut(animator.owner) {
+            let wanted = ZombieLod {
+                animated: animate,
+                ik: !lod.enabled || distance < IK_DISTANCE,
+            };
+            if zombie_lod.animated != wanted.animated || zombie_lod.ik != wanted.ik {
+                *zombie_lod = wanted;
+            }
         }
     }
 }
@@ -398,5 +549,162 @@ fn cycle_test_clips(
 fn despawn_test_zombie(mut commands: Commands, zombies: Query<Entity, With<TestZombie>>) {
     for entity in &zombies {
         commands.entity(entity).despawn();
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    //! Замер анимации толпы без окна и видеокарты:
+    //! `cargo test --release -p client zombie_anim_bench -- --ignored --nocapture`.
+    //! Нужен `assets/characters/zombies.glb`.
+
+    use std::time::Instant;
+
+    use avian3d::prelude::*;
+    use bevy::prelude::*;
+    use bevy::render::{RenderPlugin, settings::WgpuSettings};
+    use bevy::winit::WinitPlugin;
+    use shared::Gait;
+    use shared::physics::GameLayer;
+    use shared::zombie::Zombie;
+
+    use super::{ZombieAnimLod, ZombieAnimator, ZombieAssets, ZombiePlugin, model_exists};
+    use crate::camera::GameCamera;
+    use crate::foot_ik::{FootIk, FootIkPlugin};
+    use crate::net::GameState;
+
+    fn app() -> App {
+        let mut app = App::new();
+        app.add_plugins(
+            DefaultPlugins
+                .set(RenderPlugin {
+                    render_creation: WgpuSettings {
+                        backends: None,
+                        ..default()
+                    }
+                    .into(),
+                    ..default()
+                })
+                .set(WindowPlugin {
+                    primary_window: None,
+                    exit_condition: bevy::window::ExitCondition::DontExit,
+                    ..default()
+                })
+                .set(AssetPlugin {
+                    file_path: crate::assets_dir(),
+                    ..default()
+                })
+                .disable::<WinitPlugin>()
+                .disable::<bevy::audio::AudioPlugin>()
+                .disable::<bevy::gilrs::GilrsPlugin>(),
+        )
+        .add_plugins((PhysicsPlugins::default(), ZombiePlugin, FootIkPlugin))
+        .init_state::<GameState>();
+        app.finish();
+        app.cleanup();
+        // Земля под всеми, чтобы IK было куда ставить ноги.
+        app.world_mut().spawn((
+            RigidBody::Static,
+            Collider::cuboid(2000.0, 1.0, 2000.0),
+            CollisionLayers::new(GameLayer::World, LayerMask::ALL),
+            Transform::from_xyz(0.0, -0.5, 0.0),
+        ));
+        // Камера в центре на высоте глаз смотрит в -Z: видна примерно
+        // треть толпы, остальные сбоку и за спиной.
+        app.world_mut().spawn((
+            Camera3d::default(),
+            GameCamera::for_tests(),
+            Transform::from_xyz(0.0, 1.7, 0.0).looking_to(Vec3::NEG_Z, Vec3::Y),
+        ));
+        app
+    }
+
+    /// Зомби квадратом через 2 м, все идут: вокруг камеры или (`ahead`)
+    /// перед ней, клином в поле зрения.
+    fn spawn_crowd(app: &mut App, count: usize, ahead: bool) {
+        let side = (count as f32).sqrt().ceil() as i32;
+        let mut n = 0;
+        'outer: for x in 0..side {
+            for z in 0..side {
+                if n == count {
+                    break 'outer;
+                }
+                let mut p = Vec3::new((x - side / 2) as f32 * 2.0 + 1.0, 0.0, (z - side / 2) as f32 * 2.0 + 1.0);
+                if ahead {
+                    // Ряд z отходит от камеры, ширина ряда растёт с
+                    // расстоянием, чтобы все попали в кадр.
+                    let depth = 3.0 + z as f32 * 2.0;
+                    p = Vec3::new((x as f32 / side as f32 - 0.5) * depth * 0.7, 0.0, -depth);
+                }
+                let mut zombie = Zombie::standing(p, (n as f32) * 0.7, n as u8);
+                zombie.gait = Some(Gait::Walk);
+                zombie.speed = 1.4;
+                app.world_mut().spawn((Name::new("Zombie"), zombie));
+                n += 1;
+            }
+        }
+    }
+
+    fn wait_ready(app: &mut App, count: usize) {
+        for _ in 0..3000 {
+            app.update();
+            let world = app.world_mut();
+            let animators = world.query::<&ZombieAnimator>().iter(world).count();
+            let rigs = world.query::<&FootIk>().iter(world).count();
+            if world.contains_resource::<ZombieAssets>() && animators >= count && rigs >= count {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("модели зомби не загрузились");
+    }
+
+    /// Среднее время кадра, мс.
+    fn measure(app: &mut App, frames: u32) -> f64 {
+        for _ in 0..30 {
+            app.update();
+        }
+        let start = Instant::now();
+        for _ in 0..frames {
+            app.update();
+        }
+        start.elapsed().as_secs_f64() * 1000.0 / frames as f64
+    }
+
+    #[test]
+    #[ignore]
+    fn zombie_anim_bench() {
+        if !model_exists() {
+            eprintln!("нет zombies.glb, замер пропущен");
+            return;
+        }
+        for (count, ahead) in [(1000usize, false), (3000, false), (5000, false), (1000, true), (3000, true), (5000, true)] {
+            let mut app = app();
+            spawn_crowd(&mut app, count, ahead);
+            wait_ready(&mut app, count);
+            let world = app.world_mut();
+            let visible = world
+                .query::<(&ZombieAnimator,)>()
+                .iter(world)
+                .map(|(a,)| a.meshes.clone())
+                .collect::<Vec<_>>();
+            let mut on_screen = 0;
+            for meshes in visible {
+                if meshes
+                    .iter()
+                    .any(|m| world.get::<ViewVisibility>(*m).is_some_and(|v| v.get()))
+                {
+                    on_screen += 1;
+                }
+            }
+            app.world_mut().resource_mut::<ZombieAnimLod>().enabled = false;
+            let before = measure(&mut app, 120);
+            app.world_mut().resource_mut::<ZombieAnimLod>().enabled = true;
+            let after = measure(&mut app, 120);
+            println!(
+                "зомби {count:>5} (на экране {on_screen:>5}): все каждый кадр {before:6.1} мс, по расстоянию {after:6.1} мс, в {:.1} раза быстрее",
+                before / after
+            );
+        }
     }
 }

@@ -65,6 +65,21 @@ struct Rooms {
     bedroom: Vec<(String, u32)>,
     bathroom: Vec<(String, u32)>,
     hall: Vec<(String, u32)>,
+    // Особые здания (crate::special).
+    #[serde(default)]
+    grocery: Vec<(String, u32)>,
+    #[serde(default)]
+    pharmacy: Vec<(String, u32)>,
+    #[serde(default)]
+    clothing: Vec<(String, u32)>,
+    #[serde(default)]
+    hardware: Vec<(String, u32)>,
+    #[serde(default)]
+    backroom: Vec<(String, u32)>,
+    #[serde(default)]
+    storage: Vec<(String, u32)>,
+    #[serde(default)]
+    office: Vec<(String, u32)>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -78,7 +93,7 @@ struct File {
 pub struct FurnitureCatalog {
     pub kinds: Vec<FurnitureDef>,
     /// По комнатам: (номер вида, вероятность %).
-    rooms: [Vec<(u16, u32)>; 5],
+    rooms: [Vec<(u16, u32)>; 13],
 }
 
 const BUILTIN: &str = include_str!("../../../assets/furniture.ron");
@@ -109,6 +124,14 @@ impl FurnitureCatalog {
             list(&r.kitchen)?,
             list(&r.bedroom)?,
             list(&r.bathroom)?,
+            list(&r.grocery)?,
+            list(&r.pharmacy)?,
+            list(&r.clothing)?,
+            list(&r.hardware)?,
+            list(&r.backroom)?,
+            list(&r.storage)?,
+            list(&r.office)?,
+            Vec::new(),
         ];
         Ok(Self {
             kinds: file.kinds,
@@ -123,7 +146,20 @@ impl FurnitureCatalog {
             RoomKind::Kitchen => 2,
             RoomKind::Bedroom => 3,
             RoomKind::Bathroom => 4,
+            RoomKind::Grocery => 5,
+            RoomKind::Pharmacy => 6,
+            RoomKind::Clothing => 7,
+            RoomKind::Hardware => 8,
+            RoomKind::Backroom => 9,
+            RoomKind::Storage => 10,
+            RoomKind::Office => 11,
+            RoomKind::Stairs => 12,
         }]
+    }
+
+    /// Номер вида по ключу.
+    pub fn find(&self, key: &str) -> Option<u16> {
+        self.kinds.iter().position(|k| k.key == key).map(|i| i as u16)
     }
 }
 
@@ -135,6 +171,8 @@ pub struct Furniture {
     /// Центр на полу.
     pub x: f32,
     pub z: f32,
+    /// Высота пола под вещью от пола первого этажа, м (у одноэтажных 0).
+    pub y: f32,
     /// Размер по x и z дома (уже с учётом поворота) и высота, м.
     pub size_x: f32,
     pub size_z: f32,
@@ -220,6 +258,7 @@ pub fn furnish_with(plan: &HousePlan, catalog: &FurnitureCatalog) -> Vec<Furnitu
                 };
                 let (span, depth) = match edge {
                     Edge::Door | Edge::FrontDoor => (DOOR_CLEAR_WIDTH, DOOR_CLEAR_DEPTH),
+                    Edge::Gate => (PER_CELL + 4, 2 * DOOR_CLEAR_DEPTH),
                     Edge::Window => (WINDOW_SPAN, 0),
                     _ => continue,
                 };
@@ -273,6 +312,7 @@ pub fn furnish_with(plan: &HousePlan, catalog: &FurnitureCatalog) -> Vec<Furnitu
                 kind,
                 x: (a.x0 + a.x1) as f32 * UNIT / 2.0,
                 z: (a.z0 + a.z1) as f32 * UNIT / 2.0,
+                y: 0.0,
                 size_x: (a.x1 - a.x0) as f32 * UNIT,
                 size_z: (a.z1 - a.z0) as f32 * UNIT,
                 height,

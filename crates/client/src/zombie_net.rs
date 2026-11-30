@@ -17,7 +17,7 @@ use bevy::prelude::*;
 use lightyear::prelude::{Client, MessageReceiver};
 use shared::crowd::Obstacle;
 use shared::zombie::{Zombie, ZombieId};
-use shared::zombie_net::{FORGET_SECS, ZOMBIE_SEND_INTERVAL, ZombieState, ZombieUpdate, read_entries};
+use shared::zombie_net::{FORGET_SECS, MAX_EXTRAPOLATION, ZOMBIE_SEND_INTERVAL, ZombieState, ZombieUpdate, read_entries};
 
 use crate::net::GameState;
 
@@ -64,44 +64,80 @@ struct Known {
 #[derive(Resource, Default)]
 struct KnownZombies(HashMap<u32, Known>);
 
-/// Присланные места: время прихода, место, угол поворота.
+/// Присланные места: время прихода, место, угол поворота, скорость.
 #[derive(Component, Default)]
-pub struct ZombieSamples(VecDeque<(f64, Vec3, f32)>);
+pub struct ZombieSamples(VecDeque<Sample>);
+
+#[derive(Clone, Copy, Debug)]
+struct Sample {
+    t: f64,
+    position: Vec3,
+    yaw: f32,
+    /// Куда и как быстро шёл, м/с: по горизонтали из взгляда и скорости,
+    /// по вертикали из двух последних мест.
+    velocity: Vec3,
+}
+
+/// Быстрее этого (м/с) по вертикали зомби между пакетами не ведём.
+const MAX_CLIMB: f32 = 3.0;
 
 impl ZombieSamples {
-    fn push(&mut self, now: f64, position: Vec3, yaw: f32) {
-        if let Some(&(t, p, y)) = self.0.back() {
-            if p == position && y == yaw {
+    /// Пришло место. `speed`: скорость по горизонтали, м/с, в сторону взгляда.
+    fn push(&mut self, now: f64, position: Vec3, yaw: f32, speed: f32) {
+        let mut velocity = (shared::zombie::facing_of(yaw) * speed).extend(0.0).xzy();
+        if let Some(&last) = self.0.back() {
+            if last.position == position && last.yaw == yaw {
                 return;
             }
-            // Долго стоял и тронулся: ставим «стоял тут» чуть раньше, иначе
-            // первый шаг растянулся бы на всё время стояния.
-            if now - t > INTERPOLATION_DELAY {
-                self.0.push_back((now - ZOMBIE_SEND_INTERVAL.as_secs_f64(), p, y));
+            let dt = (now - last.t) as f32;
+            if dt > 0.02 {
+                velocity.y = ((position.y - last.position.y) / dt).clamp(-MAX_CLIMB, MAX_CLIMB);
+            }
+            // Долго не было пакета (стоял или далёкий, их шлют реже): ставим
+            // «был тут» чуть раньше там, где клиент его сейчас показывает
+            // (стоял или шёл сам), иначе путь растянулся бы на всю паузу
+            // или зомби прыгнул бы назад.
+            if now - last.t > INTERPOLATION_DELAY {
+                let before = now - ZOMBIE_SEND_INTERVAL.as_secs_f64();
+                if let Some((p, y)) = self.at(before) {
+                    self.0.push_back(Sample {
+                        t: before,
+                        position: p,
+                        yaw: y,
+                        velocity: last.velocity,
+                    });
+                }
             }
         }
-        self.0.push_back((now, position, yaw));
+        self.0.push_back(Sample {
+            t: now,
+            position,
+            yaw,
+            velocity,
+        });
         while self.0.len() > MAX_SAMPLES {
             self.0.pop_front();
         }
     }
 
-    /// Место и угол на момент `t`.
+    /// Место и угол на момент `t`. После последнего присланного места зомби
+    /// идёт дальше сам с той же скоростью (не дольше [`MAX_EXTRAPOLATION`]).
     fn at(&self, t: f64) -> Option<(Vec3, f32)> {
         let first = self.0.front()?;
-        if t <= first.0 {
-            return Some((first.1, first.2));
+        if t <= first.t {
+            return Some((first.position, first.yaw));
         }
         for (a, b) in self.0.iter().zip(self.0.iter().skip(1)) {
-            if t <= b.0 {
-                let k = ((t - a.0) / (b.0 - a.0).max(1e-6)) as f32;
-                let turn = (b.2 - a.2 + core::f32::consts::PI).rem_euclid(core::f32::consts::TAU)
+            if t <= b.t {
+                let k = ((t - a.t) / (b.t - a.t).max(1e-6)) as f32;
+                let turn = (b.yaw - a.yaw + core::f32::consts::PI).rem_euclid(core::f32::consts::TAU)
                     - core::f32::consts::PI;
-                return Some((a.1.lerp(b.1, k), a.2 + turn * k));
+                return Some((a.position.lerp(b.position, k), a.yaw + turn * k));
             }
         }
         let last = self.0.back()?;
-        Some((last.1, last.2))
+        let ahead = ((t - last.t) as f32).min(MAX_EXTRAPOLATION);
+        Some((last.position + last.velocity * ahead, last.yaw))
     }
 }
 
@@ -147,13 +183,13 @@ fn receive_zombies(
                         {
                             apply(&mut zombie, &state);
                         }
-                        samples.push(now, state.position(), state.yaw());
+                        samples.push(now, state.position(), state.yaw(), state.speed());
                     }
                     None => {
                         let mut zombie = Zombie::standing(state.position(), state.yaw(), state.variant);
                         apply(&mut zombie, &state);
                         let mut samples = ZombieSamples::default();
-                        samples.push(now, state.position(), state.yaw());
+                        samples.push(now, state.position(), state.yaw(), state.speed());
                         entry.entity = Some(
                             commands
                                 .spawn((Name::new("Zombie"), zombie, ZombieId(id), samples, Obstacle))
@@ -249,16 +285,16 @@ mod tests {
     #[test]
     fn samples_interpolate() {
         let mut s = ZombieSamples::default();
-        s.push(1.0, Vec3::ZERO, 0.0);
-        s.push(1.05, Vec3::X, 0.2);
+        s.push(1.0, Vec3::ZERO, 0.0, 0.0);
+        s.push(1.05, Vec3::X, 0.2, 0.0);
         let (p, y) = s.at(1.025).unwrap();
         assert!((p.x - 0.5).abs() < 1e-4 && (y - 0.1).abs() < 1e-4);
         assert_eq!(s.at(0.5).unwrap().0, Vec3::ZERO);
         assert_eq!(s.at(2.0).unwrap().0, Vec3::X);
         // Угол через ±π идёт коротким путём.
         let mut s = ZombieSamples::default();
-        s.push(0.0, Vec3::ZERO, 3.0);
-        s.push(0.05, Vec3::ZERO, -3.0);
+        s.push(0.0, Vec3::ZERO, 3.0, 0.0);
+        s.push(0.05, Vec3::ZERO, -3.0, 0.0);
         let (_, y) = s.at(0.025).unwrap();
         assert!((y.abs() - core::f32::consts::PI).abs() < 0.05, "{y}");
     }
@@ -266,10 +302,31 @@ mod tests {
     #[test]
     fn standing_then_moving_starts_smoothly() {
         let mut s = ZombieSamples::default();
-        s.push(0.0, Vec3::ZERO, 0.0);
-        s.push(10.0, Vec3::X * 0.18, 0.0);
+        s.push(0.0, Vec3::ZERO, 0.0, 0.0);
+        s.push(10.0, Vec3::X * 0.18, 0.0, 1.5);
         // Сразу после начала движения зомби ещё почти на месте.
         let (p, _) = s.at(9.96).unwrap();
         assert!(p.x < 0.1, "{p}");
+    }
+
+    #[test]
+    fn far_zombie_walks_between_packets() {
+        // Идёт на +X со скоростью 1,5 м/с, пакеты раз в секунду.
+        let east = core::f32::consts::FRAC_PI_2;
+        let mut s = ZombieSamples::default();
+        s.push(0.0, Vec3::ZERO, east, 1.5);
+        let (p, _) = s.at(0.5).unwrap();
+        assert!((p.x - 0.75).abs() < 1e-3 && p.z.abs() < 1e-3, "{p}");
+        // Ведём не дольше MAX_EXTRAPOLATION.
+        let (p, _) = s.at(10.0).unwrap();
+        assert!((p.x - 1.5 * MAX_EXTRAPOLATION).abs() < 1e-3, "{p}");
+        // Следующий пакет: там, где показываем сейчас, зомби не прыгает.
+        let shown = s.at(0.9).unwrap().0;
+        s.push(1.0, Vec3::new(1.5, 0.0, 0.2), east, 1.5);
+        let after = s.at(0.9).unwrap().0;
+        assert!(shown.distance(after) < 1e-3, "{shown} {after}");
+        // И дальше приходит к присланному месту.
+        let (p, _) = s.at(1.0).unwrap();
+        assert!(p.distance(Vec3::new(1.5, 0.0, 0.2)) < 1e-3, "{p}");
     }
 }
