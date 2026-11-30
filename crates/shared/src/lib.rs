@@ -24,6 +24,7 @@ pub mod perf;
 pub mod physics;
 pub mod protocol;
 pub mod seat;
+pub mod sound;
 pub mod terrain;
 pub mod vehicle;
 pub mod weapon;

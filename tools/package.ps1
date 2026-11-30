@@ -52,11 +52,12 @@ $dll = Get-ChildItem (Join-Path $release "build") -Recurse -Filter steam_api64.d
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $dll) { throw "Не нашёл steam_api64.dll в $release\build" }
 Copy-Item $dll.FullName $out -Force
-# Только то, что игра грузит: шрифты и модели. Остальное в assets\
+# Только то, что игра грузит: шрифты, звуки и модели. Остальное в assets\
 # (архивы наборов, старые модели) в папку игры не попадает.
 if (Test-Path "$out\assets") { Remove-Item "$out\assets" -Recurse -Force }
 New-Item -ItemType Directory -Force "$out\assets\characters" | Out-Null
 Copy-Item "assets\fonts" "$out\assets\fonts" -Recurse
+Copy-Item "assets\sounds" "$out\assets\sounds" -Recurse
 foreach ($model in "player.glb", "zombies.glb") {
     if (Test-Path "assets\characters\$model") { Copy-Item "assets\characters\$model" "$out\assets\characters" }
 }

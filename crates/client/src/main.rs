@@ -26,6 +26,7 @@ mod net;
 mod perf_overlay;
 mod player;
 mod settings;
+mod sound;
 mod steam;
 mod terrain;
 mod ui;
@@ -104,6 +105,7 @@ fn main() {
     app.add_plugins(houses::HousesPlugin);
     app.add_plugins(dev_menu::DevMenuPlugin);
     app.add_plugins(weapon::WeaponPlugin);
+    app.add_plugins(sound::SoundPlugin);
 
     if let Some(mode) = start {
         app.add_systems(Startup, move |mut commands: Commands| {
