@@ -24,8 +24,8 @@ if (-not (Test-Path "assets\characters\player.glb")) {
 if (-not (Test-Path "assets\characters\zombies.glb")) {
     Write-Host "Нет assets\characters\zombies.glb: зомби в папке не будет" -ForegroundColor Yellow
 }
-if (-not (Test-Path "assets\vehicles\car.glb")) {
-    Write-Host "Нет assets\vehicles\car.glb: машина будет коробкой" -ForegroundColor Yellow
+if (-not (Get-ChildItem "assets\vehicles\*.glb" -ErrorAction SilentlyContinue)) {
+    Write-Host "Нет моделей машин в assets\vehicles: машины будут коробками" -ForegroundColor Yellow
 }
 
 Step "2. Сборка release (первый раз 10-20 минут, дальше быстро)"
@@ -61,9 +61,11 @@ Copy-Item "assets\sounds" "$out\assets\sounds" -Recurse
 foreach ($model in "player.glb", "zombies.glb") {
     if (Test-Path "assets\characters\$model") { Copy-Item "assets\characters\$model" "$out\assets\characters" }
 }
-if (Test-Path "assets\vehicles\car.glb") {
+# Модели машин: по файлу на вид (car.glb от прежней сборки игра уже не грузит).
+$cars = Get-ChildItem "assets\vehicles\*.glb" -ErrorAction SilentlyContinue | Where-Object Name -ne "car.glb"
+if ($cars) {
     New-Item -ItemType Directory -Force "$out\assets\vehicles" | Out-Null
-    Copy-Item "assets\vehicles\car.glb" "$out\assets\vehicles"
+    $cars | Copy-Item -Destination "$out\assets\vehicles"
 }
 $size = (Get-ChildItem $out -Recurse -File | Measure-Object Length -Sum).Sum / 1MB
 Write-Host ("Готово: {0} ({1:N0} МБ)" -f $out, $size) -ForegroundColor Green
