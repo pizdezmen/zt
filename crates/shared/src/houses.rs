@@ -18,6 +18,7 @@ use worldgen::building::{
     CELL, DOOR_WIDTH, Edge, FLOOR_THICKNESS, PieceKind, RoomKind, WALL_HEIGHT, WALL_THICKNESS,
     generate_house, pieces,
 };
+use worldgen::furniture::{Furniture, FurnitureCatalog, furnish};
 use worldgen::plan::{PlanHouse, WorldPlan};
 
 use crate::physics::{GameLayer, StreamCharacters, StreamVehicles, stream_points};
@@ -53,6 +54,8 @@ pub enum BlockKind {
     Ramp,
     /// Плоская крыша на стенах.
     Roof,
+    /// Мебель: номер вида в [`FurnitureCatalog`].
+    Furniture(u16),
 }
 
 /// Блок дома в координатах дома (x вдоль фасада, z вглубь, y от верха пола).
@@ -70,7 +73,7 @@ pub fn house_transform(house: &PlanHouse) -> Transform {
         .with_rotation(Quat::from_rotation_y(house.yaw))
 }
 
-/// Все блоки дома: пол и стены из плана, фундамент под каждой клеткой до
+/// Все блоки дома: пол, стены и мебель из плана, фундамент под каждой клеткой до
 /// земли, плоская крыша над каждой клеткой (со свесом над внешними стенами)
 /// и пандус от входной двери вниз до земли.
 pub fn house_blocks(house: &PlanHouse, terrain: &TerrainData) -> Vec<Block> {
@@ -171,7 +174,31 @@ pub fn house_blocks(house: &PlanHouse, terrain: &TerrainData) -> Vec<Block> {
             rotation: Quat::from_rotation_x(-angle),
         });
     }
+    // Мебель коробками (пока моделей нет).
+    for f in furnish(&plan) {
+        out.push(Block {
+            kind: BlockKind::Furniture(f.kind),
+            center: Vec3::new(f.x, f.height / 2.0, f.z),
+            half: Vec3::new(f.size_x / 2.0, f.height / 2.0, f.size_z / 2.0),
+            rotation: Quat::IDENTITY,
+        });
+    }
     out
+}
+
+/// Мебель дома с номерами (номер = место в [`furnish`]) и центром на полу в мире.
+pub fn house_furniture(house: &PlanHouse) -> Vec<(u16, Furniture, Vec3)> {
+    let tf = house_transform(house);
+    furnish(&generate_house(house.seed))
+        .into_iter()
+        .enumerate()
+        .map(|(i, f)| (i as u16, f, tf.transform_point(Vec3::new(f.x, 0.0, f.z))))
+        .collect()
+}
+
+/// Вид мебели по номеру.
+pub fn furniture_def(kind: u16) -> Option<&'static worldgen::furniture::FurnitureDef> {
+    FurnitureCatalog::builtin().kinds.get(kind as usize)
 }
 
 /// Составной коллайдер дома из его блоков.
@@ -358,10 +385,21 @@ mod tests {
             let blocks = house_blocks(house, &terrain);
             let tf = house_transform(house);
             let collider = house_collider(&blocks);
-            // Центр первой комнаты: крыша и пол на своих высотах.
-            let (cx, cz) = house.to_world(CELL / 2.0, CELL / 2.0);
+            // Центр первой клетки без мебели: крыша и пол на своих высотах.
             let gen_plan = generate_house(house.seed);
-            if gen_plan.room_at(0, 0).is_some() {
+            let free = (0..gen_plan.depth)
+                .flat_map(|z| (0..gen_plan.width).map(move |x| (x, z)))
+                .filter(|&(x, z)| gen_plan.room_at(x as i64, z as i64).is_some())
+                .map(|(x, z)| Vec3::new((x as f32 + 0.5) * CELL, 1.0, (z as f32 + 0.5) * CELL))
+                .find(|p| {
+                    !blocks.iter().any(|b| {
+                        matches!(b.kind, BlockKind::Furniture(_))
+                            && (p.x - b.center.x).abs() <= b.half.x
+                            && (p.z - b.center.z).abs() <= b.half.z
+                    })
+                });
+            if let Some(local) = free {
+                let (cx, cz) = house.to_world(local.x, local.z);
                 // Сверху луч упирается в крышу, изнутри (с 1 м над полом) в пол.
                 let ray = |y: f32| {
                     collider
