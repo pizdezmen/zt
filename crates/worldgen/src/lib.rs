@@ -7,4 +7,5 @@
 
 pub mod building;
 pub mod noise;
+pub mod relief;
 pub mod terrain;
