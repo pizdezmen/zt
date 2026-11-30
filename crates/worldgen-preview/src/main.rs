@@ -23,7 +23,8 @@
 //!   равнина, оливковый холмы, бежевый возвышенность, серый горы);
 //! - `world.png`: ПРЕДЛОЖЕНИЕ, план мира поверх `relief.png`: озёра и реки
 //!   (тонкие ручьи, реки толще) и поселения: тёмно-красные города,
-//!   красные городки, оранжевые сёла, жёлтые хутора;
+//!   красные городки, оранжевые сёла, жёлтые хутора; дороги: тёмные
+//!   трассы, светлые дороги, коричневые грунтовки, чёрные квадраты мосты;
 //! - `report.txt`: настройки, высоты, размер файла рельефа, дома, время.
 
 use std::path::PathBuf;
@@ -37,6 +38,7 @@ mod map;
 use worldgen::building::{self, HousePlan};
 use worldgen::hydro::{Stream, generate_hydro};
 use worldgen::relief::{Landform, ReliefSettings, generate_varied};
+use worldgen::roads::{RoadClass, build_roads};
 use worldgen::settlements::{SettlementKind, place_settlements};
 use worldgen::terrain::{TerrainSettings, generate};
 
@@ -143,6 +145,18 @@ fn main() {
     let towns = place_settlements(args.seed, &carved, &hydro, &varied.landforms);
     let towns_time = started.elapsed();
     layers::draw_settlements(&mut world, &towns);
+    let started = Instant::now();
+    let net = build_roads(&carved, &hydro, &varied.landforms, &towns);
+    let roads_time = started.elapsed();
+    layers::draw_roads(&mut world, &net);
+    let roads_report = format!(
+        "трассы {:.1} км, дороги {:.1} км, грунтовки {:.1} км, мостов {}, проложены за {:.2} с",
+        net.length(RoadClass::Highway) / 1000.0,
+        net.length(RoadClass::Road) / 1000.0,
+        net.length(RoadClass::Track) / 1000.0,
+        net.bridges.len(),
+        roads_time.as_secs_f32(),
+    );
     let towns_report: Vec<String> = SettlementKind::ALL
         .iter()
         .map(|&k| format!("{} {}", settlement_name(k), towns.iter().filter(|s| s.kind == k).count()))
@@ -218,6 +232,7 @@ fn main() {
          построен за {:.2} с\n\
          Вода (предложение, world.png): {water_report}\n\
          Поселения (предложение, world.png): {}, расставлены за {:.2} с\n\
+         Дороги (предложение, world.png): {roads_report}\n\
          Дома ({}):\n{house_report}",
         s.seed,
         s.size,
