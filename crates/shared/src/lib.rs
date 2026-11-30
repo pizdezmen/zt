@@ -18,6 +18,7 @@ pub mod houses;
 pub mod input;
 pub mod inventory;
 pub mod inventory_net;
+pub mod loot;
 pub mod movement;
 pub mod obstacle;
 pub mod perf;
