@@ -11,6 +11,8 @@ use bevy::prelude::*;
 use lightyear::prelude::server::*;
 use lightyear::prelude::*;
 use shared::zombie::ZombieBody;
+
+use crate::zombie_brain::ZombieMind;
 use shared::zombie_net::{
     ENTRIES_PER_MESSAGE, ENTRY_BYTES, LEFT_PER_MESSAGE, REFRESH_SECS, REPEATS,
     ZOMBIE_SEND_INTERVAL, ZOMBIE_VIEW_DISTANCE, ZombieState, ZombieUpdate, ZombieUpdateChannel,
@@ -65,7 +67,7 @@ fn cell_of(p: Vec3) -> IVec2 {
 pub fn send_zombies(
     time: Res<Time>,
     mut clock: ResMut<ZombieSendClock>,
-    bodies: Query<(&ZombieBody, &SimPosition, &Facing, &MotionState)>,
+    bodies: Query<(&ZombieBody, &SimPosition, &Facing, &MotionState, Option<&ZombieMind>)>,
     players: Query<(&SimPosition, Option<&Seated>), With<Player>>,
     vehicles: Query<(&Vehicle, &VehicleState)>,
     mut clients: Query<
@@ -84,10 +86,11 @@ pub fn send_zombies(
     // Все зомби: номер, состояние, место; и сетка клеток.
     let zombies: Vec<(u32, ZombieState, Vec3)> = bodies
         .iter()
-        .map(|(body, position, facing, state)| {
+        .map(|(body, position, facing, state, mind)| {
             (
                 body.id,
-                ZombieState::from_body(position.0, facing.0, state, body.variant),
+                ZombieState::from_body(position.0, facing.0, state, body.variant)
+                    .with_attack(mind.is_some_and(ZombieMind::attacking)),
                 position.0,
             )
         })

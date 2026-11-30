@@ -665,7 +665,7 @@ pub fn seat_requests(
 
 /// Куда встаёт вышедший: у своей двери, если там свободно, иначе с другой
 /// стороны, спереди, сзади; если всё занято, на крышу.
-fn exit_spot(
+pub fn exit_spot(
     spec: &VehicleSpec,
     state: &VehicleState,
     seat: u8,

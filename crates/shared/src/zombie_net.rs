@@ -63,6 +63,7 @@ pub struct ZombieState {
     /// Взгляд: 256 шагов на полный круг.
     pub yaw: u8,
     /// Биты 0–1: темп (0 стоит, 1 шагом, 2 бегом, 3 спринт). Бит 2: в воздухе.
+    /// Бит 3: замахнулся и бьёт.
     pub flags: u8,
     /// Скорость по горизонтали, 1/20 м/с.
     pub speed: u8,
@@ -115,6 +116,21 @@ impl ZombieState {
 
     pub fn airborne(&self) -> bool {
         self.flags & 4 != 0
+    }
+
+    /// То же состояние, но зомби бьёт (или нет).
+    pub fn with_attack(mut self, attacking: bool) -> Self {
+        if attacking {
+            self.flags |= 8;
+        } else {
+            self.flags &= !8;
+        }
+        self
+    }
+
+    /// Зомби сейчас бьёт (идёт удар, по нему клиент играет клип удара).
+    pub fn attacking(&self) -> bool {
+        self.flags & 8 != 0
     }
 
     pub fn speed(&self) -> f32 {
@@ -209,6 +225,9 @@ mod tests {
         assert!(r.position().distance(p) < 0.02, "{}", r.position());
         assert_eq!(r.gait(), Some(Gait::Run));
         assert!(!r.airborne());
+        assert!(!r.attacking());
+        assert!(r.with_attack(true).attacking());
+        assert_eq!(r.with_attack(true).gait(), Some(Gait::Run));
         assert!((r.speed() - 3.6).abs() < 0.05);
         assert_eq!(r.variant, 41);
         let yaw = yaw_of(Vec2::new(0.6, -0.8)).rem_euclid(core::f32::consts::TAU);
