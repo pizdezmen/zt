@@ -661,3 +661,118 @@ fn zombie_attacks_player() {
     assert_eq!(health.deaths, 1, "{health:?}");
     assert!(health.current > 80.0, "{health:?}");
 }
+
+const MELEE_PORT: u16 = 5932;
+
+fn zombie_health(server: &mut App) -> Vec<f32> {
+    server
+        .world_mut()
+        .query_filtered::<&shared::zombie::Health, With<ZombieBody>>()
+        .iter(server.world())
+        .map(|h| h.0)
+        .collect()
+}
+
+/// Игрок с битой в руках бьёт подошедшего зомби: здоровье убывает, удар
+/// тратит выносливость, третий удар убивает.
+#[test]
+fn bat_hits_zombie() {
+    use inventory::{ItemCatalog, ItemStack};
+
+    let mut server = server_app_on(MELEE_PORT);
+    let mut client = client_app_on(MELEE_PORT);
+    run_both(&mut server, &mut client, Duration::from_secs(2));
+
+    // Бита в первом слоте, он выбран.
+    let c = ItemCatalog::builtin();
+    {
+        let mut q = server
+            .world_mut()
+            .query_filtered::<&mut inventory::Inventory, With<Player>>();
+        let mut inv = q.single_mut(server.world_mut()).unwrap();
+        inv.hotbar[0] = Some(ItemStack::new(c.by_key("bat_01").unwrap(), 1));
+        inv.selected = 0;
+    }
+    // Один зомби в 6 м перед игроком: подходит вплотную.
+    server.world_mut().insert_resource(DevMode);
+    client
+        .world_mut()
+        .query_filtered::<&mut MessageSender<DevRequest>, With<Client>>()
+        .single_mut(client.world_mut())
+        .unwrap()
+        .send::<DevChannel>(DevRequest::SpawnZombies { variant: None, count: 1 });
+    run_both(&mut server, &mut client, Duration::from_secs(3));
+    assert_eq!(zombie_health(&mut server), vec![100.0]);
+
+    // Смотрим на зомби и бьём.
+    let me = server
+        .world_mut()
+        .query_filtered::<&SimPosition, With<Player>>()
+        .single(server.world())
+        .unwrap()
+        .0;
+    let zombie = server
+        .world_mut()
+        .query_filtered::<&SimPosition, With<ZombieBody>>()
+        .single(server.world())
+        .unwrap()
+        .0;
+    let mut input = PlayerInput {
+        aim: Some((zombie - me).xz().normalize()),
+        ..default()
+    };
+    input.presses.press_action(Action::Swing);
+    client.world_mut().resource_mut::<TestInput>().0 = input.clone();
+    run_both(&mut server, &mut client, Duration::from_millis(1000));
+    let hp = zombie_health(&mut server);
+    assert_eq!(hp, vec![55.0], "бита не попала");
+    let stamina = *server
+        .world_mut()
+        .query_filtered::<&shared::needs::Stamina, With<Player>>()
+        .single(server.world())
+        .unwrap();
+    assert!(stamina.value < 100.0, "удар не потратил сил: {stamina:?}");
+
+    for _ in 0..2 {
+        input.presses.press_action(Action::Swing);
+        client.world_mut().resource_mut::<TestInput>().0 = input.clone();
+        run_both(&mut server, &mut client, Duration::from_millis(1000));
+    }
+    assert!(zombie_health(&mut server).is_empty(), "зомби не умер");
+}
+
+/// Удар без оружия в руках (или не тем ударом) зомби не ранит.
+#[test]
+fn swing_without_bat_does_nothing() {
+    let mut server = server_app_on(MELEE_PORT + 1);
+    let mut client = client_app_on(MELEE_PORT + 1);
+    run_both(&mut server, &mut client, Duration::from_secs(2));
+    server.world_mut().insert_resource(DevMode);
+    client
+        .world_mut()
+        .query_filtered::<&mut MessageSender<DevRequest>, With<Client>>()
+        .single_mut(client.world_mut())
+        .unwrap()
+        .send::<DevChannel>(DevRequest::SpawnZombies { variant: None, count: 1 });
+    run_both(&mut server, &mut client, Duration::from_secs(3));
+    let me = server
+        .world_mut()
+        .query_filtered::<&SimPosition, With<Player>>()
+        .single(server.world())
+        .unwrap()
+        .0;
+    let zombie = server
+        .world_mut()
+        .query_filtered::<&SimPosition, With<ZombieBody>>()
+        .single(server.world())
+        .unwrap()
+        .0;
+    let mut input = PlayerInput {
+        aim: Some((zombie - me).xz().normalize()),
+        ..default()
+    };
+    input.presses.press_action(Action::Swing);
+    client.world_mut().resource_mut::<TestInput>().0 = input;
+    run_both(&mut server, &mut client, Duration::from_millis(1000));
+    assert_eq!(zombie_health(&mut server), vec![100.0]);
+}

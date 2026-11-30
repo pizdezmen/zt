@@ -9,6 +9,7 @@
 //! ходьбы это руль и газ, а прыжок это ручной тормоз.
 //! С оружием в руках «удар рукой» не бьёт: эта кнопка стреляет (см. `weapon`).
 //! С едой или водой в руках эта кнопка ест или пьёт (см. `vitals`).
+//! С битой, ножом или топором бьёт ими (см. `shared::melee`).
 
 use bevy::prelude::*;
 use lightyear::prelude::input::client::InputSystems;
@@ -164,6 +165,14 @@ fn read_input(
         consume.0 = true;
     }
 
+    // Холодное оружие в руках: эта кнопка бьёт им.
+    let melee = crate::weapon::melee_in_hands(&mine, &catalog);
+    if just(Control::Punch)
+        && let Some(def) = melee
+    {
+        input.presses.press_action(def.style.action());
+    }
+
     let action = [
         (Control::Jump, Action::Jump),
         (Control::Roll, Action::Roll),
@@ -179,7 +188,9 @@ fn read_input(
     // С оружием в руках эта кнопка стреляет, с едой ест (выше).
     .filter(|(control, _)| {
         *control != Control::Punch
-            || (crate::weapon::gun_in_hands(&mine, &catalog).is_none() && food_in_hands.is_none())
+            || (crate::weapon::gun_in_hands(&mine, &catalog).is_none()
+                && food_in_hands.is_none()
+                && melee.is_none())
     })
     .find(|(control, _)| just(*control))
     .map(|(_, action)| action);

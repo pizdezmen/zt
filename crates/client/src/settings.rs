@@ -223,7 +223,7 @@ impl Control {
             Control::Prone => "Лечь / ползти",
             Control::Jump => "Прыжок (в машине ручной тормоз)",
             Control::Roll => "Кувырок",
-            Control::Punch => "Удар рукой / выстрел",
+            Control::Punch => "Удар / выстрел",
             Control::Kick => "Удар ногой",
             Control::Throw => "Бросок",
             Control::Wave => "Помахать",

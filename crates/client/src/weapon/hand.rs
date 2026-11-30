@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Холодное оружие в руке: поворот вокруг пальцев (оси кости), радианы.
+const MELEE_TWIST: f32 = -1.3;
+
 /// Висит на персонаже: какое оружие у него в руке и сущность модели.
 #[derive(Component)]
 pub(super) struct Held {
@@ -29,7 +32,8 @@ pub(super) struct Slide {
 }
 
 /// Каждому персонажу: в правую руку модель того, что у него в руках
-/// (только оружие; остальные вещи в руке пока не видны).
+/// (огнестрел или холодное оружие; остальные вещи в руке пока не видны).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn hold_guns(
     mut commands: Commands,
     catalog: Res<ItemCatalog>,
@@ -42,10 +46,10 @@ pub(super) fn hold_guns(
 ) {
     let Some(assets) = assets else { return };
     for (player, outfit, held) in &players {
-        let gun = outfit
-            .in_hands
-            .and_then(|id| Some((id, catalog.get(id)?.gun.as_ref()?)));
-        let want = gun.map(|(id, _)| id);
+        let def = outfit.in_hands.and_then(|id| catalog.get(id));
+        let gun = def.and_then(|d| d.gun.as_ref());
+        let melee = def.and_then(|d| d.melee.as_ref());
+        let want = outfit.in_hands.filter(|_| gun.is_some() || melee.is_some());
         if held.is_some_and(|h| h.item == want) {
             continue;
         }
@@ -60,48 +64,70 @@ pub(super) fn hold_guns(
             commands.entity(old).despawn();
         }
         let mut model = None;
-        if let (Some((_, gun)), Some(hand)) = (gun, hand) {
+        if let (Some(hand), true) = (hand, want.is_some()) {
             // Кость может быть в масштабе модели (Mixamo в сантиметрах):
             // оружие в метрах, масштаб убираем.
             let scale = globals
                 .get(hand)
                 .map_or(1.0, |g| g.compute_transform().scale.x.max(1e-4));
+            // Ствол (-Z модели) вдоль пальцев (+Y кости), верх (+Y) к большому
+            // пальцу.
+            let mut rotation = Quat::from_rotation_x(core::f32::consts::FRAC_PI_2)
+                * Quat::from_rotation_y(core::f32::consts::PI);
+            if melee.is_some() {
+                // Бита, нож, топор: рукоять в кулаке, длина (-Z модели) от
+                // кулака в сторону большого пальца.
+                // Ещё повернуть вокруг пальцев, чтобы в опущенной руке
+                // оружие смотрело вперёд-вниз, а не за спину.
+                rotation = Quat::from_rotation_y(MELEE_TWIST)
+                    * rotation
+                    * Quat::from_rotation_x(core::f32::consts::FRAC_PI_2);
+            }
             let transform = Transform {
                 translation: GRIP_OFFSET / scale,
-                // Ствол (-Z модели) вдоль пальцев (+Y кости), верх (+Y) к большому пальцу.
-                rotation: Quat::from_rotation_x(core::f32::consts::FRAC_PI_2)
-                    * Quat::from_rotation_y(core::f32::consts::PI),
+                rotation,
                 scale: Vec3::splat(1.0 / scale),
             };
             let entity = commands
                 .spawn((
                     Name::new("GunModel"),
-                    GunModel { long: gun.long },
                     transform,
                     Visibility::default(),
                     ChildOf(hand),
                 ))
                 .id();
-            if model_exists(&gun.model) {
+            let model_name = gun.map(|g| &g.model).or(melee.map(|m| &m.model));
+            let file_ok = model_name.is_some_and(|m| model_exists(m));
+            if let (true, Some(name)) = (file_ok, model_name) {
                 commands.entity(entity).insert(WorldAssetRoot(
-                    asset_server.load(GltfAssetLabel::Scene(0).from_asset(weapon_file(&gun.model))),
-                ));
-            } else {
-                commands
-                    .entity(entity)
-                    .insert(GunPoints::fallback(gun.long))
-                    .with_child((
-                    Mesh3d(assets.placeholder.0.clone()),
-                    MeshMaterial3d(assets.placeholder.1.clone()),
-                    Transform::from_xyz(0.0, 0.0, -0.08),
+                    asset_server.load(GltfAssetLabel::Scene(0).from_asset(weapon_file(name))),
                 ));
             }
-            commands.entity(entity).with_child((
-                Name::new("Muzzle"),
-                Muzzle { owner: player },
-                Transform::from_translation(muzzle_of(&gun.model)),
-                Visibility::default(),
-            ));
+            if let Some(gun) = gun {
+                commands.entity(entity).insert(GunModel { long: gun.long });
+                if !file_ok {
+                    commands
+                        .entity(entity)
+                        .insert(GunPoints::fallback(gun.long))
+                        .with_child((
+                            Mesh3d(assets.placeholder.0.clone()),
+                            MeshMaterial3d(assets.placeholder.1.clone()),
+                            Transform::from_xyz(0.0, 0.0, -0.08),
+                        ));
+                }
+                commands.entity(entity).with_child((
+                    Name::new("Muzzle"),
+                    Muzzle { owner: player },
+                    Transform::from_translation(muzzle_of(&gun.model)),
+                    Visibility::default(),
+                ));
+            }
+            if let Some(melee) = melee {
+                commands.entity(entity).insert(MeleeModel);
+                if !file_ok {
+                    spawn_melee_placeholder(&mut commands, entity, &assets, melee.style);
+                }
+            }
             model = Some(entity);
         }
         commands.entity(player).insert(Held { item: want, model });

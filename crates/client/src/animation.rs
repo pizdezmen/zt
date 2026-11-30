@@ -198,6 +198,9 @@ fn choose(state: &MotionState) -> Choice {
             Action::ThumbsUp => "standing_thumbs_up",
             Action::Point => "pointing",
             Action::Drink => "drinking",
+            // Клипов ударов оружием нет: тело как при ударе рукой, правую
+            // руку с оружием ведёт код (`weapon::melee`).
+            Action::Swing | Action::Chop | Action::Stab => "punching",
         };
         choice.looped = false;
         choice.seq = active.seq;

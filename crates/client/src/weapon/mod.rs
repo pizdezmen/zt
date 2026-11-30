@@ -17,6 +17,7 @@
 //! Модели оружия лежат в `assets/weapons/<model>.glb` (собираются локально,
 //! см. `tools/convert_synty_weapons.py`). Нет файла: в руке тёмная коробка.
 //! Анимаций с оружием пока нет: оружие просто в правой руке.
+//! Холодное оружие (бита, нож, топор) тоже здесь, см. `melee`.
 
 use std::collections::VecDeque;
 
@@ -46,12 +47,14 @@ mod ammo_text;
 mod effects;
 mod flight;
 mod hand;
+mod melee;
 mod pose;
 
 use ammo_text::*;
 use effects::*;
 use flight::*;
 use hand::*;
+use melee::*;
 use pose::*;
 
 /// Дальше этого прицел не ищет, м.
@@ -89,12 +92,13 @@ impl Plugin for WeaponPlugin {
                         .chain()
                         .run_if(in_state(GameState::InGame)),
                     (kick_slides, fade_flashes, move_particles),
+                    melee_blood,
                     update_ammo_text,
                 ),
             )
             .add_systems(
                 PostUpdate,
-                (find_arm_bones, find_gun_points, hold_pose)
+                (find_arm_bones, find_gun_points, hold_pose, swing_pose)
                     .chain()
                     .after(TransformSystems::Propagate)
                     .after(crate::foot_ik::FootIkSystems),
@@ -111,6 +115,15 @@ pub fn gun_in_hands<'a>(
     let stack = mine.0.as_ref()?.in_hands()?;
     let gun = catalog.get(stack.item)?.gun.as_ref()?;
     Some((stack, gun))
+}
+
+/// Холодное оружие в руках у своего игрока.
+pub fn melee_in_hands<'a>(
+    mine: &'a MyInventory,
+    catalog: &'a ItemCatalog,
+) -> Option<&'a shared::melee::MeleeDef> {
+    let stack = mine.0.as_ref()?.in_hands()?;
+    catalog.get(stack.item)?.melee.as_ref()
 }
 
 /// Своя стрельба: номера выстрелов, ещё не разобранные сервером, когда
@@ -141,6 +154,7 @@ struct WeaponAssets {
     blood: (Handle<Mesh>, Handle<StandardMaterial>),
     dust: (Handle<Mesh>, Handle<StandardMaterial>),
     placeholder: (Handle<Mesh>, Handle<StandardMaterial>),
+    melee: MeleeLooks,
 }
 
 fn weapon_file(model: &str) -> String {
@@ -210,7 +224,9 @@ fn setup_assets(
             ..default()
         }),
     );
+    let melee = MeleeLooks::new(&mut meshes, &mut materials);
     commands.insert_resource(WeaponAssets {
+        melee,
         tracer,
         flash,
         blood,

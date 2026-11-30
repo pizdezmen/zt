@@ -88,6 +88,12 @@ pub enum Action {
     ThumbsUp,
     Point,
     Drink,
+    /// Удар холодным оружием наотмашь (бита), см. [`crate::melee`].
+    Swing,
+    /// Удар сверху вниз (топор).
+    Chop,
+    /// Тычок (нож).
+    Stab,
 }
 
 impl Action {
@@ -105,6 +111,11 @@ impl Action {
             Action::ThumbsUp => 126.0,
             Action::Point => 84.0,
             Action::Drink => 267.0,
+            // Удары оружием без клипов (рука ведётся кодом у клиента), по
+            // ощущению: бита 0,8 с, топор 1 с, нож 0,5 с.
+            Action::Swing => 24.0,
+            Action::Chop => 30.0,
+            Action::Stab => 15.0,
         };
         frames / 30.0
     }
@@ -137,6 +148,26 @@ impl Action {
         match self {
             Action::Roll | Action::Slide => Some(CROUCHING_HEIGHT),
             _ => None,
+        }
+    }
+
+    /// Удар оружием: когда он доходит до цели, с от начала действия.
+    pub fn melee_hit_at(self) -> Option<f32> {
+        match self {
+            Action::Swing => Some(0.35),
+            Action::Chop => Some(0.5),
+            Action::Stab => Some(0.2),
+            _ => None,
+        }
+    }
+
+    /// Сколько выносливости стоит действие. Не хватает: не начинается.
+    pub fn stamina_cost(self) -> f32 {
+        match self {
+            Action::Swing => 12.0,
+            Action::Chop => 18.0,
+            Action::Stab => 6.0,
+            _ => 0.0,
         }
     }
 
@@ -478,7 +509,7 @@ fn step_character(
     // --- Позы и разовые действия ---
     if on_ground {
         change_stance(&world, state, facing, &fresh, sprinting, move_dir, position.0);
-        start_requested_action(state, facing, &fresh, move_dir);
+        start_requested_action(state, facing, &fresh, move_dir, stamina.as_deref_mut());
     }
     let takeoff = advance_action(state, dt, has_move);
 
@@ -710,11 +741,20 @@ fn start_requested_action(
     facing: &mut Facing,
     fresh: &NewPresses,
     move_dir: Vec2,
+    stamina: Option<&mut Stamina>,
 ) {
     let Some(action) = fresh.action else { return };
     let can_start = state.action.is_none_or(|a| a.action.cancel_on_move());
     if !can_start {
         return;
+    }
+    // Удар стоит сил: не хватает, не бьёт.
+    let cost = action.stamina_cost();
+    if cost > 0.0 {
+        let Some(stamina) = stamina else { return };
+        if state.stance != Stance::Standing || !stamina.spend(cost) {
+            return;
+        }
     }
     let action = match action {
         Action::Jump if state.speed > 2.0 => Action::RunningJump,
