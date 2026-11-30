@@ -2,7 +2,7 @@
 //!
 //! Списки в меню клиент собирает сам из того, что уже есть в игре: вещи из
 //! каталога предметов ([`crate::inventory::ItemCatalog`]), зомби из моделей в
-//! `zombies.glb`. Новая вещь или модель появляется в меню без правок кода.
+//! `zombies.glb`, машины из видов машин ([`VehicleKind::ALL`]). Новая вещь или модель появляется в меню без правок кода.
 //!
 //! Сюда же идут проверочные клавиши: F6–F9 (всего зомби на карте) и F10
 //! (пробный набор вещей). Это те же просьбы, что из меню, с той же проверкой.
@@ -17,6 +17,7 @@ use lightyear::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::inventory::ItemId;
+use crate::vehicle::VehicleKind;
 
 /// Выделенный сервер запущен с `--dev`: меню разработчика работает у всех.
 #[derive(Resource, Debug, Default, Clone, Copy)]
@@ -30,8 +31,8 @@ pub enum DevRequest {
     /// Поставить `count` зомби с моделью `variant` (номер в `zombies.glb`)
     /// перед собой. `None`: модели случайные.
     SpawnZombies { variant: Option<u8>, count: u16 },
-    /// Поставить машину перед собой.
-    SpawnVehicle,
+    /// Поставить машину этого вида перед собой.
+    SpawnVehicle { kind: VehicleKind },
     /// Нагрузочная проверка (F6–F9): пусть зомби на карте станет ровно
     /// `count`. Новые встают кругом вокруг игрока, лишние убираются.
     SetZombieCount { count: u32 },

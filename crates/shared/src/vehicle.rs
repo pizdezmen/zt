@@ -37,41 +37,17 @@ use crate::physics::GameLayer;
 use crate::seat::Seated;
 use crate::terrain::Terrain;
 
-// Размеры кузова, колёс и мест сняты с модели машины из набора Synty
-// (tools/convert_synty_car.py печатает их при сборке car.glb). Поменял
-// модель: поменяй и их, иначе колёса и люди окажутся не на своих местах.
+mod kinds;
+pub use kinds::{VehicleKind, VehicleSpec, WheelSpec};
 
-/// Кузов: ширина, высота, длина, м. Коробка от днища до крыши, без зеркал.
-pub const BODY_SIZE: Vec3 = Vec3::new(2.0, 1.64, 4.97);
-/// Масса, кг.
-pub const MASS: f32 = 1200.0;
-/// Радиус колеса, м.
-pub const WHEEL_RADIUS: f32 = 0.465;
-/// Ширина колеса (только для картинки), м.
-pub const WHEEL_WIDTH: f32 = 0.31;
+// Размеры кузова, колёс и мест у каждого вида машины свои (сняты с моделей,
+// см. `kinds`). Здесь общее для всех машин.
+
 /// Ход подвески: от точки крепления до центра колеса, когда колесо висит, м.
 pub const SUSPENSION_REST: f32 = 0.5;
-/// Жёсткость пружины, Н/м. Под весом машины пружина садится на ~13 см.
-const SPRING: f32 = 22_000.0;
-/// Амортизатор, Н·с/м.
-const DAMPER: f32 = 2_600.0;
-/// Колея (между левым и правым колесом) и база (между передним и задним), м.
-const TRACK: f32 = 1.74;
-const WHEELBASE: f32 = 2.94;
-/// Высота точек крепления подвески от центра кузова, м. Под весом машины
-/// центр колеса встаёт на 0.71 ниже центра кузова, как у модели.
-const ANCHOR_Y: f32 = -0.345;
+/// Наибольшее число колёс у машины (грузовики с двумя задними осями).
+pub const MAX_WHEELS: usize = 6;
 
-/// Сила мотора на двух задних колёсах на месте, Н. С ростом скорости падает
-/// до нуля на [`MAX_SPEED`].
-const ENGINE_FORCE: f32 = 6_500.0;
-/// Наибольшая скорость вперёд и назад, м/с (108 и 25 км/ч).
-pub const MAX_SPEED: f32 = 30.0;
-const MAX_REVERSE_SPEED: f32 = 7.0;
-/// Тормоз на все четыре колеса вместе, Н.
-const BRAKE_FORCE: f32 = 14_000.0;
-/// Ручник на задние колёса вместе, Н.
-const HANDBRAKE_FORCE: f32 = 9_000.0;
 /// Сцепление шины с землёй: сила трения не больше этого, умноженного на вес
 /// на колесе.
 const GRIP: f32 = 1.1;
@@ -79,10 +55,6 @@ const GRIP: f32 = 1.1;
 const HANDBRAKE_GRIP: f32 = 0.45;
 /// Какую долю бокового скольжения шина гасит за один подшаг (0..1).
 const SIDE_STIFFNESS: f32 = 0.35;
-/// Сопротивление качению, Н на м/с, на колесо.
-const ROLLING_RESISTANCE: f32 = 25.0;
-/// Сопротивление воздуха: сила = это × скорость², Н.
-const AIR_DRAG: f32 = 0.45;
 /// Угол поворота передних колёс на месте и на большой скорости, рад.
 const MAX_STEER: f32 = 0.6;
 const MAX_STEER_FAST: f32 = 0.16;
@@ -92,51 +64,37 @@ const STEER_FAST_SPEED: f32 = 25.0;
 const STEER_RATE: f32 = 2.5;
 /// Подшагов физики на один тик: пружины жёсткие, тик 1/30 с для них крупный.
 const SUBSTEPS: u32 = 4;
-/// Центр масс в координатах кузова: ниже середины коробки (мотор, рама,
-/// днище тяжёлые), иначе машина опрокидывалась бы в каждом повороте.
-/// Около 0.53 м над землёй, как было у прежней коробки.
-const CENTER_OF_MASS: Vec3 = Vec3::new(0.0, -0.65, 0.0);
-/// Стабилизатор поперечной устойчивости, Н/м: меньше крен в поворотах.
-const ANTI_ROLL: f32 = 9_000.0;
 /// Отскок кузова от земли (0 = не отскакивает) и трение кузова о землю.
 const BODY_BOUNCE: f32 = 0.1;
 const BODY_FRICTION: f32 = 0.6;
 /// Медленнее этого (и линейно, и при вращении) машина без водителя засыпает.
 const SLEEP_SPEED: f32 = 0.05;
 
+/// Двухколёсные: наибольший наклон в повороте, рад (35°), и как быстро
+/// ездок выравнивает крен (собственная частота 15 рад/с, почти без раскачки).
+const MAX_LEAN: f32 = 0.6;
+const BALANCE_STIFFNESS: f32 = 225.0;
+const BALANCE_DAMPING: f32 = 27.0;
+
 /// С какого расстояния до кузова можно сесть, м.
 pub const ENTER_DISTANCE: f32 = 2.5;
-/// Мест в машине: водитель и три пассажира.
-pub const SEATS: usize = 4;
 
-/// Колёса: 0 передний левый, 1 передний правый, 2 задний левый, 3 задний правый.
-/// Вперёд у машины это -Z (как у всего в Bevy), влево это -X.
-pub const WHEELS: usize = 4;
-
-/// Точка крепления подвески колеса, в координатах кузова.
-pub fn wheel_anchor(wheel: usize) -> Vec3 {
-    let x = if wheel % 2 == 0 { -TRACK / 2.0 } else { TRACK / 2.0 };
-    let z = if wheel < 2 { -WHEELBASE / 2.0 } else { WHEELBASE / 2.0 };
-    Vec3::new(x, ANCHOR_Y, z)
-}
-
-/// Колесо поворачивается рулём.
-pub fn is_front(wheel: usize) -> bool {
-    wheel < 2
-}
-
-/// Где сидит человек на месте `seat` (0 = водитель), в координатах кузова:
-/// точка, на которой стоят его ступни. Водитель слева спереди.
-pub fn seat_offset(seat: u8) -> Vec3 {
-    let x = if seat % 2 == 0 { -0.42 } else { 0.42 };
-    let z = if seat < 2 { -0.1 } else { 0.95 };
-    Vec3::new(x, -BODY_SIZE.y / 2.0 + 0.08, z)
-}
-
-/// Машина. Создаёт её сервер, клиентам она приходит по сети.
-#[derive(Component, Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Машина. Создаёт её сервер, клиентам она приходит по сети вместе с видом.
+#[derive(Component, Default, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[require(VehicleState, PreviousVehicle)]
-pub struct Vehicle;
+pub struct Vehicle {
+    pub kind: VehicleKind,
+}
+
+impl Vehicle {
+    pub fn new(kind: VehicleKind) -> Self {
+        Self { kind }
+    }
+
+    pub fn spec(&self) -> &'static VehicleSpec {
+        self.kind.spec()
+    }
+}
 
 /// Состояние машины в симуляции. Идёт по сети: у водителя предсказывается,
 /// у остальных интерполируется.
@@ -151,7 +109,7 @@ pub struct VehicleState {
     /// Угол поворота передних колёс, рад. Больше нуля = влево.
     pub steer: f32,
     /// Длина подвески каждого колеса, м (от крепления до центра колеса).
-    pub suspension: [f32; WHEELS],
+    pub suspension: [f32; MAX_WHEELS],
     /// Стоит без водителя и не движется: не считается, пока не сядет водитель.
     pub asleep: bool,
 }
@@ -171,7 +129,7 @@ impl VehicleState {
             linear: Vec3::ZERO,
             angular: Vec3::ZERO,
             steer: 0.0,
-            suspension: [SUSPENSION_REST; WHEELS],
+            suspension: [SUSPENSION_REST; MAX_WHEELS],
             asleep: false,
         }
     }
@@ -219,7 +177,7 @@ pub struct PreviousVehicle {
     pub position: Vec3,
     pub rotation: Quat,
     pub steer: f32,
-    pub suspension: [f32; WHEELS],
+    pub suspension: [f32; MAX_WHEELS],
 }
 
 impl PreviousVehicle {
@@ -267,11 +225,18 @@ impl Plugin for VehiclePlugin {
 
 /// Машина получает тело в мире физики: в неё упираются персонажи, её лучи и
 /// углы кузова упираются в другие машины.
-fn add_body(trigger: On<Add<Vehicle>>, states: Query<&VehicleState>, mut commands: Commands) {
-    let state = states.get(trigger.entity).copied().unwrap_or_default();
+fn add_body(
+    trigger: On<Add<Vehicle>>,
+    vehicles: Query<(&Vehicle, &VehicleState)>,
+    mut commands: Commands,
+) {
+    let Ok((vehicle, state)) = vehicles.get(trigger.entity) else {
+        return;
+    };
+    let body = vehicle.spec().body;
     commands.entity(trigger.entity).insert((
         RigidBody::Kinematic,
-        Collider::cuboid(BODY_SIZE.x, BODY_SIZE.y, BODY_SIZE.z),
+        Collider::cuboid(body.x, body.y, body.z),
         CollisionLayers::new(GameLayer::World, LayerMask::ALL),
         Position(state.position),
         Rotation(state.rotation),
@@ -293,21 +258,15 @@ fn place_colliders(
     }
 }
 
-/// Момент инерции коробки в координатах кузова.
-fn body_inertia() -> Vec3 {
-    let s = BODY_SIZE * BODY_SIZE;
-    Vec3::new(s.y + s.z, s.x + s.z, s.x + s.y) * (MASS / 12.0)
-}
-
 /// Как вращение откликается на момент силы (в мире): I⁻¹ · v.
-fn apply_inv_inertia(rotation: Quat, v: Vec3) -> Vec3 {
+fn apply_inv_inertia(spec: &VehicleSpec, rotation: Quat, v: Vec3) -> Vec3 {
     let local = rotation.inverse() * v;
-    rotation * (local / body_inertia())
+    rotation * (local / spec.inertia())
 }
 
 /// Точки кузова, которыми он упирается в землю: углы и середины длинных рёбер.
-fn contact_points() -> impl Iterator<Item = Vec3> {
-    let h = BODY_SIZE / 2.0;
+fn contact_points(spec: &VehicleSpec) -> impl Iterator<Item = Vec3> {
+    let h = spec.body / 2.0;
     let corners = (0..8).map(move |i| {
         Vec3::new(
             if i & 1 == 0 { -h.x } else { h.x },
@@ -359,8 +318,8 @@ pub fn simulate_vehicles(
     plan: Option<Res<crate::terrain::Plan>>,
     spatial: SpatialQuery,
     mut vehicles: Query<
-        (Entity, &mut VehicleState, &mut PreviousVehicle),
-        (With<Vehicle>, Without<Interpolated>),
+        (Entity, &Vehicle, &mut VehicleState, &mut PreviousVehicle),
+        Without<Interpolated>,
     >,
     drivers: Query<(&Seated, &ActionState<PlayerInput>)>,
 ) {
@@ -368,7 +327,7 @@ pub fn simulate_vehicles(
     if dt <= 0.0 {
         return;
     }
-    for (entity, mut state, mut previous) in &mut vehicles {
+    for (entity, vehicle, mut state, mut previous) in &mut vehicles {
         let input = drivers
             .iter()
             .find(|(seated, _)| seated.vehicle == entity && seated.is_driver())
@@ -383,7 +342,7 @@ pub fn simulate_vehicles(
         *previous = PreviousVehicle::of(&state);
         let filter = SpatialQueryFilter::from_mask(GameLayer::World).with_excluded_entities([entity]);
         // Вода (см. `crate::water`): мотор захлёбывается, вода вязкая.
-        let bottom = state.to_world(CENTER_OF_MASS);
+        let bottom = state.to_world(vehicle.spec().center_of_mass());
         let water = plan
             .as_deref()
             .and_then(|p| p.water_level(bottom.x, bottom.z))
@@ -393,6 +352,7 @@ pub fn simulate_vehicles(
             drive.throttle *= crate::water::vehicle_throttle(level, bottom.y);
         }
         step_vehicle(
+            vehicle.spec(),
             &mut state,
             drive,
             dt,
@@ -418,6 +378,7 @@ pub fn simulate_vehicles(
 
 /// Один тик одной машины.
 pub fn step_vehicle(
+    spec: &VehicleSpec,
     state: &mut VehicleState,
     input: DriveInput,
     dt: f32,
@@ -428,7 +389,14 @@ pub fn step_vehicle(
     // --- Руль: на скорости поворачивается меньше ---
     let speed = state.forward_speed();
     let fast = (speed.abs() / STEER_FAST_SPEED).min(1.0);
-    let max_steer = MAX_STEER + (MAX_STEER_FAST - MAX_STEER) * fast;
+    let mut max_steer = MAX_STEER + (MAX_STEER_FAST - MAX_STEER) * fast;
+    if spec.is_two_wheeler() {
+        // Мотоцикл на скорости поворачивает не круче, чем позволяет наклон
+        // (иначе его сносит): радиус не меньше v² / (g · tg MAX_LEAN).
+        let lateral = crate::movement::GRAVITY * MAX_LEAN.tan();
+        let grip_steer = (spec.wheelbase() * lateral / (speed * speed).max(0.01)).atan();
+        max_steer = max_steer.min(grip_steer);
+    }
     let target = -input.steer * max_steer;
     let turn = (target - state.steer).clamp(-STEER_RATE * dt, STEER_RATE * dt);
     state.steer += turn;
@@ -439,55 +407,65 @@ pub fn step_vehicle(
         if speed < -1.0 {
             (0.0, input.throttle)
         } else {
-            let falloff = (1.0 - speed / MAX_SPEED).clamp(0.0, 1.0);
-            (input.throttle * ENGINE_FORCE * falloff, 0.0)
+            let falloff = (1.0 - speed / spec.max_speed).clamp(0.0, 1.0);
+            (input.throttle * spec.engine_force() * falloff, 0.0)
         }
     } else if input.throttle < -0.05 {
         if speed > 1.0 {
             (0.0, -input.throttle)
         } else {
-            let falloff = (1.0 - (-speed) / MAX_REVERSE_SPEED).clamp(0.0, 1.0);
-            (input.throttle * ENGINE_FORCE * 0.6 * falloff, 0.0)
+            let falloff = (1.0 - (-speed) / spec.max_reverse_speed()).clamp(0.0, 1.0);
+            (input.throttle * spec.engine_force() * 0.6 * falloff, 0.0)
         }
     } else {
         (0.0, 0.0)
     };
 
     let h = dt / SUBSTEPS as f32;
-    let quarter_mass = MASS / WHEELS as f32;
+    let wheels = spec.wheel_count();
+    let mass = spec.mass;
+    let wheel_mass = mass / wheels as f32;
+    let rear_wheels = (wheels - spec.front_wheels()) as f32;
+    let center_of_mass = spec.center_of_mass();
+    let (spring_k, damper, anti_roll_k) = (spec.spring(), spec.damper(), spec.anti_roll());
     for _ in 0..SUBSTEPS {
-        let mut force = Vec3::NEG_Y * crate::movement::GRAVITY * MASS;
+        let mut force = Vec3::NEG_Y * crate::movement::GRAVITY * mass;
         let mut torque = Vec3::ZERO;
         let up = state.rotation * Vec3::Y;
         let Ok(down) = Dir3::new(-up) else { return };
 
-        let com = state.to_world(CENTER_OF_MASS);
+        let com = state.to_world(center_of_mass);
 
         // Сначала все лучи: стабилизатору нужно сжатие обоих колёс оси.
-        let mut hits = [None; WHEELS];
-        let mut compression = [0.0; WHEELS];
-        for wheel in 0..WHEELS {
-            let anchor = state.to_world(wheel_anchor(wheel));
-            let reach = SUSPENSION_REST + WHEEL_RADIUS;
+        let mut hits = [None; MAX_WHEELS];
+        let mut compression = [0.0; MAX_WHEELS];
+        for wheel in 0..wheels {
+            let anchor = state.to_world(spec.wheel_anchor(wheel));
+            let radius = spec.wheel_radius(wheel);
+            let reach = SUSPENSION_REST + radius;
             hits[wheel] = ground_on_ray(spatial, terrain, anchor, down, reach, filter)
                 .map(|(distance, normal)| (anchor, distance, normal));
             if let Some((_, distance, _)) = hits[wheel] {
-                compression[wheel] = SUSPENSION_REST - (distance - WHEEL_RADIUS).max(0.0);
+                compression[wheel] = SUSPENSION_REST - (distance - radius).max(0.0);
             }
         }
 
-        for wheel in 0..WHEELS {
+        for wheel in 0..wheels {
             let Some((anchor, distance, normal)) = hits[wheel] else {
                 state.suspension[wheel] = SUSPENSION_REST;
                 continue;
             };
-            let length = (distance - WHEEL_RADIUS).max(0.0);
+            let length = (distance - spec.wheel_radius(wheel)).max(0.0);
             let rate = (state.suspension[wheel] - length) / h;
             state.suspension[wheel] = length;
             // Стабилизатор: колесо, сжатое сильнее соседа по оси, давит сильнее.
-            let other = wheel ^ 1;
-            let anti_roll = ANTI_ROLL * (compression[wheel] - compression[other]);
-            let spring = (SPRING * compression[wheel] + DAMPER * rate + anti_roll).max(0.0);
+            // У двухколёсных соседа по оси нет.
+            let anti_roll = if spec.is_two_wheeler() {
+                0.0
+            } else {
+                anti_roll_k * (compression[wheel] - compression[wheel ^ 1])
+            };
+            let spring = (spring_k * compression[wheel] + damper * rate + anti_roll).max(0.0);
 
             let contact = anchor + *down * distance;
             let r = contact - com;
@@ -495,7 +473,7 @@ pub fn step_vehicle(
 
             // Оси шины по земле: куда катится колесо и вбок.
             let mut heading = state.rotation * Vec3::NEG_Z;
-            if is_front(wheel) {
+            if spec.is_front(wheel) {
                 heading = Quat::from_axis_angle(up, state.steer) * heading;
             }
             let along = (heading - normal * heading.dot(normal)).normalize_or_zero();
@@ -503,24 +481,24 @@ pub fn step_vehicle(
             let v_along = point_velocity.dot(along);
             let v_side = point_velocity.dot(side);
 
-            let rear = !is_front(wheel);
+            let rear = !spec.is_front(wheel);
             let mut side_grip = 1.0;
             let mut long = 0.0;
             // Мотор на задние колёса.
             if rear {
-                long += drive / 2.0;
+                long += drive / rear_wheels;
             }
             // Тормоз: не сильнее, чем нужно, чтобы встать (иначе дёргается).
-            let mut brake_force = brake * BRAKE_FORCE / WHEELS as f32;
+            let mut brake_force = brake * spec.brake_force() / wheels as f32;
             if rear && input.handbrake {
-                brake_force += HANDBRAKE_FORCE / 2.0;
+                brake_force += spec.handbrake_force() / rear_wheels;
                 side_grip = HANDBRAKE_GRIP;
             }
-            let stop = v_along.abs() * quarter_mass / h;
+            let stop = v_along.abs() * wheel_mass / h;
             long -= v_along.signum() * brake_force.min(stop);
-            long -= v_along * ROLLING_RESISTANCE;
+            long -= v_along * spec.rolling_resistance();
             // Вбок шина гасит часть скольжения за подшаг.
-            let lateral = -v_side * quarter_mass / h * SIDE_STIFFNESS;
+            let lateral = -v_side * wheel_mass / h * SIDE_STIFFNESS;
 
             let load = spring;
             let mut tyre = along * long + side * lateral;
@@ -535,19 +513,22 @@ pub fn step_vehicle(
         }
 
         // Сопротивление воздуха.
-        force -= state.linear * state.linear.length() * AIR_DRAG;
+        force -= state.linear * state.linear.length() * spec.air_drag();
 
-        state.linear += force / MASS * h;
-        state.angular += apply_inv_inertia(state.rotation, torque) * h;
+        state.linear += force / mass * h;
+        state.angular += apply_inv_inertia(spec, state.rotation, torque) * h;
+        if spec.is_two_wheeler() {
+            balance(state, h);
+        }
         // Тело движется и вращается вокруг центра масс.
         let com = com + state.linear * h;
         let turn = state.angular * h;
         if turn.length_squared() > 0.0 {
             state.rotation = (Quat::from_scaled_axis(turn) * state.rotation).normalize();
         }
-        state.position = com - state.rotation * CENTER_OF_MASS;
+        state.position = com - state.rotation * center_of_mass;
 
-        body_contacts(state, spatial, terrain, filter);
+        body_contacts(spec, state, spatial, terrain, filter);
     }
 
     // За краем мира ничего нет: дальше края не пускаем.
@@ -562,14 +543,43 @@ pub fn step_vehicle(
     }
 }
 
+/// Мопед и мотоцикл держит равновесие ездок: в повороте он наклоняется
+/// внутрь так, чтобы вес и центробежная сила вместе давили вдоль машины (как
+/// у настоящего мотоцикла), на месте и без ездока стоит ровно (подножка).
+/// Ездок здесь это сила, которая доводит крен до нужного, плавно, без
+/// раскачки; тангаж и рысканье не трогает.
+fn balance(state: &mut VehicleState, h: f32) {
+    let forward = state.forward();
+    // Куда тянет к центру поворота: ω × v (только вращение вокруг вертикали).
+    let turning = Vec3::Y * state.angular.y;
+    let toward_center = turning.cross(state.linear);
+    let mut wanted = Vec3::Y * crate::movement::GRAVITY + toward_center;
+    // Не круче MAX_LEAN.
+    let side = wanted - Vec3::Y * wanted.y;
+    let max_side = wanted.y.abs() * MAX_LEAN.tan();
+    if side.length() > max_side {
+        wanted = Vec3::Y * wanted.y + side.normalize_or_zero() * max_side;
+    }
+    let wanted = wanted.normalize_or(Vec3::Y);
+    let up = state.rotation * Vec3::Y;
+    // Насколько и в какую сторону крен отличается от нужного (вокруг оси вперёд).
+    let error = up.cross(wanted).dot(forward);
+    let roll_rate = state.angular.dot(forward);
+    state.angular += forward
+        * (BALANCE_STIFFNESS * error - BALANCE_DAMPING * roll_rate)
+        * h;
+}
+
 /// Углы и рёбра кузова не уходят в землю: выталкиваем и гасим скорость в землю.
 fn body_contacts(
+    spec: &VehicleSpec,
     state: &mut VehicleState,
     spatial: &SpatialQuery,
     terrain: Option<&Terrain>,
     filter: &SpatialQueryFilter,
 ) {
-    for local in contact_points() {
+    let mass = spec.mass;
+    for local in contact_points(spec) {
         let point = state.to_world(local);
         let offset = point - state.position;
         let length = offset.length();
@@ -583,25 +593,25 @@ fn body_contacts(
             continue;
         }
         state.position += normal * depth;
-        let r = state.position + *dir * distance - state.to_world(CENTER_OF_MASS);
+        let r = state.position + *dir * distance - state.to_world(spec.center_of_mass());
         let v = state.linear + state.angular.cross(r);
         let vn = v.dot(normal);
         if vn >= 0.0 {
             continue;
         }
         let rn = r.cross(normal);
-        let k = 1.0 / MASS + normal.dot(apply_inv_inertia(state.rotation, rn).cross(r));
+        let k = 1.0 / mass + normal.dot(apply_inv_inertia(spec, state.rotation, rn).cross(r));
         let j = -(1.0 + BODY_BOUNCE) * vn / k;
         let tangent = v - normal * vn;
         let mut impulse = normal * j;
         if let Ok(t) = Dir3::new(tangent) {
             let rt = r.cross(*t);
-            let kt = 1.0 / MASS + t.dot(apply_inv_inertia(state.rotation, rt).cross(r));
+            let kt = 1.0 / mass + t.dot(apply_inv_inertia(spec, state.rotation, rt).cross(r));
             let jt = (tangent.length() / kt).min(BODY_FRICTION * j);
             impulse -= *t * jt;
         }
-        state.linear += impulse / MASS;
-        state.angular += apply_inv_inertia(state.rotation, r.cross(impulse));
+        state.linear += impulse / mass;
+        state.angular += apply_inv_inertia(spec, state.rotation, r.cross(impulse));
     }
 }
 
@@ -610,17 +620,20 @@ fn body_contacts(
 pub fn occupant_place(
     position: &SimPosition,
     seated: Option<&Seated>,
-    vehicles: &Query<&VehicleState, With<Vehicle>>,
+    vehicles: &Query<(&Vehicle, &VehicleState)>,
 ) -> Vec3 {
     seated
-        .and_then(|s| vehicles.get(s.vehicle).ok().map(|v| v.to_world(seat_offset(s.seat))))
+        .and_then(|s| {
+            let (vehicle, state) = vehicles.get(s.vehicle).ok()?;
+            Some(state.to_world(vehicle.spec().seat_offset(s.seat)))
+        })
         .unwrap_or(position.0)
 }
 
 /// Расстояние от точки до кузова (0 = внутри).
-fn distance_to_body(state: &VehicleState, point: Vec3) -> f32 {
+fn distance_to_body(spec: &VehicleSpec, state: &VehicleState, point: Vec3) -> f32 {
     let local = state.rotation.inverse() * (point - state.position);
-    let h = BODY_SIZE / 2.0;
+    let h = spec.body / 2.0;
     (local.abs() - h).max(Vec3::ZERO).length()
 }
 
@@ -641,7 +654,7 @@ pub fn seat_requests(
         ),
         With<crate::Player>,
     >,
-    mut vehicles: Query<(Entity, &mut VehicleState), With<Vehicle>>,
+    mut vehicles: Query<(Entity, &Vehicle, &mut VehicleState)>,
     terrain: Option<Res<Terrain>>,
     spatial: SpatialQuery,
     mut commands: Commands,
@@ -665,11 +678,11 @@ pub fn seat_requests(
 
         if let Some(seated) = seated {
             // --- Выйти ---
-            let Ok((_, state)) = vehicles.get(seated.vehicle) else {
+            let Ok((_, vehicle, state)) = vehicles.get(seated.vehicle) else {
                 commands.entity(player).remove::<Seated>();
                 continue;
             };
-            let feet = exit_spot(&state, seated.seat, &spatial, terrain.as_deref());
+            let feet = exit_spot(vehicle.spec(), &state, seated.seat, &spatial, terrain.as_deref());
             position.0 = feet;
             *previous = PreviousSim {
                 position: feet,
@@ -692,11 +705,11 @@ pub fn seat_requests(
         let chest = feet + Vec3::Y * 1.0;
         let nearest = vehicles
             .iter()
-            .map(|(e, s)| (e, distance_to_body(&s, chest)))
-            .filter(|(_, d)| *d <= ENTER_DISTANCE)
-            .min_by(|a, b| a.1.total_cmp(&b.1));
-        let Some((vehicle, _)) = nearest else { continue };
-        let Some(seat) = (0..SEATS as u8).find(|s| !taken.contains(&(vehicle, *s))) else {
+            .map(|(e, v, s)| (e, v.spec().seats(), distance_to_body(v.spec(), &s, chest)))
+            .filter(|(.., d)| *d <= ENTER_DISTANCE)
+            .min_by(|a, b| a.2.total_cmp(&b.2));
+        let Some((vehicle, seats, _)) = nearest else { continue };
+        let Some(seat) = (0..seats as u8).find(|s| !taken.contains(&(vehicle, *s))) else {
             continue;
         };
         taken.push((vehicle, seat));
@@ -706,7 +719,7 @@ pub fn seat_requests(
             ..default()
         };
         if seat == 0
-            && let Ok((_, mut state)) = vehicles.get_mut(vehicle)
+            && let Ok((_, _, mut state)) = vehicles.get_mut(vehicle)
         {
             state.asleep = false;
         }
@@ -716,15 +729,21 @@ pub fn seat_requests(
 
 /// Куда встаёт вышедший: у своей двери, если там свободно, иначе с другой
 /// стороны, спереди, сзади; если всё занято, на крышу.
-pub fn exit_spot(state: &VehicleState, seat: u8, spatial: &SpatialQuery, terrain: Option<&Terrain>) -> Vec3 {
+pub fn exit_spot(
+    spec: &VehicleSpec,
+    state: &VehicleState,
+    seat: u8,
+    spatial: &SpatialQuery,
+    terrain: Option<&Terrain>,
+) -> Vec3 {
     let side = if seat % 2 == 0 { -1.0 } else { 1.0 };
-    let z = seat_offset(seat).z;
-    let out = BODY_SIZE.x / 2.0 + 0.6;
+    let z = spec.seat_offset(seat).z;
+    let out = spec.body.x / 2.0 + 0.6;
     let candidates = [
         Vec3::new(side * out, 0.0, z),
         Vec3::new(-side * out, 0.0, z),
-        Vec3::new(0.0, 0.0, -BODY_SIZE.z / 2.0 - 0.7),
-        Vec3::new(0.0, 0.0, BODY_SIZE.z / 2.0 + 0.7),
+        Vec3::new(0.0, 0.0, -spec.body.z / 2.0 - 0.7),
+        Vec3::new(0.0, 0.0, spec.body.z / 2.0 + 0.7),
     ];
     // Только поворот вокруг вертикали: перевёрнутая машина высаживает рядом, а не в землю.
     let f = state.forward();
@@ -753,7 +772,7 @@ pub fn exit_spot(state: &VehicleState, seat: u8, spatial: &SpatialQuery, terrain
             return p;
         }
     }
-    state.position + Vec3::Y * (BODY_SIZE.y / 2.0 + 0.05)
+    state.position + Vec3::Y * (spec.body.y / 2.0 + 0.05)
 }
 
 #[cfg(test)]
@@ -789,9 +808,13 @@ mod tests {
     }
 
     fn spawn_car(app: &mut App, x: f32, z: f32, yaw: f32) -> Entity {
-        let y = ground(app, x, z) + 1.2;
+        spawn_kind(app, VehicleKind::CarMedium, x, z, yaw)
+    }
+
+    fn spawn_kind(app: &mut App, kind: VehicleKind, x: f32, z: f32, yaw: f32) -> Entity {
+        let y = ground(app, x, z) + kind.spec().ride_height() + 0.1;
         let state = VehicleState::parked(Vec3::new(x, y, z), Quat::from_rotation_y(yaw));
-        app.world_mut().spawn((Vehicle, state)).id()
+        app.world_mut().spawn((Vehicle::new(kind), state)).id()
     }
 
     fn spawn_player(app: &mut App, x: f32, z: f32) -> Entity {
@@ -835,13 +858,13 @@ mod tests {
         run(&mut app, 4.0);
         let s = state(&app, car);
         let floor = ground(&app, s.position.x, s.position.z);
-        let clearance = s.position.y - BODY_SIZE.y / 2.0 - floor;
+        let clearance = s.position.y - VehicleKind::CarMedium.spec().body.y / 2.0 - floor;
         assert!(clearance > 0.25 && clearance < 0.8, "клиренс {clearance}");
         assert!((s.rotation * Vec3::Y).y > 0.95, "кузов перекошен");
         assert!(s.position.xz().distance(Vec2::new(20.0, 20.0)) < 0.3, "укатилась: {}", s.position);
         assert!(s.asleep, "не уснула: {:?} {:?}", s.linear, s.angular);
-        for l in s.suspension {
-            assert!(l > 0.2 && l < SUSPENSION_REST, "подвеска {l}");
+        for l in &s.suspension[..4] {
+            assert!(*l > 0.2 && *l < SUSPENSION_REST, "подвеска {l}");
         }
     }
 
@@ -891,7 +914,7 @@ mod tests {
         assert!(app.world().get::<Seated>(player).is_none(), "не вышел");
         let s = state(&app, car);
         let p = app.world().get::<SimPosition>(player).unwrap().0;
-        let d = distance_to_body(&s, p + Vec3::Y);
+        let d = distance_to_body(VehicleKind::CarMedium.spec(), &s, p + Vec3::Y);
         assert!(d > 0.2 && d < 2.0, "вышел на {d} м от кузова");
         assert!((p.y - ground(&app, p.x, p.z)).abs() < 0.1, "не на земле: {p}");
         // Без водителя стоит на ручнике и засыпает.
@@ -981,5 +1004,94 @@ mod tests {
         set_input(&mut app, player, |i| i.presses = presses);
         run(&mut app, 0.5);
         assert!(app.world().get::<Seated>(player).is_none());
+    }
+
+    /// Каждый вид машины встаёт на колёса ровно и засыпает, едет вперёд,
+    /// поворачивает и не переворачивается.
+    #[test]
+    fn every_kind_settles_and_drives() {
+        for kind in VehicleKind::ALL {
+            let spec = kind.spec();
+            let mut app = test_app();
+            let car = spawn_kind(&mut app, kind, 0.0, 0.0, 0.0);
+            run(&mut app, 4.0);
+            let s = state(&app, car);
+            let floor = ground(&app, s.position.x, s.position.z);
+            let lift = s.position.y - floor - spec.ride_height();
+            assert!(lift.abs() < 0.25, "{}: стоит не на колёсах, {lift}", spec.id);
+            assert!((s.rotation * Vec3::Y).y > 0.95, "{}: кузов перекошен", spec.id);
+            assert!(s.asleep, "{}: не уснула", spec.id);
+            for (i, l) in s.suspension[..spec.wheel_count()].iter().enumerate() {
+                assert!(*l > 0.2 && *l < SUSPENSION_REST, "{}: подвеска {i} {l}", spec.id);
+            }
+
+            let player = spawn_player(&mut app, -spec.body.x / 2.0 - 0.8, spec.seat_offset(0).z);
+            run(&mut app, 0.5);
+            press_use(&mut app, player);
+            app.update();
+            let seated = app.world().get::<Seated>(player).copied();
+            assert_eq!(seated, Some(Seated { vehicle: car, seat: 0 }), "{}: не сел", spec.id);
+            set_input(&mut app, player, |i| i.drive = Vec2::new(0.0, 1.0));
+            run(&mut app, 6.0);
+            let s = state(&app, car);
+            let speed = s.forward_speed();
+            assert!(speed > spec.max_speed.min(12.0) * 0.5, "{}: скорость {speed}", spec.id);
+            let mut lowest: f32 = 1.0;
+            for steer in [1.0, -1.0] {
+                set_input(&mut app, player, |i| i.drive = Vec2::new(steer, 1.0));
+                for _ in 0..60 {
+                    app.update();
+                    lowest = lowest.min((state(&app, car).rotation * Vec3::Y).y);
+                }
+            }
+            assert!(lowest > 0.8, "{}: сильный крен {lowest}", spec.id);
+        }
+    }
+
+    /// Мотоцикл стоит ровно сам, а в повороте наклоняется внутрь поворота.
+    #[test]
+    fn motorbike_balances_and_leans_into_turns() {
+        for kind in [VehicleKind::Moped, VehicleKind::Motorbike, VehicleKind::MotorbikeApoco] {
+            let spec = kind.spec();
+            let mut app = test_app();
+            let bike = spawn_kind(&mut app, kind, 0.0, 0.0, 0.0);
+            run(&mut app, 3.0);
+            assert!((state(&app, bike).rotation * Vec3::Y).y > 0.98, "{}: упал на месте", spec.id);
+
+            let player = spawn_player(&mut app, -1.2, 0.0);
+            run(&mut app, 0.5);
+            press_use(&mut app, player);
+            app.update();
+            assert!(app.world().get::<Seated>(player).is_some(), "{}: не сел", spec.id);
+            set_input(&mut app, player, |i| i.drive = Vec2::new(0.0, 1.0));
+            run(&mut app, 4.0);
+            // Руль влево: наклон влево (верх уходит к левому боку, -X машины).
+            set_input(&mut app, player, |i| i.drive = Vec2::new(-1.0, 1.0));
+            run(&mut app, 1.0);
+            let s = state(&app, bike);
+            let lean = -(s.rotation * Vec3::NEG_X).y;
+            assert!(lean > 0.1, "{}: не наклонился в поворот: {lean}", spec.id);
+            assert!((s.rotation * Vec3::Y).y > 0.75, "{}: упал в повороте", spec.id);
+            // Отпустил руль: выпрямился.
+            set_input(&mut app, player, |i| i.drive = Vec2::new(0.0, 1.0));
+            run(&mut app, 2.0);
+            assert!((state(&app, bike).rotation * Vec3::Y).y > 0.97, "{}: не выпрямился", spec.id);
+        }
+    }
+
+    /// Места: водитель за рулём, все места внутри кузова и не совпадают.
+    #[test]
+    fn seats_are_inside_body() {
+        for kind in VehicleKind::ALL {
+            let spec = kind.spec();
+            let h = spec.body / 2.0;
+            for seat in 0..spec.seats() as u8 {
+                let p = spec.seat_offset(seat);
+                assert!(p.x.abs() < h.x && p.y.abs() < h.y && p.z.abs() < h.z, "{}: место {seat} {p}", spec.id);
+            }
+            if !spec.is_two_wheeler() {
+                assert!(spec.seat_offset(0).x < 0.0, "{}: водитель не слева", spec.id);
+            }
+        }
     }
 }

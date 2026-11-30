@@ -18,6 +18,7 @@ use lightyear::prelude::input::native::ActionState;
 use serde::{Deserialize, Serialize};
 
 use crate::input::{HandledPresses, NewPresses, PlayerInput};
+use crate::injuries::Injuries;
 use crate::needs::Stamina;
 use crate::physics::GameLayer;
 use crate::terrain::{Plan, Terrain};
@@ -386,6 +387,7 @@ pub fn simulate_characters(
             &mut PreviousSim,
             &mut HandledPresses,
             Option<&mut Stamina>,
+            Option<&Injuries>,
         ),
         // Сидящий в машине не ходит (см. `seat`).
         (With<Character>, Without<Interpolated>, Without<Seated>),
@@ -407,7 +409,7 @@ pub fn simulate_characters(
     // пишет только своё. Поэтому персонажи идут по всем ядрам сразу, а
     // результат тот же, что по одному.
     characters.par_iter_mut().for_each(|item| {
-        let (player_input, bot_input, rest, state, facing, velocity, position, previous, handled, stamina) = item;
+        let (player_input, bot_input, rest, state, facing, velocity, position, previous, handled, stamina, injuries) = item;
         // Ввод игрока или ввод от сервера. Нет ни того, ни другого: не считаем.
         let input = match (player_input, bot_input) {
             (Some(input), _) => &input.0,
@@ -432,6 +434,7 @@ pub fn simulate_characters(
             previous,
             handled,
             stamina,
+            injuries,
         );
     });
 }
@@ -455,6 +458,7 @@ fn step_character(
     mut previous: Mut<PreviousSim>,
     mut handled: Mut<HandledPresses>,
     mut stamina: Option<Mut<Stamina>>,
+    injuries: Option<&Injuries>,
 ) {
     if stays_asleep(rest.as_mut(), idle, &mut previous, position.0, facing.0) {
         return;
@@ -495,7 +499,9 @@ fn step_character(
         && state.action.is_none()
         && on_ground
         // Выдохся: бежать не может, идёт обычным шагом.
-        && stamina.as_ref().is_none_or(|s| s.can_sprint());
+        && stamina.as_ref().is_none_or(|s| s.can_sprint())
+        // Со сломанной ногой не бегает.
+        && injuries.is_none_or(Injuries::can_sprint);
     if let Some(stamina) = &mut stamina {
         stamina.tick(sprinting, dt);
     }
