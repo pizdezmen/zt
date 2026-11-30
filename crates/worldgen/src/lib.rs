@@ -7,6 +7,7 @@
 
 pub mod building;
 pub mod cover;
+pub mod furniture;
 pub mod hydro;
 pub mod noise;
 pub mod plan;

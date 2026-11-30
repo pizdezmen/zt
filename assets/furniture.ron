@@ -1,0 +1,72 @@
+#![enable(implicit_some)]
+// Мебель в домах и что в ней лежит. Читают сервер и клиент (файл встроен в
+// игру при сборке, см. crates/worldgen/src/furniture.rs): одно зерно дома =
+// одна и та же мебель у всех.
+//
+// kinds  виды мебели:
+//   key    имя для кода, по нему же ссылаются комнаты; не меняем (номер мебели
+//          в доме зависит от порядка, а лут от ключа).
+//   name   название в игре (видно на экране хранилища).
+//   size   (вдоль стены, от стены, высота), м. Мебель стоит спиной к стене.
+//   color  цвет коробки (r, g, b), 0..1, пока моделей нет.
+//   cells  сколько ячеек, если это хранилище (0 = не открывается).
+//   loot   что лежит (только у хранилищ):
+//          empty   с какой вероятностью пусто, %;
+//          rolls   сколько раз тянуть (от, до);
+//          items   (предмет из items.ron, вес, от, до штук).
+// rooms  что ставится в комнату, по порядку: (вид, вероятность %).
+//        Если места не нашлось, вещь пропускается.
+(
+    kinds: [
+        (key: "sofa", name: "Диван", size: (2.0, 0.9, 0.8), color: (0.42, 0.30, 0.24)),
+        (key: "table", name: "Стол", size: (1.2, 0.8, 0.75), color: (0.55, 0.40, 0.25)),
+        (key: "bookshelf", name: "Стеллаж", size: (1.0, 0.4, 1.8), color: (0.47, 0.35, 0.22), cells: 6,
+            loot: (empty: 40, rolls: (1, 2), items: [
+                ("matches", 3, 1, 2), ("flashlight", 1, 1, 1), ("cloth", 2, 1, 3),
+            ])),
+        (key: "tv_stand", name: "Тумба", size: (1.4, 0.45, 0.5), color: (0.30, 0.27, 0.25), cells: 4,
+            loot: (empty: 50, rolls: (1, 2), items: [
+                ("matches", 2, 1, 2), ("bandage", 1, 1, 2),
+            ])),
+        (key: "fridge", name: "Холодильник", size: (0.7, 0.7, 1.8), color: (0.88, 0.88, 0.86), cells: 8,
+            loot: (empty: 30, rolls: (1, 3), items: [
+                ("water", 4, 1, 3), ("canned_food", 2, 1, 2),
+            ])),
+        (key: "stove", name: "Плита", size: (0.6, 0.6, 0.9), color: (0.80, 0.80, 0.78)),
+        (key: "kitchen_cabinet", name: "Кухонный шкаф", size: (1.2, 0.6, 0.9), color: (0.62, 0.52, 0.38), cells: 6,
+            loot: (empty: 35, rolls: (1, 3), items: [
+                ("canned_food", 4, 1, 2), ("water", 2, 1, 2), ("matches", 2, 1, 2),
+            ])),
+        (key: "bed", name: "Кровать", size: (1.4, 2.0, 0.5), color: (0.70, 0.72, 0.78)),
+        (key: "wardrobe", name: "Шкаф", size: (1.2, 0.6, 2.0), color: (0.45, 0.33, 0.22), cells: 12,
+            loot: (empty: 30, rolls: (1, 3), items: [
+                ("cap", 2, 1, 1), ("jacket", 2, 1, 1), ("gloves", 2, 1, 1), ("boots", 1, 1, 1),
+                ("cloth", 3, 1, 3), ("backpack_small", 1, 1, 1),
+            ])),
+        (key: "nightstand", name: "Тумбочка", size: (0.5, 0.4, 0.5), color: (0.50, 0.37, 0.24), cells: 3,
+            loot: (empty: 50, rolls: (1, 1), items: [
+                ("flashlight", 1, 1, 1), ("matches", 2, 1, 1), ("bandage", 2, 1, 2), ("ammo_9mm", 1, 5, 15),
+            ])),
+        (key: "dresser", name: "Комод", size: (1.0, 0.5, 0.9), color: (0.52, 0.38, 0.25), cells: 6,
+            loot: (empty: 40, rolls: (1, 2), items: [
+                ("cloth", 3, 1, 3), ("cap", 1, 1, 1), ("gloves", 1, 1, 1),
+            ])),
+        (key: "toilet", name: "Унитаз", size: (0.4, 0.7, 0.8), color: (0.92, 0.92, 0.90)),
+        (key: "bathtub", name: "Ванна", size: (1.7, 0.75, 0.6), color: (0.92, 0.93, 0.94)),
+        (key: "bath_cabinet", name: "Шкафчик", size: (0.6, 0.35, 0.9), color: (0.85, 0.85, 0.82), cells: 4,
+            loot: (empty: 40, rolls: (1, 2), items: [
+                ("bandage", 4, 1, 3), ("medkit", 1, 1, 1),
+            ])),
+        (key: "shoe_cabinet", name: "Обувница", size: (1.0, 0.4, 0.9), color: (0.48, 0.36, 0.25), cells: 4,
+            loot: (empty: 50, rolls: (1, 1), items: [
+                ("boots", 2, 1, 1), ("cap", 1, 1, 1), ("flashlight", 1, 1, 1),
+            ])),
+    ],
+    rooms: (
+        living: [("sofa", 100), ("tv_stand", 80), ("bookshelf", 70), ("table", 60)],
+        kitchen: [("fridge", 100), ("stove", 100), ("kitchen_cabinet", 100), ("kitchen_cabinet", 60), ("table", 70)],
+        bedroom: [("bed", 100), ("wardrobe", 90), ("nightstand", 70), ("dresser", 50)],
+        bathroom: [("bathtub", 90), ("toilet", 100), ("bath_cabinet", 80)],
+        hall: [("shoe_cabinet", 80)],
+    ),
+)
