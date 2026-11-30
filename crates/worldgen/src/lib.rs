@@ -6,6 +6,7 @@
 //! вызывают один и тот же код и получают один и тот же мир.
 
 pub mod building;
+pub mod cover;
 pub mod hydro;
 pub mod noise;
 pub mod relief;

@@ -78,7 +78,7 @@ pub struct Settlement {
 
 /// Расстояние (в шагах сетки) от каждой точки до ближайшей точки, где
 /// `src` = истина. Два прохода с шагами 1 и √2.
-fn distance_field(n: usize, src: impl Fn(usize) -> bool) -> Vec<f32> {
+pub(crate) fn distance_field(n: usize, src: impl Fn(usize) -> bool) -> Vec<f32> {
     let mut d: Vec<f32> = (0..n * n)
         .map(|i| if src(i) { 0.0 } else { f32::MAX / 4.0 })
         .collect();
