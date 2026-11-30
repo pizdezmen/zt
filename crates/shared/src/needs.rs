@@ -15,7 +15,9 @@ use bevy::prelude::*;
 use lightyear::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::injuries::Injuries;
 use crate::inventory::ItemDef;
+use crate::player_health::PlayerHealth;
 
 // ------------------------------------------------------------ выносливость
 
@@ -137,9 +139,32 @@ impl Needs {
     }
 }
 
-/// Вещь можно съесть или выпить.
+/// Вещь можно съесть, выпить или ей полечиться (используется по ЛКМ из рук).
 pub fn consumable(def: &ItemDef) -> bool {
-    def.food > 0.0 || def.water > 0.0
+    def.food > 0.0 || def.water > 0.0 || def.heal > 0.0 || !def.cures.is_empty()
+}
+
+/// Есть ли смысл использовать вещь: она даёт то, чего не хватает (сытость,
+/// воду, здоровье) или лечит травму, которая есть.
+pub fn worth_using(def: &ItemDef, needs: &Needs, health: Option<&PlayerHealth>, injuries: Option<&Injuries>) -> bool {
+    needs.wants(def)
+        || (def.heal > 0.0 && health.is_some_and(|h| !h.is_dead() && h.current < h.max))
+        || def.cures.iter().any(|&i| injuries.is_some_and(|inj| inj.has(i)))
+}
+
+/// Использовать вещь: сытость, вода, здоровье, лечение травм.
+pub fn use_item(def: &ItemDef, needs: &mut Needs, health: Option<&mut PlayerHealth>, injuries: Option<&mut Injuries>) {
+    needs.consume(def);
+    if let Some(h) = health
+        && !h.is_dead()
+    {
+        h.current = (h.current + def.heal).min(h.max);
+    }
+    if let Some(inj) = injuries {
+        for &i in &def.cures {
+            inj.cure(i);
+        }
+    }
 }
 
 // ------------------------------------------------------------------ сеть
@@ -167,6 +192,7 @@ pub fn register(app: &mut App) {
     app.register_message::<NeedsStatus>()
         .add_direction(NetworkDirection::ServerToClient);
     app.component::<Stamina>().replicate().predict();
+    app.component::<Injuries>().replicate().predict();
 }
 
 /// Клиент: запоминает присланное сервером.
@@ -225,6 +251,23 @@ mod tests {
         assert_eq!(n.water, water.water);
         n.consume(food);
         assert!(n.food > 60.0);
-        assert!(!consumable(c.by_key("bandage").unwrap()));
+        assert!(!consumable(c.by_key("nails").unwrap()));
+        // Бинт: только когда есть что лечить.
+        let bandage = c.by_key("bandage").unwrap();
+        let mut health = PlayerHealth::default();
+        let mut inj = Injuries::default();
+        let full = Needs::default();
+        assert!(!worth_using(bandage, &full, Some(&health), Some(&inj)));
+        inj.bleeding = true;
+        assert!(worth_using(bandage, &full, Some(&health), Some(&inj)));
+        let mut n = full;
+        use_item(bandage, &mut n, Some(&mut health), Some(&mut inj));
+        assert!(!inj.bleeding);
+        // Аптечка возвращает здоровье и лечит перелом.
+        let medkit = c.by_key("medkit").unwrap();
+        health.current = 30.0;
+        inj.fracture = true;
+        use_item(medkit, &mut n, Some(&mut health), Some(&mut inj));
+        assert!(health.current > 30.0 && !inj.fracture);
     }
 }

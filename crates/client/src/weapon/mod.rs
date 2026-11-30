@@ -40,6 +40,7 @@ use crate::focus::Focus;
 use crate::net::GameState;
 use crate::player::LocalPlayer;
 use crate::settings::{Control, Settings};
+use crate::sound::{PlaySfx, Sfx};
 use crate::ui::UiFont;
 
 
@@ -157,11 +158,11 @@ struct WeaponAssets {
     melee: MeleeLooks,
 }
 
-fn weapon_file(model: &str) -> String {
+pub(crate) fn weapon_file(model: &str) -> String {
     format!("weapons/{model}.glb")
 }
 
-fn model_exists(model: &str) -> bool {
+pub(crate) fn model_exists(model: &str) -> bool {
     let base = std::env::var_os("CARGO_MANIFEST_DIR")
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::current_exe().ok()?.parent().map(Into::into))
@@ -260,6 +261,7 @@ fn reload(
     player: Option<Single<Has<Seated>, With<LocalPlayer>>>,
     mut gun: ResMut<MyGun>,
     mut senders: Query<&mut MessageSender<Reload>, With<Client>>,
+    mut sounds: MessageWriter<PlaySfx>,
 ) {
     let Some(seated) = player.map(|p| *p) else {
         return;
@@ -272,37 +274,40 @@ fn reload(
     {
         return;
     }
-    request_reload(
+    if request_reload(
         time.elapsed_secs_f64(),
         &mine,
         &catalog,
         &mut gun,
         &mut senders,
-    );
+    ) {
+        sounds.write(PlaySfx::ui(Sfx::Reload));
+    }
 }
 
-/// Просим сервер перезарядить, если есть что и чем.
+/// Просим сервер перезарядить, если есть что и чем. `true` = попросили.
 fn request_reload(
     now: f64,
     mine: &MyInventory,
     catalog: &ItemCatalog,
     gun: &mut MyGun,
     senders: &mut Query<&mut MessageSender<Reload>, With<Client>>,
-) {
+) -> bool {
     let Some((stack, def)) = gun_in_hands(mine, catalog) else {
-        return;
+        return false;
     };
     let has_ammo = catalog
         .by_key(&def.ammo)
         .zip(mine.0.as_ref())
         .is_some_and(|(ammo, inv)| inv.count_item(ammo.id) > 0);
     if gun.reload_until.is_some() || gun.loaded(stack) >= def.capacity || !has_ammo {
-        return;
+        return false;
     }
     gun.reload_until = Some(now + def.reload as f64);
     for mut sender in senders.iter_mut() {
         sender.send::<WeaponChannel>(Reload);
     }
+    true
 }
 
 /// Нажал «выстрел» с оружием в руках: пуля вылетает сразу, серверу
@@ -362,7 +367,11 @@ fn fire(
     }
     if gun.loaded(stack) == 0 {
         if b.just_pressed(Control::Punch, &keys, &mouse) {
-            request_reload(now, &mine, &catalog, &mut gun, &mut reload_senders);
+            // Щелчок пустого оружия, и сразу перезарядка, если есть патроны.
+            commands.write_message(PlaySfx::ui(Sfx::DryFire));
+            if request_reload(now, &mine, &catalog, &mut gun, &mut reload_senders) {
+                commands.write_message(PlaySfx::ui(Sfx::Reload));
+            }
         }
         return;
     }
@@ -438,6 +447,7 @@ fn fire(
     }
     gun.next_allowed = now + 1.0 / def.rate as f64;
     spawn_flash(&mut commands, &assets, muzzle);
+    commands.write_message(PlaySfx::at(Sfx::Shot, muzzle));
     // Затвор своего оружия назад.
     for (mut slide, parent) in &mut slides {
         if parents
@@ -468,6 +478,7 @@ fn receive_shots(
                 flights.0.push(Flight::new(shot.origin, *dir, gun, None));
             }
             spawn_flash(&mut commands, &assets, shot.origin);
+            commands.write_message(PlaySfx::at(Sfx::Shot, shot.origin));
         }
     }
 }

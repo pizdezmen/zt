@@ -20,7 +20,7 @@ use lightyear::prelude::Interpolated;
 
 use crate::movement::{Character, SimPosition};
 use crate::terrain::{BuiltFor, Plan, SURFACE_STEP, Terrain, TerrainData};
-use crate::vehicle::{Vehicle, VehicleState};
+use crate::vehicle::{Untouched, Vehicle, VehicleState};
 
 /// Сторона куска земли в физике, м.
 pub const CHUNK_SIZE: f32 = 32.0;
@@ -74,8 +74,15 @@ struct TerrainChunks {
 /// этот процесс (у клиента свой персонаж и своя машина, у сервера все).
 pub type StreamCharacters<'w, 's> =
     Query<'w, 's, &'static SimPosition, (With<Character>, Without<Interpolated>)>;
-pub type StreamVehicles<'w, 's> =
-    Query<'w, 's, &'static VehicleState, (With<Vehicle>, Without<Interpolated>)>;
+///
+/// Нетронутые машины, расставленные по миру ([`Untouched`]), мир вокруг себя
+/// не грузят: их много, а стоят они там, где игроки и так рядом.
+pub type StreamVehicles<'w, 's> = Query<
+    'w,
+    's,
+    &'static VehicleState,
+    (With<Vehicle>, Without<Interpolated>, Without<Untouched>),
+>;
 
 /// Точки, вокруг которых грузить землю и дома.
 ///

@@ -95,7 +95,7 @@ def find_package(path: str) -> str:
 
 
 def extract(package: str, wanted: list[str], dest: str) -> dict[str, str]:
-    """Достаёт файлы из .unitypackage по их пути в Unity (см. convert_synty_car.py)."""
+    """Достаёт файлы из .unitypackage по их пути в Unity (см. convert_synty_vehicles.py)."""
     paths, assets = {}, {}
     with tarfile.open(package, "r:gz") as tar:
         for m in tar:

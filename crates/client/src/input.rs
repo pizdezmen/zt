@@ -8,7 +8,7 @@
 //! персонаж стоит: зажатые клавиши не считаются. В машине те же клавиши
 //! ходьбы это руль и газ, а прыжок это ручной тормоз.
 //! С оружием в руках «удар рукой» не бьёт: эта кнопка стреляет (см. `weapon`).
-//! С едой или водой в руках эта кнопка ест или пьёт (см. `vitals`).
+//! С едой, водой, бинтом или аптечкой в руках эта кнопка их использует (см. `vitals`).
 //! С битой, ножом или топором бьёт ими (см. `shared::melee`).
 
 use bevy::prelude::*;
@@ -59,7 +59,15 @@ fn read_input(
     window: Single<&Window>,
     mode: Res<CameraMode>,
     camera: Single<(&Camera, &GlobalTransform, &GameCamera)>,
-    player: Single<(&GlobalTransform, Has<Seated>), With<LocalPlayer>>,
+    player: Single<
+        (
+            &GlobalTransform,
+            Has<Seated>,
+            Option<&shared::player_health::PlayerHealth>,
+            Option<&shared::injuries::Injuries>,
+        ),
+        With<LocalPlayer>,
+    >,
     (mine, catalog, needs, container_target): (
         Res<shared::inventory_net::MyInventory>,
         Res<shared::inventory::ItemCatalog>,
@@ -71,7 +79,7 @@ fn read_input(
 ) {
     let input = &mut local.0;
     let (camera, camera_tf, game_camera) = *camera;
-    let (player, seated) = *player;
+    let (player, seated, health, injuries) = *player;
 
     // Меню открыто или только что закрыто кликом (этот клик не удар).
     if !focus.takes_input() {
@@ -154,14 +162,16 @@ fn read_input(
         input.presses.press_prone();
     }
 
-    // Еда или вода в руках: «удар» = съесть или выпить одну штуку
-    // (и жест «пить», если персонаж ничего другого не делает).
+    // Еда, вода, бинт или аптечка в руках: «удар» = использовать одну
+    // штуку. Еда и вода с жестом «пить», если персонаж ничего другого не делает.
     let food_in_hands = crate::vitals::food_in_hands(&mine, &catalog);
     if just(Control::Punch)
-        && food_in_hands.is_some()
-        && crate::vitals::wants(&needs, food_in_hands)
+        && let Some(def) = food_in_hands
+        && crate::vitals::wants(&needs, health, injuries, def)
     {
-        input.presses.press_action(Action::Drink);
+        if def.food > 0.0 || def.water > 0.0 {
+            input.presses.press_action(Action::Drink);
+        }
         consume.0 = true;
     }
 

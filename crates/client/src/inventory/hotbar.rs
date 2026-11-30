@@ -1,5 +1,5 @@
 //! Быстрые слоты на экране во время игры: 9 ячеек внизу по центру, над ними
-//! название вещи в руках. Выбранный слот обведён. Ячейки такие же, как
+//! название вещи в руках. В ячейке значок вещи ([`crate::item_icons`]). Выбранный слот обведён. Ячейки такие же, как
 //! в экране инвентаря; пока он открыт, здесь ничего не рисуется (там свои
 //! быстрые слоты).
 //!
@@ -11,6 +11,7 @@ use shared::inventory::{HOTBAR_SLOTS, Inventory, ItemCatalog};
 use shared::inventory_net::MyInventory;
 
 use crate::focus::Focus;
+use crate::item_icons::ItemIcons;
 use crate::settings::Settings;
 use crate::ui::UiFont;
 
@@ -55,6 +56,7 @@ pub(super) fn rebuild(
     settings: Res<Settings>,
     font: Res<UiFont>,
     catalog: Res<ItemCatalog>,
+    icons: Res<ItemIcons>,
 ) {
     for root in &roots {
         commands.entity(root).despawn();
@@ -93,13 +95,13 @@ pub(super) fn rebuild(
             })
             .with_children(|row| {
                 for i in 0..HOTBAR_SLOTS {
-                    slot(row, &font, &catalog, inv, i);
+                    slot(row, &font, &catalog, &icons, inv, i);
                 }
             });
         });
 }
 
-fn slot(parent: &mut ChildSpawnerCommands, font: &UiFont, catalog: &ItemCatalog, inv: &Inventory, i: usize) {
+fn slot(parent: &mut ChildSpawnerCommands, font: &UiFont, catalog: &ItemCatalog, icons: &ItemIcons, inv: &Inventory, i: usize) {
     let selected = i == inv.selected as usize;
     parent
         .spawn((
@@ -132,12 +134,31 @@ fn slot(parent: &mut ChildSpawnerCommands, font: &UiFont, catalog: &ItemCatalog,
                     BackgroundColor(color),
                 ))
                 .with_children(|t| {
-                    t.spawn((Text::new(name), font.text(10.5), TextColor(TEXT)));
+                    match icons.get(stack.item) {
+                        Some(icon) => {
+                            t.spawn((
+                                ImageNode::new(icon),
+                                Node {
+                                    position_type: PositionType::Absolute,
+                                    left: px(3),
+                                    right: px(3),
+                                    top: px(3),
+                                    bottom: px(3),
+                                    ..default()
+                                },
+                            ));
+                            t.spawn(Node::default());
+                        }
+                        None => {
+                            t.spawn((Text::new(name), font.text(10.5), TextColor(TEXT)));
+                        }
+                    }
                     if stack.count > 1 {
                         t.spawn((
                             Text::new(stack.count.to_string()),
                             font.bold(12.0),
                             TextColor(TEXT),
+                            TextShadow::default(),
                             Node {
                                 align_self: AlignSelf::FlexEnd,
                                 ..default()

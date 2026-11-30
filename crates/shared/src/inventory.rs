@@ -102,6 +102,12 @@ pub struct ItemDef {
     /// Сколько воды даёт, если выпить.
     #[serde(default)]
     pub water: f32,
+    /// Сколько здоровья возвращает (бинт, аптечка), см. [`crate::injuries`].
+    #[serde(default)]
+    pub heal: f32,
+    /// Какие травмы лечит.
+    #[serde(default)]
+    pub cures: Vec<crate::injuries::Injury>,
 }
 
 fn one() -> u16 {
