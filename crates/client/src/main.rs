@@ -37,6 +37,7 @@ mod terrain;
 mod vitals;
 mod ui;
 mod vehicle;
+mod vehicle_panel;
 mod weapon;
 mod world;
 mod world_map;
@@ -120,6 +121,7 @@ fn main() {
     app.add_plugins(weapon::WeaponPlugin);
     app.add_plugins(sound::SoundPlugin);
     app.add_plugins(health_bar::HealthBarPlugin);
+    app.add_plugins(vehicle_panel::VehiclePanelPlugin);
 
     if let Some(mode) = start {
         app.add_systems(Startup, move |mut commands: Commands| {

@@ -9,9 +9,10 @@
 //!
 //! Обычные дома с участков ([`crate::town`]) тоже в плане: место, поворот и
 //! высота пола ([`PlanHouse`]); сам дом строится по зерну
-//! ([`crate::building::generate_house`]). С версии 3 в плане ещё покрытие
-//! земли ([`crate::cover`]: по нему растут деревья, см. [`crate::trees`]) и
-//! мосты, где дороги переходят реки ([`crate::bridge`]).
+//! ([`crate::building::generate_house`]). Магазины, склады и многоэтажки
+//! ([`crate::special`]) тоже здесь, с видом здания (версия 4). С версии 3 в
+//! плане ещё покрытие земли ([`crate::cover`]: по нему растут деревья, см.
+//! [`crate::trees`]) и мосты, где дороги переходят реки ([`crate::bridge`]).
 
 use crate::bridge::find_bridges;
 use crate::cover::{Cover, land_cover};
@@ -21,6 +22,7 @@ use crate::relief::{ReliefSettings, generate_varied};
 use crate::roads::{RoadClass, build_roads};
 use crate::settlements::place_settlements;
 use crate::terrain::{GRID_STEP, TerrainData};
+use crate::special::{Building, BuildingKind, generate, house_building};
 use crate::town::{Lot, plan_town};
 
 /// Озеро: ровная вода на уровне `level` над точками сетки высот `cells`
@@ -95,6 +97,8 @@ pub struct PlanRoad {
 pub struct PlanHouse {
     /// Зерно дома для [`crate::building::generate_house`].
     pub seed: u64,
+    /// Обычный дом или особое здание.
+    pub kind: BuildingKind,
     /// Левый передний угол дома, м.
     pub x: f32,
     pub z: f32,
@@ -109,6 +113,23 @@ pub struct PlanHouse {
 }
 
 impl PlanHouse {
+    /// Здание целиком: этажи, лестницы. Размер особого здания в клетках
+    /// берётся из `width` и `depth`.
+    pub fn building(&self) -> Building {
+        match self.kind {
+            BuildingKind::House => house_building(self.seed),
+            kind => {
+                let cells = |m: f32| (m / crate::building::CELL).round() as u32;
+                generate(kind, self.seed, cells(self.width), cells(self.depth))
+            }
+        }
+    }
+
+    /// Верх стен последнего этажа над полом первого, м.
+    pub fn wall_top(&self) -> f32 {
+        (self.kind.floors() - 1) as f32 * crate::building::STOREY + crate::building::WALL_HEIGHT
+    }
+
     /// Ось x дома в мире (X, Z).
     pub fn axis_x(&self) -> (f32, f32) {
         (self.yaw.cos(), -self.yaw.sin())
@@ -217,8 +238,12 @@ pub fn build_world(seed: u64, size: u32) -> (TerrainData, WorldPlan) {
     for t in &towns {
         let town = plan_town(seed, t, &hydro);
         for p in &town.plots {
-            if let Lot::House { seed, footprint } = p.lot {
-                footprints.push((seed, footprint));
+            match p.lot {
+                Lot::House { seed, footprint } => {
+                    footprints.push((seed, BuildingKind::House, footprint))
+                }
+                Lot::Special { kind, seed, footprint } => footprints.push((seed, kind, footprint)),
+                Lot::Empty => {}
             }
         }
         for s in town.streets {
@@ -300,7 +325,7 @@ const ROAD_CLEARANCE: f32 = 0.5;
 /// могут лечь друг на друга), не ставится.
 fn place_houses(
     terrain: &TerrainData,
-    footprints: &[(u64, [(f32, f32); 4])],
+    footprints: &[(u64, BuildingKind, [(f32, f32); 4])],
     roads: &[PlanRoad],
 ) -> Vec<PlanHouse> {
     // Отрезки дорог по клеткам 64 м, чтобы не проверять каждый дом с каждой дорогой.
@@ -323,7 +348,7 @@ fn place_houses(
     let mut placed: std::collections::HashMap<(i32, i32), Vec<usize>> = Default::default();
     let mut out: Vec<PlanHouse> = Vec::new();
     let len = |a: (f32, f32), b: (f32, f32)| ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
-    for &(seed, f) in footprints {
+    for &(seed, kind, f) in footprints {
         let width = len(f[0], f[1]);
         let depth = len(f[0], f[3]);
         let ax = ((f[1].0 - f[0].0) / width, (f[1].1 - f[0].1) / width);
@@ -335,7 +360,7 @@ fn place_houses(
         } else {
             (f[1].0, f[1].1, ax.1.atan2(-ax.0))
         };
-        let mut house = PlanHouse { seed, x, z, yaw, width, depth, floor: 0.0, low: 0.0 };
+        let mut house = PlanHouse { seed, kind, x, z, yaw, width, depth, floor: 0.0, low: 0.0 };
         let (cx, cz) = house.center();
         let r = house.radius();
 
@@ -564,11 +589,11 @@ fn carve_channels(hydro: &Hydro, terrain: &mut TerrainData) {
 //
 // `saves/<мир>/plan.bin` и то же по сети: метка "ZTPL", версия, затем
 // сжатое тело (озёра, реки, дороги, точка появления; с версии 2 ещё дома,
-// с версии 3 мосты и покрытие земли). Старые версии читаются, чего в них
-// нет, то пусто.
+// с версии 3 мосты и покрытие земли, с версии 4 у дома вид здания). Старые
+// версии читаются, чего в них нет, то пусто; до версии 4 все дома обычные.
 
 const MAGIC: &[u8; 4] = b"ZTPL";
-const FORMAT_VERSION: u32 = 3;
+const FORMAT_VERSION: u32 = 4;
 
 #[derive(Debug)]
 pub struct PlanFormatError(pub String);
@@ -662,6 +687,7 @@ impl WorldPlan {
         w.u32(self.houses.len() as u32);
         for h in &self.houses {
             w.u64(h.seed);
+            w.0.push(h.kind.code());
             for v in [h.x, h.z, h.yaw, h.width, h.depth, h.floor, h.low] {
                 w.f32(v);
             }
@@ -727,9 +753,14 @@ impl WorldPlan {
         if version >= 2 {
             for _ in 0..r.len(36)? {
                 let seed = r.u64()?;
+                let kind = if version >= 4 {
+                    BuildingKind::from_code(r.u8()?).ok_or_else(|| err("неизвестный вид здания"))?
+                } else {
+                    BuildingKind::House
+                };
                 let (x, z, yaw) = (r.f32()?, r.f32()?, r.f32()?);
                 let (width, depth, floor, low) = (r.f32()?, r.f32()?, r.f32()?, r.f32()?);
-                houses.push(PlanHouse { seed, x, z, yaw, width, depth, floor, low });
+                houses.push(PlanHouse { seed, kind, x, z, yaw, width, depth, floor, low });
             }
         }
         let (mut bridges, mut cover) = (Vec::new(), Vec::new());
@@ -772,8 +803,10 @@ mod tests {
         assert!(!plan.roads.is_empty(), "нет дорог");
         assert!(!plan.houses.is_empty(), "нет домов");
         // Дом по зерну того же размера, что место под него, и пол над землёй.
-        for h in plan.houses.iter().take(200) {
-            let (w, d) = crate::building::generate_house(h.seed).size_m();
+        let specials = plan.houses.iter().filter(|h| h.kind != BuildingKind::House).count();
+        assert!(specials > 0, "нет магазинов, складов и многоэтажек");
+        for h in plan.houses.iter().filter(|h| h.kind != BuildingKind::House).take(100).chain(plan.houses.iter().take(200)) {
+            let (w, d) = h.building().size_m();
             assert!((w - h.width).abs() < 0.01 && (d - h.depth).abs() < 0.01, "{h:?}");
             let (cx, cz) = h.center();
             assert!(h.floor > t.height(cx, cz) && h.low <= h.floor, "{h:?}");
