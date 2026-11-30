@@ -63,6 +63,8 @@ impl Plugin for ProtocolPlugin {
             .predict()
             .add_linear_interpolation();
         app.component::<Seated>().replicate();
+        // Здоровье игрока: меняет только сервер (см. `player_health`).
+        app.component::<crate::player_health::PlayerHealth>().replicate();
         app.component::<SimPosition>()
             .replicate()
             .predict()

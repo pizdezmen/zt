@@ -56,6 +56,7 @@ fn color(kind: BlockKind) -> [f32; 4] {
     let c = match kind {
         BlockKind::Wall => [0.80, 0.76, 0.68],
         BlockKind::Roof => [0.36, 0.33, 0.31],
+        BlockKind::Furniture(k) => shared::houses::furniture_def(k).map_or([1.0, 0.0, 1.0], |d| [d.color.0, d.color.1, d.color.2]),
         BlockKind::Foundation | BlockKind::Ramp => [0.50, 0.49, 0.47],
         BlockKind::Floor(room) => match room {
             RoomKind::Kitchen => [0.62, 0.60, 0.55],

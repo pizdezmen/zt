@@ -1,51 +1,26 @@
-//! Инвентарь на сервере: выполняет просьбы игроков, шлёт каждому его
-//! инвентарь и сохраняет его в папку мира.
+//! Инвентарь на сервере: выполняет просьбы игроков и шлёт каждому его
+//! инвентарь. Сохраняется он вместе с игроком, см. [`crate::saves`].
 //!
-//! Игрок сохраняется в `saves/<мир>/players/<кто>.ron`:
-//! - в своей игре хозяин мира = `host`;
-//! - друг через Steam = `steam_<Steam ID>`;
-//! - вход по IP без Steam пока не сохраняется (выделенный сервер тоже
-//!   переведём на Steam, тогда у всех будет Steam ID).
-//!
-//! Сохраняем, когда игрок уходит, раз в минуту и при закрытии программы.
-
-use std::path::{Path, PathBuf};
+//! Хранилища в домах (шкафы и т. п., [`shared::loot`]): игрок просит открыть
+//! (`Open`), сервер проверяет, что он рядом, катает лут по зерну при первом
+//! открытии, а то, что осталось после перекладывания, записывает в изменения
+//! мира ([`WorldChanges`], `Thing::Furniture`). Пока
+//! хранилище открыто ([`Looking`]), перекладывание работает и с его
+//! ячейками, а всем, у кого оно открыто, после каждого изменения уходит его
+//! содержимое ([`ContainerSync`]).
 
 use bevy::prelude::*;
 use lightyear::prelude::server::ClientOf;
 use lightyear::prelude::*;
-use shared::inventory::{Bags, EquipSlot, Inventory, ItemCatalog, ItemStack, MoveError};
-use shared::inventory_net::{InventoryChannel, InventoryRequest, InventorySync, Outfit};
+use std::collections::HashSet;
 
-/// Как часто сохранять инвентари всех игроков, секунд.
-const AUTOSAVE_SECS: f32 = 60.0;
+use crate::changes::{Change, Thing, WorldChanges};
 
-/// Папка, куда сохраняются игроки этого мира. Без неё сервер не сохраняет
-/// (так работают тесты).
-#[derive(Resource, Clone, Debug)]
-pub struct PlayerSaves(pub PathBuf);
-
-impl PlayerSaves {
-    pub fn for_world(name: &str) -> Self {
-        Self(crate::world::world_dir(name).join("players"))
-    }
-}
-
-/// Под каким именем сохраняется игрок. `None`: не сохраняется.
-#[derive(Component, Clone, Debug, PartialEq, Eq)]
-pub struct SaveKey(pub Option<String>);
-
-impl SaveKey {
-    pub fn of(peer: PeerId, is_host: bool) -> Self {
-        if is_host {
-            return Self(Some("host".into()));
-        }
-        Self(match peer {
-            PeerId::Steam(id) => Some(format!("steam_{id}")),
-            _ => None,
-        })
-    }
-}
+use shared::inventory::{Bags, Container, EquipSlot, Inventory, ItemCatalog, ItemStack, MoveError};
+use shared::inventory_net::{ContainerSync, InventoryChannel, InventoryRequest, InventorySync, Outfit};
+use shared::loot::{CLOSE_DISTANCE, ContainerKey, OPEN_DISTANCE, distance_to, find_container, loot_seed, roll_loot};
+use shared::movement::SimPosition;
+use shared::terrain::Plan;
 
 pub struct InventoryPlugin;
 
@@ -53,78 +28,83 @@ pub struct InventoryPlugin;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SendInventory;
 
+/// У игрока открыто это хранилище.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Looking(pub ContainerKey);
+
+/// Хранилища, изменённые за кадр: их содержимое уходит всем, у кого они открыты.
+#[derive(Resource, Default)]
+struct ChangedContainers(HashSet<ContainerKey>);
+
 impl Plugin for InventoryPlugin {
     fn build(&self, app: &mut App) {
-        app.add_observer(save_on_leave).add_systems(
-            Update,
-            (
-                handle_requests,
-                (send_to_owner, update_outfit).in_set(SendInventory),
-                autosave,
-            )
-                .chain(),
-        )
-        .add_systems(Last, save_on_exit);
+        app.init_resource::<ChangedContainers>()
+            .add_systems(
+                Update,
+                (
+                    handle_requests,
+                    close_when_far,
+                    send_containers,
+                    (send_to_owner, update_outfit).in_set(SendInventory),
+                )
+                    .chain(),
+            );
     }
 }
 
-/// Инвентарь нового персонажа: сохранённый, если он есть, иначе пустой.
-pub fn starting_inventory(saves: Option<&PlayerSaves>, key: &SaveKey) -> Inventory {
-    match (saves, &key.0) {
-        (Some(saves), Some(key)) => load(&saves.0, key),
-        _ => Inventory::default(),
-    }
-}
-
-fn file(dir: &Path, key: &str) -> PathBuf {
-    dir.join(format!("{key}.ron"))
-}
-
-/// Загрузить игрока. Нет файла: пустой инвентарь. Файл битый: тоже пустой,
-/// а битый файл откладывается в сторону (`.broken`), чтобы его не затёрло.
-pub fn load(dir: &Path, key: &str) -> Inventory {
-    let path = file(dir, key);
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return Inventory::default();
-    };
-    match ron::from_str(&text) {
-        Ok(inv) => inv,
-        Err(e) => {
-            error!("Не читается {}: {e}. Игрок начнёт с пустым инвентарём.", path.display());
-            let _ = std::fs::rename(&path, path.with_extension("ron.broken"));
-            Inventory::default()
-        }
-    }
-}
-
-/// Сохранить игрока: сначала во временный файл, потом переименование.
-pub fn save(dir: &Path, key: &str, inv: &Inventory) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let text = ron::ser::to_string_pretty(inv, ron::ser::PrettyConfig::default())
-        .map_err(std::io::Error::other)?;
-    let path = file(dir, key);
-    let tmp = path.with_extension("ron.tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, &path)
-}
-
-fn save_one(saves: &PlayerSaves, key: &SaveKey, inv: &Inventory) {
-    if let Some(key) = &key.0
-        && let Err(e) = save(&saves.0, key, inv)
-    {
-        error!("Не удалось сохранить игрока {key}: {e}");
-    }
-}
-
-/// Выполнить одну просьбу игрока. При ошибке инвентарь не меняется.
-pub fn apply(inv: &mut Inventory, catalog: &ItemCatalog, request: InventoryRequest) -> Result<(), MoveError> {
+/// Выполнить одну просьбу игрока с инвентарём и открытым хранилищем (если
+/// открыто). При ошибке ничего не меняется. Открыть и закрыть хранилище
+/// здесь нельзя (это [`handle_requests`]): такие просьбы дают `NoSlot`.
+pub fn apply(
+    inv: &mut Inventory,
+    container: Option<&mut Container>,
+    catalog: &ItemCatalog,
+    request: InventoryRequest,
+) -> Result<(), MoveError> {
     match request {
         InventoryRequest::Move { from, to, count } => {
-            Bags::new(inv, None).move_items(catalog, from, to, count).map(drop)
+            Bags::new(inv, container).move_items(catalog, from, to, count).map(drop)
         }
-        InventoryRequest::QuickMove { from } => Bags::new(inv, None).quick_move(catalog, from).map(drop),
+        InventoryRequest::QuickMove { from } => Bags::new(inv, container).quick_move(catalog, from).map(drop),
         InventoryRequest::Select(index) => inv.select(index).then_some(()).ok_or(MoveError::NoSlot),
+        InventoryRequest::Open(_) | InventoryRequest::Close => Err(MoveError::NoSlot),
     }
+}
+
+/// Где хранится изменение хранилища: угол его дома и номер.
+fn change_key(plan: &Plan, key: ContainerKey) -> Option<(Vec2, Thing)> {
+    let house = plan.houses.get(key.house as usize)?;
+    Some((
+        Vec2::new(house.x, house.z),
+        Thing::Furniture {
+            house: key.house,
+            index: key.furniture,
+        },
+    ))
+}
+
+/// Что сейчас в хранилище: из изменений мира, а если его не трогали, по
+/// зерну. `None`: такого хранилища нет или мебель сломана.
+pub fn contents(
+    changes: Option<&mut WorldChanges>,
+    plan: &Plan,
+    catalog: &ItemCatalog,
+    key: ContainerKey,
+) -> Option<Container> {
+    let (house, _, def) = find_container(plan, key)?;
+    if let (Some(changes), Some((at, thing))) = (changes, change_key(plan, key)) {
+        match changes.get(at, &thing) {
+            Some(Change::Contents(c)) => return Some(c.clone()),
+            Some(Change::Gone) => return None,
+            None => {}
+        }
+    }
+    Some(roll_loot(catalog, def, loot_seed(house, key.furniture)))
+}
+
+/// Может ли игрок (ступни в `feet`) открыть хранилище: оно есть и рядом.
+fn can_open(plan: &Plan, key: ContainerKey, feet: Vec3) -> bool {
+    find_container(plan, key).is_some_and(|(house, f, _)| distance_to(house, &f, feet) <= OPEN_DISTANCE)
 }
 
 /// Пробный набор (F10, меню разработчика, см. `dev`), пока в игре нет лута: рюкзак, если его нет, и
@@ -168,27 +148,123 @@ pub fn give_test_items(inv: &mut Inventory, catalog: &ItemCatalog) {
 }
 
 fn handle_requests(
-    mut receivers: Query<(&mut MessageReceiver<InventoryRequest>, Option<&crate::PlayerEntity>), With<ClientOf>>,
-    mut players: Query<&mut Inventory>,
+    mut receivers: Query<(Entity, &mut MessageReceiver<InventoryRequest>, Option<&crate::PlayerEntity>), With<ClientOf>>,
+    mut players: Query<(&mut Inventory, &SimPosition, Option<&Looking>)>,
+    mut senders: Query<&mut MessageSender<ContainerSync>, With<ClientOf>>,
     catalog: Res<ItemCatalog>,
+    plan: Option<Res<Plan>>,
+    mut changes: Option<ResMut<WorldChanges>>,
+    mut changed: ResMut<ChangedContainers>,
+    mut commands: Commands,
 ) {
-    for (mut receiver, me) in &mut receivers {
+    for (client, mut receiver, me) in &mut receivers {
         let requests: Vec<InventoryRequest> = receiver.receive().collect();
         if requests.is_empty() {
             continue;
         }
-        let Some(mut inv) = me.and_then(|me| players.get_mut(me.0).ok()) else {
+        let Some(me) = me else { continue };
+        let Ok((mut inv, position, looking)) = players.get_mut(me.0) else {
             continue;
         };
+        let mut looking = looking.map(|l| l.0);
         // Инвентарь помечается изменённым даже при отказе: клиент получит
         // его заново и вернёт вещь на место.
         let inv = &mut *inv;
         for request in requests {
-            if let Err(e) = apply(inv, &catalog, request) {
-                debug!("Инвентарь: отказ {request:?}: {e:?}");
+            match request {
+                InventoryRequest::Open(key) => {
+                    let opened = plan.as_deref().is_some_and(|plan| {
+                        can_open(plan, key, position.0)
+                            && contents(changes.as_deref_mut(), plan, &catalog, key).is_some()
+                    });
+                    if opened {
+                        looking = Some(key);
+                        commands.entity(me.0).insert(Looking(key));
+                        changed.0.insert(key);
+                    } else {
+                        debug!("Хранилище {key:?}: открыть нельзя");
+                        looking = None;
+                        commands.entity(me.0).remove::<Looking>();
+                        if let Ok(mut sender) = senders.get_mut(client) {
+                            sender.send::<InventoryChannel>(ContainerSync(None));
+                        }
+                    }
+                }
+                InventoryRequest::Close => {
+                    looking = None;
+                    commands.entity(me.0).remove::<Looking>();
+                    if let Ok(mut sender) = senders.get_mut(client) {
+                        sender.send::<InventoryChannel>(ContainerSync(None));
+                    }
+                }
+                _ => {
+                    // Открытое хранилище: берём его содержимое, а после
+                    // перекладывания записываем, если оно поменялось.
+                    let mut container = match (looking, plan.as_deref()) {
+                        (Some(k), Some(plan)) => contents(changes.as_deref_mut(), plan, &catalog, k),
+                        _ => None,
+                    };
+                    let before = container.clone();
+                    if let Err(e) = apply(inv, container.as_mut(), &catalog, request) {
+                        debug!("Инвентарь: отказ {request:?}: {e:?}");
+                    }
+                    if let (Some(k), Some(c), Some(plan)) = (looking, container, plan.as_deref())
+                        && Some(&c) != before.as_ref()
+                    {
+                        if let (Some(changes), Some((at, thing))) = (changes.as_deref_mut(), change_key(plan, k)) {
+                            changes.set(at, thing, Change::Contents(c));
+                        }
+                        changed.0.insert(k);
+                    }
+                }
             }
         }
     }
+}
+
+/// Отошёл от открытого хранилища: оно закрывается.
+fn close_when_far(
+    players: Query<(Entity, &SimPosition, &Looking, &ControlledBy)>,
+    plan: Option<Res<Plan>>,
+    mut senders: Query<&mut MessageSender<ContainerSync>, With<ClientOf>>,
+    mut commands: Commands,
+) {
+    for (player, position, looking, owner) in &players {
+        let near = plan
+            .as_deref()
+            .and_then(|plan| find_container(plan, looking.0))
+            .is_some_and(|(house, f, _)| distance_to(house, &f, position.0) <= CLOSE_DISTANCE);
+        if !near {
+            commands.entity(player).remove::<Looking>();
+            if let Ok(mut sender) = senders.get_mut(owner.owner) {
+                sender.send::<InventoryChannel>(ContainerSync(None));
+            }
+        }
+    }
+}
+
+/// Изменённые хранилища: содержимое всем, у кого они открыты.
+fn send_containers(
+    mut changed: ResMut<ChangedContainers>,
+    plan: Option<Res<Plan>>,
+    catalog: Res<ItemCatalog>,
+    mut changes: Option<ResMut<WorldChanges>>,
+    players: Query<(&Looking, &ControlledBy)>,
+    mut senders: Query<&mut MessageSender<ContainerSync>, With<ClientOf>>,
+) {
+    if changed.0.is_empty() {
+        return;
+    }
+    for (looking, owner) in &players {
+        if changed.0.contains(&looking.0)
+            && let Some(plan) = plan.as_deref()
+            && let Some(c) = contents(changes.as_deref_mut(), plan, &catalog, looking.0)
+            && let Ok(mut sender) = senders.get_mut(owner.owner)
+        {
+            sender.send::<InventoryChannel>(ContainerSync(Some((looking.0, c))));
+        }
+    }
+    changed.0.clear();
 }
 
 /// После каждого изменения шлём хозяину его инвентарь целиком. Своему игроку
@@ -210,89 +286,36 @@ fn update_outfit(mut players: Query<(&Inventory, &mut Outfit), Changed<Inventory
     }
 }
 
-fn autosave(
-    time: Res<Time>,
-    mut since: Local<f32>,
-    saves: Option<Res<PlayerSaves>>,
-    players: Query<(&Inventory, &SaveKey)>,
-) {
-    *since += time.delta_secs();
-    if *since < AUTOSAVE_SECS {
-        return;
-    }
-    *since = 0.0;
-    let Some(saves) = saves else { return };
-    for (inv, key) in &players {
-        save_one(&saves, key, inv);
-    }
-}
-
-/// Игрок ушёл (персонаж удаляется): сохраняем.
-fn save_on_leave(
-    trigger: On<Remove<Inventory>>,
-    players: Query<(&Inventory, &SaveKey)>,
-    saves: Option<Res<PlayerSaves>>,
-) {
-    if let (Some(saves), Ok((inv, key))) = (saves, players.get(trigger.entity)) {
-        save_one(&saves, key, inv);
-    }
-}
-
-/// Программу закрывают, а персонажи ещё на месте: сохраняем всех.
-fn save_on_exit(
-    mut exit: MessageReader<AppExit>,
-    saves: Option<Res<PlayerSaves>>,
-    players: Query<(&Inventory, &SaveKey)>,
-) {
-    if exit.read().next().is_none() {
-        return;
-    }
-    let Some(saves) = saves else { return };
-    for (inv, key) in &players {
-        save_one(&saves, key, inv);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use shared::inventory::{Section, SlotRef};
 
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("zt-inv-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
-    }
-
+    /// Нетронутое хранилище считается по зерну, взятое записывается в
+    /// изменения мира и потом читается оттуда.
     #[test]
-    fn who_is_saved() {
-        assert_eq!(SaveKey::of(PeerId::Local(0), true).0.as_deref(), Some("host"));
-        assert_eq!(SaveKey::of(PeerId::Steam(76561198), false).0.as_deref(), Some("steam_76561198"));
-        assert_eq!(SaveKey::of(PeerId::Netcode(42), false).0, None);
-    }
-
-    #[test]
-    fn save_and_load_player() {
+    fn taken_loot_is_remembered() {
         let c = ItemCatalog::builtin();
-        let dir = temp_dir("save");
-        let mut inv = Inventory::default();
-        inv.equipment[EquipSlot::Back.index()] = Some(ItemStack::new(c.by_key("backpack_small").unwrap(), 1));
-        Bags::new(&mut inv, None).add(&c, c.by_key("bandage").unwrap().id, 7).unwrap();
-        save(&dir, "steam_1", &inv).unwrap();
-        assert_eq!(load(&dir, "steam_1"), inv);
-        // Кого нет, тот начинает с пустого.
-        assert_eq!(load(&dir, "steam_2"), Inventory::default());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
+        let (_, world) = worldgen::plan::build_world(42, 4096);
+        let plan = Plan::new(world);
+        // Первое непустое хранилище в мире.
+        let key = (0..plan.houses.len() as u32)
+            .flat_map(|house| (0..40u16).map(move |furniture| ContainerKey { house, furniture }))
+            .find(|&k| contents(None, &plan, &c, k).is_some_and(|c| c.slots.iter().any(Option::is_some)))
+            .expect("хоть где-то есть лут");
+        let mut changes = WorldChanges::in_memory();
+        let fresh = contents(Some(&mut changes), &plan, &c, key).unwrap();
+        assert_eq!(Some(&fresh), contents(None, &plan, &c, key).as_ref());
 
-    #[test]
-    fn broken_file_is_kept_aside() {
-        let dir = temp_dir("broken");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("host.ron"), "не ron").unwrap();
-        assert_eq!(load(&dir, "host"), Inventory::default());
-        assert!(dir.join("host.ron.broken").exists());
-        let _ = std::fs::remove_dir_all(&dir);
+        let mut inv = Inventory::default();
+        give_test_items(&mut inv, &c);
+        let mut box_ = fresh.clone();
+        let from = SlotRef::new(Section::Container, box_.slots.iter().position(Option::is_some).unwrap() as u16);
+        apply(&mut inv, Some(&mut box_), &c, InventoryRequest::QuickMove { from }).unwrap();
+        assert_ne!(box_, fresh);
+        let (at, thing) = change_key(&plan, key).unwrap();
+        changes.set(at, thing, Change::Contents(box_.clone()));
+        assert_eq!(contents(Some(&mut changes), &plan, &c, key), Some(box_));
     }
 
     #[test]
@@ -305,15 +328,15 @@ mod tests {
             to: SlotRef::new(Section::Equipment, EquipSlot::Head as u16),
             count: 1,
         };
-        assert_eq!(apply(&mut inv, &c, to_head), Err(MoveError::NotAllowed));
+        assert_eq!(apply(&mut inv, None, &c, to_head), Err(MoveError::NotAllowed));
         let to_feet = InventoryRequest::Move {
             from: SlotRef::new(Section::Hotbar, 0),
             to: SlotRef::new(Section::Equipment, EquipSlot::Feet as u16),
             count: 1,
         };
-        assert_eq!(apply(&mut inv, &c, to_feet), Ok(()));
-        assert_eq!(apply(&mut inv, &c, InventoryRequest::Select(4)), Ok(()));
-        assert_eq!(apply(&mut inv, &c, InventoryRequest::Select(9)), Err(MoveError::NoSlot));
+        assert_eq!(apply(&mut inv, None, &c, to_feet), Ok(()));
+        assert_eq!(apply(&mut inv, None, &c, InventoryRequest::Select(4)), Ok(()));
+        assert_eq!(apply(&mut inv, None, &c, InventoryRequest::Select(9)), Err(MoveError::NoSlot));
         assert_eq!(inv.selected, 4);
     }
 

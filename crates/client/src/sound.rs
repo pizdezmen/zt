@@ -3,7 +3,8 @@
 //! Другие части клиента просят звук сообщением [`PlaySfx`] (точка в мире или
 //! без точки для интерфейса), остальное этот модуль слушает сам: шаги по
 //! движению персонажей, двигатель по водителю в машине, смерть зомби по
-//! появлению трупа, щелчок по нажатию кнопки меню. От сервера приходит
+//! появлению трупа, замах зомби по его состоянию, удар по игроку по
+//! убыванию здоровья, щелчок по нажатию кнопки меню. От сервера приходит
 //! только то, что иначе не узнать ([`SoundAt`], например чужая перезарядка).
 //!
 //! 3D-звук: слушает камера ([`SpatialListener`]), звук слева слышен левее.
@@ -21,10 +22,11 @@ use bevy::audio::{
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use lightyear::prelude::{Client, MessageReceiver};
+use shared::player_health::PlayerHealth;
 use shared::seat::Seated;
 use shared::sound::{SoundAt, SoundKind};
 use shared::vehicle::{Vehicle, VehicleState};
-use shared::zombie::Rng;
+use shared::zombie::{Rng, Zombie, ZombieId};
 use shared::{Gait, MotionState, Player, Stance};
 
 use crate::camera::GameCamera;
@@ -56,7 +58,15 @@ impl Plugin for SoundPlugin {
                 (
                     attach_listener,
                     click_buttons,
-                    (receive_sounds, footsteps, zombie_deaths, zombie_groans, engines)
+                    (
+                        receive_sounds,
+                        footsteps,
+                        player_hurt,
+                        zombie_deaths,
+                        zombie_attacks,
+                        zombie_groans,
+                        engines,
+                    )
                         .run_if(in_state(GameState::InGame)),
                     play_requested,
                 )
@@ -368,6 +378,50 @@ fn footsteps(
 
 // ------------------------------------------------------------------ зомби
 
+/// Здоровье игрока на прошлом кадре: упало = по нему попали.
+#[derive(Component)]
+struct LastHealth(f32);
+
+/// Игрока ударили: звук удара по телу.
+fn player_hurt(
+    mut players: Query<(Entity, &GlobalTransform, &PlayerHealth, Option<&mut LastHealth>), With<Player>>,
+    mut out: MessageWriter<PlaySfx>,
+    mut commands: Commands,
+) {
+    for (entity, tf, health, last) in &mut players {
+        let Some(mut last) = last else {
+            commands.entity(entity).insert(LastHealth(health.current));
+            continue;
+        };
+        if health.current < last.0 {
+            out.write(PlaySfx::at(Sfx::HitFlesh, tf.translation() + Vec3::Y * 1.3));
+        }
+        last.0 = health.current;
+    }
+}
+
+/// Зомби бил на прошлом кадре.
+#[derive(Component)]
+struct WasAttacking(bool);
+
+/// Зомби замахнулся: рычит.
+fn zombie_attacks(
+    mut zombies: Query<(Entity, &Zombie, Option<&mut WasAttacking>), (With<ZombieId>, Without<Corpse>)>,
+    mut out: MessageWriter<PlaySfx>,
+    mut commands: Commands,
+) {
+    for (entity, zombie, was) in &mut zombies {
+        let Some(mut was) = was else {
+            commands.entity(entity).insert(WasAttacking(zombie.attacking));
+            continue;
+        };
+        if zombie.attacking && !was.0 {
+            out.write(PlaySfx::at(Sfx::ZombieGroan, zombie.position + Vec3::Y * 1.6).louder(1.3));
+        }
+        was.0 = zombie.attacking;
+    }
+}
+
 /// Убитый зомби вскрикивает.
 fn zombie_deaths(
     corpses: Query<&GlobalTransform, Added<Corpse>>,
@@ -381,7 +435,7 @@ fn zombie_deaths(
 /// Живые зомби рядом время от времени рычат.
 fn zombie_groans(
     time: Res<Time>,
-    zombies: Query<&GlobalTransform, (With<shared::zombie::ZombieId>, Without<Corpse>)>,
+    zombies: Query<&GlobalTransform, (With<ZombieId>, Without<Corpse>)>,
     listener: Option<Single<&GlobalTransform, With<SpatialListener>>>,
     mut rng: ResMut<SoundRng>,
     mut groaning: Local<Vec<f32>>,

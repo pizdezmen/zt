@@ -15,7 +15,9 @@ fn main() {
 
     let mut app = App::new();
     app.add_plugins((
-        MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(TICK_DURATION)),
+        MinimalPlugins
+            .set(ScheduleRunnerPlugin::run_loop(TICK_DURATION))
+            .set(shared::server_task_pools()),
         LogPlugin::default(),
         StatesPlugin,
     ))
@@ -31,8 +33,8 @@ fn main() {
 
     let args = world::WorldArgs::from_env();
     let (terrain, plan) = world::load_or_create(&args);
-    app.insert_resource(server::inventory::PlayerSaves::for_world(&args.name));
     insert_terrain(app.world_mut(), terrain, plan);
+    server::saves::insert_saves(app.world_mut(), &args.name);
     if std::env::args().any(|a| a == "--dev") {
         app.insert_resource(shared::dev::DevMode);
         warn!("Режим разработчика (--dev): меню разработчика работает у всех игроков");

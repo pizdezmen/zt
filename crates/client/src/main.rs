@@ -16,8 +16,10 @@ mod animation;
 mod camera;
 mod focus;
 mod foot_ik;
+mod health_bar;
 mod houses;
 mod hud;
+mod loot;
 mod input;
 mod dev_menu;
 mod inventory;
@@ -103,9 +105,11 @@ fn main() {
     app.add_plugins(world_plan::WorldPlanPlugin);
     app.add_plugins(minimap::MinimapPlugin);
     app.add_plugins(houses::HousesPlugin);
+    app.add_plugins(loot::LootPlugin);
     app.add_plugins(dev_menu::DevMenuPlugin);
     app.add_plugins(weapon::WeaponPlugin);
     app.add_plugins(sound::SoundPlugin);
+    app.add_plugins(health_bar::HealthBarPlugin);
 
     if let Some(mode) = start {
         app.add_systems(Startup, move |mut commands: Commands| {

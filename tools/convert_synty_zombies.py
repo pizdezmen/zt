@@ -30,6 +30,7 @@ CLIPS = {
     "breathing_idle": "idle",
     "walking": "walk",
     "running": "run",
+    "punching": "attack",
 }
 
 # Кость Mixamo (без "mixamorig:") -> кость Synty.
