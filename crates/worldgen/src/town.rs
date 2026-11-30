@@ -451,7 +451,7 @@ fn make_lot(
         })
     };
     // Вид магазина и этажность по второму броску.
-    let r2 = roll(seed ^ 0x5407, id, k);
+    let r2 = roll(mix(seed ^ 0x5407), id, k);
     let shop = match r2 {
         x if x < 0.4 => ShopKind::Grocery,
         x if x < 0.6 => ShopKind::Pharmacy,
