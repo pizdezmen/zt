@@ -29,6 +29,7 @@ use shared::zombie::{Health, ZombieBody};
 use shared::{BODY_RADIUS, Player, STANDING_HEIGHT, SimPosition};
 
 use crate::PlayerEntity;
+use crate::population::Population;
 use crate::zombie_net::ZombieKills;
 
 /// Дуло должно быть не дальше этого от плеча игрока, м.
@@ -246,6 +247,7 @@ fn handle_hits(
     mut players: Query<&mut Gunner>,
     mut zombies: Query<(&ZombieBody, &SimPosition, &mut Health)>,
     mut kills: ResMut<ZombieKills>,
+    mut population: Option<ResMut<Population>>,
     mut commands: Commands,
 ) {
     let blocked = |a: Vec3, b: Vec3| obstacles.first_hit(a, b).is_some();
@@ -258,15 +260,28 @@ fn handle_hits(
             continue;
         };
         for claim in claims {
+            // Зомби телом, а если его нет, зомби мира, который сейчас записью
+            // (игрок видит и его, см. `population`).
             let target = index
                 .0
                 .get(&claim.zombie)
-                .and_then(|&e| zombies.get(e).ok().map(|(_, feet, hp)| (feet.0, hp.0)));
+                .and_then(|&e| zombies.get(e).ok().map(|(_, feet, hp)| (feet.0, hp.0)))
+                .or_else(|| {
+                    let record = population.as_ref()?.record(claim.zombie)?;
+                    Some((record.feet, record.health))
+                });
             let result = check_hit(&claim, &mut gunner, &catalog, target, &blocked);
             let entity = index.0.get(&claim.zombie).copied();
             let (damage, entity) = match (result, entity) {
                 (Ok(damage), Some(entity)) => (damage, entity),
-                (Ok(_), None) => continue,
+                (Ok(damage), None) => {
+                    if let Some(population) = population.as_mut()
+                        && population.wound(claim.zombie, damage)
+                    {
+                        kills.0.push(claim.zombie);
+                    }
+                    continue;
+                }
                 (Err(why), _) => {
                     debug!("Попадание {claim:?} не засчитано: {why:?}");
                     continue;
