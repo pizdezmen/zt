@@ -53,6 +53,15 @@ impl Stamina {
         !self.winded && self.value > 0.0
     }
 
+    /// Потратить `cost` сил (удар). Не хватает: ничего не тратит, `false`.
+    pub fn spend(&mut self, cost: f32) -> bool {
+        if self.value < cost {
+            return false;
+        }
+        self.value -= cost;
+        true
+    }
+
     /// Один тик: бежит (`sprinting`) или нет.
     pub fn tick(&mut self, sprinting: bool, dt: f32) {
         if sprinting {

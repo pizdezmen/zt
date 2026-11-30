@@ -16,6 +16,11 @@
 //        drag потеря скорости в воздухе (доля в секунду), reload секунд,
 //        pellets дробин за выстрел (дробовик, у остальных 1), long длинный
 //        ствол (держат у плеча), model файл assets/weapons/<model>.glb.
+// melee  холодное оружие (только с stack: 1), см. shared/src/melee.rs:
+//        style как бьёт (Swing наотмашь, Chop сверху, Stab тычок), damage
+//        урон за удар, reach досягаемость м, arc половина угла перед собой
+//        в градусах, targets скольких задевает за удар, model файл
+//        assets/weapons/<model>.glb.
 // food   сколько сытости даёт, если съесть (из 100), см. shared/src/needs.rs.
 // water  сколько воды даёт, если выпить (из 100).
 // heal   сколько здоровья возвращает (из 100), см. shared/src/injuries.rs.
@@ -73,5 +78,15 @@
         ammo: "ammo_12g", capacity: 6, rate: 1.4, damage: 16.0, head_mult: 2.0,
         pellets: 9, spread: 5.0, speed: 380.0, drag: 0.8, reload: 3.0, long: true,
         model: "shotgun_01",
+    ))),
+
+    (id: 300, key: "bat_01", name: "Бита", stack: 1, melee: Some((
+        style: Swing, damage: 45.0, reach: 1.6, arc: 60.0, targets: 2, model: "bat_01",
+    ))),
+    (id: 301, key: "knife_01", name: "Нож", stack: 1, melee: Some((
+        style: Stab, damage: 35.0, reach: 1.1, arc: 30.0, model: "knife_01",
+    ))),
+    (id: 302, key: "axe_01", name: "Топор", stack: 1, melee: Some((
+        style: Chop, damage: 70.0, reach: 1.4, arc: 35.0, model: "axe_01",
     ))),
 ]

@@ -11,8 +11,7 @@
 
 use bevy::math::Vec3;
 use serde::{Deserialize, Serialize};
-use worldgen::building::generate_house;
-use worldgen::furniture::{Furniture, FurnitureCatalog, FurnitureDef, furnish};
+use worldgen::furniture::{Furniture, FurnitureCatalog, FurnitureDef};
 use worldgen::noise::{Rng, mix};
 use worldgen::plan::{PlanHouse, WorldPlan};
 
@@ -37,15 +36,15 @@ pub fn find_container(
     key: ContainerKey,
 ) -> Option<(&PlanHouse, Furniture, &'static FurnitureDef)> {
     let house = plan.houses.get(key.house as usize)?;
-    let f = *furnish(&generate_house(house.seed)).get(key.furniture as usize)?;
+    let f = *house.building().furniture().get(key.furniture as usize)?;
     let def = FurnitureCatalog::builtin().kinds.get(f.kind as usize)?;
     (def.cells > 0).then_some((house, f, def))
 }
 
 /// Расстояние от точки (ступни персонажа) до мебели: по горизонтали до края
-/// мебели, а если точка не на этаже дома, бесконечность.
+/// мебели, а если точка не на этаже мебели, бесконечность.
 pub fn distance_to(house: &PlanHouse, f: &Furniture, p: Vec3) -> f32 {
-    if (p.y - house.floor).abs() > 1.5 {
+    if (p.y - house.floor - f.y).abs() > 1.5 {
         return f32::INFINITY;
     }
     let (u, v) = house.to_local(p.x, p.z);

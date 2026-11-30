@@ -9,6 +9,7 @@
 pub mod changes;
 pub mod dev;
 pub mod inventory;
+pub mod melee;
 pub mod needs;
 pub mod population;
 pub mod saves;
@@ -52,6 +53,7 @@ impl Plugin for GameServerPlugin {
                 inventory::InventoryPlugin,
                 needs::NeedsPlugin,
                 weapon::WeaponPlugin,
+                melee::MeleePlugin,
                 dev::DevPlugin,
                 zombie_brain::ZombieBrainPlugin,
                 saves::SavesPlugin,
