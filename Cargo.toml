@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/shared", "crates/server", "crates/client"]
+members = ["crates/worldgen", "crates/worldgen-preview", "crates/shared", "crates/server", "crates/client"]
 # `cargo run` из корня запускает игру. Выделенный сервер: `cargo run -p server`.
 default-members = ["crates/client"]
 

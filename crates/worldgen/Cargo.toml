@@ -1,0 +1,11 @@
+[package]
+name = "worldgen"
+edition.workspace = true
+version.workspace = true
+
+# Генератор мира: рельеф, позже города и дома. Чистый Rust, без Bevy и сети,
+# чтобы им пользовались сервер, клиент и программа предпросмотра.
+[dependencies]
+glam = { version = "0.33", features = ["serde"] }
+serde = { workspace = true }
+miniz_oxide = "0.8"

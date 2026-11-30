@@ -1,0 +1,10 @@
+[package]
+name = "worldgen-preview"
+edition.workspace = true
+version.workspace = true
+
+# Предпросмотр генератора мира: строит мир по зерну и рисует картинки,
+# без окна игры и видеокарты. В саму игру не входит.
+[dependencies]
+worldgen = { path = "../worldgen" }
+image = { version = "0.25", default-features = false, features = ["png"] }
