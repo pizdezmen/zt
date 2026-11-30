@@ -13,6 +13,8 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions},
 };
 
+use avian3d::prelude::{SpatialQuery, SpatialQueryFilter};
+use shared::physics::GameLayer;
 use shared::terrain::Terrain;
 
 use crate::net::GameState;
@@ -35,6 +37,8 @@ const SHOULDER_HEIGHT: f32 = 1.55;
 const SHOULDER_OFFSET: f32 = 0.6;
 const TP_MIN_DISTANCE: f32 = 1.5;
 const TP_MAX_DISTANCE: f32 = 7.0;
+/// Камера не ближе этого к стене, в которую упёрлась, м.
+const WALL_GAP: f32 = 0.25;
 const MIN_PITCH: f32 = -1.2;
 const MAX_PITCH: f32 = 0.6;
 const MOUSE_SENSITIVITY: f32 = 0.003;
@@ -217,6 +221,7 @@ fn follow_player(
     player: Single<(&Transform, Option<&Seated>), (With<LocalPlayer>, Without<GameCamera>)>,
     cars: Query<(&Transform, &VehicleState), (With<Vehicle>, Without<GameCamera>)>,
     camera: Single<(&mut Transform, &mut GameCamera)>,
+    spatial: SpatialQuery,
 ) {
     let (mut cam_tf, mut cam) = camera.into_inner();
     let blend = 1.0 - (-FOLLOW_SHARPNESS * time.delta_secs()).exp();
@@ -267,6 +272,14 @@ fn follow_player(
             let rotation = Quat::from_euler(EulerRot::YXZ, cam.yaw, cam.pitch, 0.0);
             let offset = Vec3::new(SHOULDER_OFFSET, 0.0, cam.third_person_distance);
             cam_tf.translation = cam.focus + rotation * offset;
+            // Стена (дома и т. п.) между игроком и камерой: камера ближе к игроку.
+            let to_cam = cam_tf.translation - cam.focus;
+            if let Ok(dir) = Dir3::new(to_cam) {
+                let filter = SpatialQueryFilter::from_mask(GameLayer::World);
+                if let Some(hit) = spatial.cast_ray(cam.focus, dir, to_cam.length(), true, &filter) {
+                    cam_tf.translation = cam.focus + dir * (hit.distance - WALL_GAP).max(0.0);
+                }
+            }
             // Не уходим под землю, когда смотрим снизу вверх.
             let ground = terrain
                 .as_ref()
