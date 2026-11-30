@@ -59,6 +59,16 @@ pub fn data_dir() -> PathBuf {
 pub const TICK_HZ: f64 = 30.0;
 pub const TICK_DURATION: Duration = Duration::from_nanos((1e9 / TICK_HZ) as u64);
 
+/// Потолок трафика с сервера одному игроку, байт/с. Steam-соединение
+/// настроено с запасом выше (см. клиентский `net.rs`).
+pub const LINK_BYTES_PER_SEC: u32 = 1024 * 1024;
+
+/// Ограничитель трафика lightyear для соединения: [`LINK_BYTES_PER_SEC`] в
+/// секунду, всплеск не больше десятой доли секунды.
+pub fn link_budget() -> lightyear::prelude::PriorityConfig {
+    lightyear::prelude::PriorityConfig::new(LINK_BYTES_PER_SEC).with_burst_size(LINK_BYTES_PER_SEC / 10)
+}
+
 /// Порт выделенного сервера по умолчанию (UDP).
 pub const DEFAULT_PORT: u16 = 5000;
 
@@ -68,7 +78,8 @@ pub const DEFAULT_PORT: u16 = 5000;
 /// 12: мопед и мотоциклы (новые виды машин).
 /// 13: персонаж плывёт (`MotionState::swimming`).
 /// 14: ближний бой (удары Swing, Chop, Stab).
-pub const PROTOCOL_ID: u64 = 14;
+/// 15: топливо и прочность машины (`VehicleWear`).
+pub const PROTOCOL_ID: u64 = 15;
 /// Ключ для netcode. Пока подключение по IP без авторизации, ключ общий.
 /// Steam и настоящая авторизация будут позже.
 pub const PRIVATE_KEY: [u8; 32] = [0; 32];

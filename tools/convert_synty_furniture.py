@@ -64,6 +64,13 @@ FURNITURE = {
     "bathtub": [dict(m="Bathtub_01", turn=90)],
     "bath_cabinet": [dict(m="BathroomSink_02")],
     "shoe_cabinet": [dict(m="KitchenCabinet_01", close=["Door_01", "Door_02"])],
+    # Магазины и склады (crates/worldgen/src/special.rs). Ящики с товаром и
+    # шкаф для бумаг пока коробками.
+    "grocery_shelf": [dict(m="ShopShelf_02")],
+    "pharmacy_shelf": [dict(m="Medical_Shelf_01")],
+    "clothes_rack": [dict(m="ShopShelf_Wall_01")],
+    "hardware_shelf": [dict(m="Shop_Shelf_01")],
+    "pallet_rack": [dict(m="WorkShelf_01")],
 }
 
 

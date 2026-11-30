@@ -12,8 +12,7 @@ use shared::inventory_net::{ContainerSync, InventoryChannel, InventoryRequest};
 use shared::loot::{ContainerKey, OPEN_DISTANCE, distance_to};
 use shared::seat::Seated;
 use shared::terrain::Plan;
-use worldgen::building::generate_house;
-use worldgen::furniture::{Furniture, FurnitureCatalog, furnish};
+use worldgen::furniture::{Furniture, FurnitureCatalog};
 
 use crate::focus::{Focus, Panel};
 use crate::player::LocalPlayer;
@@ -83,7 +82,7 @@ fn find_target(
             .position(|h| h.distance(p.x, p.z) == 0.0)? as u32;
         let house = &plan.houses[index as usize];
         if cache.as_ref().is_none_or(|c| c.0 != index) {
-            *cache = Some((index, furnish(&generate_house(house.seed))));
+            *cache = Some((index, house.building().furniture()));
         }
         let catalog = FurnitureCatalog::builtin();
         let (_, list) = cache.as_ref()?;

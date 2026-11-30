@@ -22,12 +22,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::building::{CELL, generate_house};
+use crate::building::CELL;
 use crate::noise::Rng;
 use crate::plan::{PlanHouse, WorldPlan};
 use crate::terrain::{GRID_STEP, TerrainData};
 
-/// Версия расстановки. Поменялись числа или порядок: поднять.
+/// Версия расстановки. Поменялись числа или порядок: поднять (и
+/// [`crate::GENERATOR_VERSION`] тоже).
 pub const POPULATION_VERSION: u32 = 1;
 
 /// Сколько зомби в одном доме (от и до).
@@ -106,7 +107,7 @@ pub fn populate(seed: u64, terrain: &TerrainData, plan: &WorldPlan) -> Vec<Resid
         // В комнатах: в середине разных клеток.
         let inside = rng.range(IN_HOUSE.0, IN_HOUSE.1) as usize;
         if inside > 0 {
-            let layout = generate_house(house.seed);
+            let layout = house.building().floors.swap_remove(0);
             let mut cells: Vec<(u32, u32)> = (0..layout.depth)
                 .flat_map(|z| (0..layout.width).map(move |x| (x, z)))
                 .filter(|&(x, z)| layout.room_at(x as i64, z as i64).is_some())

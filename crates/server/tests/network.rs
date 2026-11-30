@@ -306,12 +306,19 @@ fn local_game_moves_player() {
 struct GotZombies {
     known: bevy::platform::collections::HashMap<u32, ZombieState>,
     bytes: usize,
+    /// Номер последней пришедшей рассылки и сколько разных пришло.
+    last_seq: u32,
+    sends: usize,
 }
 
 fn receive_zombies(mut q: Query<&mut MessageReceiver<ZombieUpdate>>, mut got: ResMut<GotZombies>) {
     for mut receiver in &mut q {
         for update in receiver.receive() {
             got.bytes += update.entries.len() + update.left.len() * 4;
+            if update.seq != got.last_seq {
+                got.last_seq = update.seq;
+                got.sends += 1;
+            }
             for (id, state) in read_entries(update.origin, &update.entries) {
                 got.known.insert(id, state);
             }
@@ -1049,5 +1056,90 @@ fn world_zombies_load() {
         report.part(Part::Physics).avg_ms,
         client.world().resource::<GotZombies>().known.len(),
         per_sec as f32 / 1024.0
+    );
+}
+
+const TRAFFIC_PORT: u16 = 5942;
+
+/// Замер трафика зомби: 3000 идущих зомби вокруг игрока (300 ближе 100 м,
+/// 700 от 100 до 300 м, 2000 от 300 до 1000 м), все идут шагом по кругу.
+/// `cargo test --release -p server --test network zombie_traffic -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn zombie_traffic() {
+    let mut server = server_app_on(TRAFFIC_PORT);
+    let mut client = client_app_on(TRAFFIC_PORT);
+    client
+        .init_resource::<GotZombies>()
+        .add_systems(PreUpdate, receive_zombies.after(MessageSystems::Receive));
+    run_both(&mut server, &mut client, Duration::from_secs(2));
+    let (_player, center) = server
+        .world_mut()
+        .query_filtered::<(Entity, &SimPosition), With<Player>>()
+        .single(server.world())
+        .map(|(e, p)| (e, p.0))
+        .unwrap();
+        let terrain = server.world().resource::<Terrain>().clone();
+    let mut rng = zombie::Rng(7);
+    let mut id = 1_000_000u32;
+    for (count, inner, outer) in [(300, 5.0f32, 100.0f32), (700, 100.0, 300.0), (2000, 300.0, 1000.0)] {
+        for _ in 0..count {
+            let angle = rng.unit() * core::f32::consts::TAU;
+            let r = (inner * inner + rng.unit() * (outer * outer - inner * inner)).sqrt();
+            let p = center.xz() + Vec2::from_angle(angle) * r;
+            let p = terrain.clamp_to_map(p);
+            id += 1;
+            server.world_mut().spawn((
+                ZombieBody { id, variant: 0 },
+                SimPosition(Vec3::new(p.x, terrain.height(p.x, p.y), p.y)),
+                Facing(zombie::facing_of(angle)),
+            ));
+        }
+    }
+    // Без мозга: каждый тик идут шагом по кругу вокруг игрока (всё время
+    // в движении и понемногу поворачивают, как толпа).
+    server.add_systems(
+        FixedUpdate,
+        (move |mut q: Query<(&SimPosition, &mut BotInput), With<ZombieBody>>| {
+            for (p, mut input) in &mut q {
+                let around = (p.0.xz() - center.xz()).normalize_or(Vec2::X).perp();
+                input.0 = PlayerInput {
+                    move_dir: around,
+                    aim: Some(around),
+                    walk: true,
+                    ..default()
+                };
+            }
+        })
+        .before(simulate_characters),
+    );
+    run_both(&mut server, &mut client, Duration::from_secs(2));
+    let moving = server
+        .world_mut()
+        .query::<(&ZombieBody, &MotionState)>()
+        .iter(server.world())
+        .filter(|(_, m)| m.moving.is_some())
+        .count();
+    let before = client.world().resource::<GotZombies>().bytes;
+    let sends_before = client.world().resource::<GotZombies>().sends;
+    let secs = 4;
+    run_both(&mut server, &mut client, Duration::from_secs(secs));
+    let per_sec = (client.world().resource::<GotZombies>().bytes - before) / secs as usize;
+    // Счётчик сервера (как в F3): всё, что ушло по сети за последнюю секунду.
+    let report = server.world().resource::<PerfReport>().clone();
+    let sent = report.sent_bytes_per_sec;
+    let sends = (client.world().resource::<GotZombies>().sends - sends_before) as f32 / secs as f32;
+    // Здесь сервер и клиент в одном потоке и не успевают 20 рассылок в
+    // секунду, поэтому пересчитываем на настоящие 20 в секунду.
+    let scale = 20.0 / sends.max(0.1);
+    println!(
+        "зомби: идут {moving} из 3000, у клиента {}; рассылок {sends:.1}/с (тиков сервера {:.1}/с)",
+        client.world().resource::<GotZombies>().known.len(),
+        report.ticks_per_sec,
+    );
+    println!(
+        "на 20 рассылок в секунду: канал зомби {:.1} КБ/с, всё от сервера {:.1} КБ/с",
+        per_sec as f32 * scale / 1024.0,
+        sent * scale / 1024.0
     );
 }

@@ -38,7 +38,9 @@ use crate::seat::Seated;
 use crate::terrain::Terrain;
 
 mod kinds;
+pub mod wear;
 pub use kinds::{VehicleKind, VehicleSpec, WheelSpec};
+pub use wear::VehicleWear;
 
 // Размеры кузова, колёс и мест у каждого вида машины свои (сняты с моделей,
 // см. `kinds`). Здесь общее для всех машин.
@@ -296,6 +298,9 @@ pub struct DriveInput {
     pub steer: f32,
     pub throttle: f32,
     pub handbrake: bool,
+    /// Мотор не тянет (пустой бак или машина сломана): газ не разгоняет,
+    /// тормоз работает.
+    pub stalled: bool,
 }
 
 impl DriveInput {
@@ -304,6 +309,7 @@ impl DriveInput {
             steer: input.drive.x.clamp(-1.0, 1.0),
             throttle: input.drive.y.clamp(-1.0, 1.0),
             handbrake: input.handbrake,
+            stalled: false,
         }
     }
 
@@ -324,7 +330,7 @@ pub fn simulate_vehicles(
     plan: Option<Res<crate::terrain::Plan>>,
     spatial: SpatialQuery,
     mut vehicles: Query<
-        (Entity, &Vehicle, &mut VehicleState, &mut PreviousVehicle),
+        (Entity, &Vehicle, &mut VehicleState, &mut PreviousVehicle, Option<&VehicleWear>),
         Without<Interpolated>,
     >,
     drivers: Query<(&Seated, &ActionState<PlayerInput>)>,
@@ -333,11 +339,15 @@ pub fn simulate_vehicles(
     if dt <= 0.0 {
         return;
     }
-    for (entity, vehicle, mut state, mut previous) in &mut vehicles {
+    for (entity, vehicle, mut state, mut previous, wear) in &mut vehicles {
+        let stalled = wear.is_some_and(|w| !w.engine_works());
         let input = drivers
             .iter()
             .find(|(seated, _)| seated.vehicle == entity && seated.is_driver())
-            .map(|(_, input)| DriveInput::from_player(&input.0));
+            .map(|(_, input)| DriveInput {
+                stalled,
+                ..DriveInput::from_player(&input.0)
+            });
         if state.asleep && input.is_none() {
             let now = PreviousVehicle::of(&state);
             if *previous != now {
@@ -426,6 +436,7 @@ pub fn step_vehicle(
     } else {
         (0.0, 0.0)
     };
+    let drive = if input.stalled { 0.0 } else { drive };
 
     let h = dt / SUBSTEPS as f32;
     let wheels = spec.wheel_count();
@@ -637,7 +648,7 @@ pub fn occupant_place(
 }
 
 /// Расстояние от точки до кузова (0 = внутри).
-fn distance_to_body(spec: &VehicleSpec, state: &VehicleState, point: Vec3) -> f32 {
+pub fn distance_to_body(spec: &VehicleSpec, state: &VehicleState, point: Vec3) -> f32 {
     let local = state.rotation.inverse() * (point - state.position);
     let h = spec.body / 2.0;
     (local.abs() - h).max(Vec3::ZERO).length()
