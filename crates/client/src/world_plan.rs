@@ -7,8 +7,9 @@
 //!
 //! Озеро = ровная вода на своём уровне над точками озера (с запасом к
 //! берегу: где берег выше воды, землю видно поверх). Река = лента воды по
-//! руслу, дорога = лента по земле чуть выше неё. Физики у воды пока нет:
-//! по дну можно ходить и ездить.
+//! руслу, дорога = лента по земле чуть выше неё. Как вода действует на
+//! людей и машины, см. [`shared::water`]. Мосты = коробки из
+//! [`worldgen::bridge::bridge_blocks`], те же, что в физике.
 
 use std::collections::HashMap;
 
@@ -18,6 +19,8 @@ use bevy::{
     prelude::*,
 };
 use shared::terrain::{BuiltFor, GRID_STEP, Plan, Terrain, TerrainData};
+use worldgen::bridge::{BridgePart, bridge_blocks};
+use worldgen::index::RIVER_MARGIN;
 use worldgen::plan::{RiverPoint, RoadKind, WorldPlan};
 
 use crate::camera::GameCamera;
@@ -28,8 +31,6 @@ use crate::terrain::CHUNK_SIZE;
 const TILE: f32 = 256.0;
 /// Шаг точек вдоль рек и дорог, м (как у подробной земли).
 const STEP: f32 = 2.0;
-/// Насколько лента реки шире воды с каждой стороны, м.
-const RIVER_MARGIN: f32 = 3.0;
 /// Дальше этого (в кусках земли) дорог не видно.
 const ROAD_VIEW_CHUNKS: i32 = 5;
 /// Насколько дорога выше земли, м: у крупных выше, чтобы на перекрёстках
@@ -299,6 +300,33 @@ fn build(
         perceptual_roughness: 0.9,
         ..default()
     });
+    // Мосты: каждая коробка своей сущностью с общей сеткой куба.
+    let cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    let deck = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.45, 0.44, 0.42),
+        perceptual_roughness: 0.9,
+        ..default()
+    });
+    let stone = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.58, 0.57, 0.54),
+        perceptual_roughness: 0.9,
+        ..default()
+    });
+    for bridge in &plan.bridges {
+        for b in bridge_blocks(bridge, &terrain) {
+            let e = commands
+                .spawn((
+                    Name::new("Bridge"),
+                    Mesh3d(cube.clone()),
+                    MeshMaterial3d(if b.part == BridgePart::Deck { deck.clone() } else { stone.clone() }),
+                    Transform::from_translation(b.center)
+                        .with_rotation(b.rotation)
+                        .with_scale(b.half * 2.0),
+                ))
+                .id();
+            built.tiles.push(e);
+        }
+    }
     for (set, material, road) in [(water, water_material, false), (roads, road_material, true)] {
         let mut keys: Vec<IVec2> = set.keys().copied().collect();
         keys.sort_by_key(|k| (k.x, k.y));

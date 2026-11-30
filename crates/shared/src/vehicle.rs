@@ -321,6 +321,7 @@ impl DriveInput {
 pub fn simulate_vehicles(
     time: Res<Time>,
     terrain: Option<Res<Terrain>>,
+    plan: Option<Res<crate::terrain::Plan>>,
     spatial: SpatialQuery,
     mut vehicles: Query<
         (Entity, &Vehicle, &mut VehicleState, &mut PreviousVehicle),
@@ -346,15 +347,31 @@ pub fn simulate_vehicles(
         }
         *previous = PreviousVehicle::of(&state);
         let filter = SpatialQueryFilter::from_mask(GameLayer::World).with_excluded_entities([entity]);
+        // Вода (см. `crate::water`): мотор захлёбывается, вода вязкая.
+        let bottom = state.to_world(vehicle.spec().center_of_mass());
+        let water = plan
+            .as_deref()
+            .and_then(|p| p.water_level(bottom.x, bottom.z))
+            .filter(|&level| level > bottom.y - 1.0);
+        let mut drive = input.unwrap_or_else(DriveInput::parked);
+        if let Some(level) = water {
+            drive.throttle *= crate::water::vehicle_throttle(level, bottom.y);
+        }
         step_vehicle(
             vehicle.spec(),
             &mut state,
-            input.unwrap_or_else(DriveInput::parked),
+            drive,
             dt,
             &spatial,
             terrain.as_deref(),
             &filter,
         );
+        if let Some(level) = water {
+            let keep = (-crate::water::vehicle_drag(level, bottom.y) * dt).exp();
+            state.linear.x *= keep;
+            state.linear.z *= keep;
+            state.angular *= keep;
+        }
         state.asleep = input.is_none()
             && state.linear.length() < SLEEP_SPEED
             && state.angular.length() < SLEEP_SPEED;

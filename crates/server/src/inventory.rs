@@ -313,8 +313,8 @@ mod tests {
     #[test]
     fn taken_loot_is_remembered() {
         let c = ItemCatalog::builtin();
-        let (_, world) = worldgen::plan::build_world(42, 4096);
-        let plan = Plan::new(world);
+        let (terrain, world) = worldgen::plan::build_world(42, 4096);
+        let plan = Plan::new(world, &terrain);
         // Первое непустое хранилище в мире.
         let key = (0..plan.houses.len() as u32)
             .flat_map(|house| (0..40u16).map(move |furniture| ContainerKey { house, furniture }))

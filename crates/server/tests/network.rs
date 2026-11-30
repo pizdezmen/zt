@@ -792,11 +792,8 @@ fn world_zombies_wake_near_player() {
     use ::server::zombie_net::ZombieKills;
 
     let (terrain, plan) = worldgen::plan::build_world(42, 2048);
-    let mut server = server_app_with(
-        WORLD_ZOMBIES_PORT,
-        Terrain::new(terrain),
-        shared::terrain::Plan::new(plan),
-    );
+    let plan = shared::terrain::Plan::new(plan, &terrain);
+    let mut server = server_app_with(WORLD_ZOMBIES_PORT, Terrain::new(terrain), plan);
     server.world_mut().insert_resource(WorldChanges::in_memory());
     let mut client = client_app_on(WORLD_ZOMBIES_PORT);
     client
@@ -907,7 +904,8 @@ fn world_zombies_load() {
     println!("всего зомби {}, запись {} байт", all.len(), core::mem::size_of::<::server::population::Record>());
 
     let ground = terrain.height(densest.0, densest.1);
-    let mut server = server_app_with(LOAD_PORT, Terrain::new(terrain), shared::terrain::Plan::new(plan));
+    let plan = shared::terrain::Plan::new(plan, &terrain);
+    let mut server = server_app_with(LOAD_PORT, Terrain::new(terrain), plan);
     server.world_mut().insert_resource(WorldChanges::in_memory());
     let mut client = client_app_on(LOAD_PORT);
     client
