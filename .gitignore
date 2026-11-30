@@ -2,7 +2,7 @@
 # Модель и анимации с Mixamo в открытый репозиторий не кладём:
 # собираются локально через tools/convert_mixamo.py (см. README).
 /assets/characters/*.glb
-# Машина из набора Synty: собирается локально через tools/convert_synty_car.py.
+# Машины из набора Synty: собираются локально через tools/convert_synty_vehicles.py.
 /assets/vehicles/*.glb
 # Оружие из набора Synty: собирается локально через tools/convert_synty_weapons.py.
 /assets/weapons/*.glb

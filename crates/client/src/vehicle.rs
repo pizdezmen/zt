@@ -1,8 +1,8 @@
 //! Машины на экране: кузов, колёса и люди внутри.
 //!
-//! Модель легковой машины лежит в `vehicles/car.glb` (собирается локально из набора
-//! Synty скриптом tools/convert_synty_car.py, в репозиторий её не кладём).
-//! Если файла нет, машина рисуется коробкой кузова и четырьмя цилиндрами.
+//! Модель каждого вида машины лежит в `vehicles/<вид>.glb` (собирается локально
+//! из набора Synty скриптом tools/convert_synty_vehicles.py, в репозиторий её не
+//! кладём). Если файла нет, машина рисуется коробкой кузова и цилиндрами колёс.
 //! Колёса в обоих случаях отдельные: стоят там, где их держит подвеска,
 //! передние поворачиваются рулём, все крутятся по ходу машины.
 //!
@@ -17,10 +17,7 @@ use bevy::world_serialization::WorldInstanceReady;
 use lightyear::prelude::*;
 use shared::Player;
 use shared::seat::Seated;
-use shared::vehicle::{
-    BODY_SIZE, PreviousVehicle, Vehicle, VehicleState, WHEEL_RADIUS, WHEEL_WIDTH,
-    WHEELS, is_front, seat_offset, wheel_anchor,
-};
+use shared::vehicle::{MAX_WHEELS, PreviousVehicle, Vehicle, VehicleKind, VehicleState};
 
 use crate::player::LocalPlayer;
 
@@ -38,8 +35,10 @@ impl Plugin for VehiclePlugin {
     }
 }
 
-/// Модель машины, путь в assets.
-pub const CAR_MODEL: &str = "vehicles/car.glb";
+/// Модель машины этого вида, путь в assets.
+pub fn model_path(kind: VehicleKind) -> String {
+    format!("vehicles/{}.glb", kind.spec().id)
+}
 
 /// Колесо машины.
 #[derive(Component)]
@@ -56,25 +55,29 @@ pub struct Wheel {
 #[derive(Component)]
 struct CarScene(Entity);
 
-fn model_exists() -> bool {
+fn model_exists(path: &str) -> bool {
     let base = std::env::var_os("CARGO_MANIFEST_DIR")
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::current_exe().ok()?.parent().map(Into::into))
         .unwrap_or_default();
-    base.join(crate::assets_dir()).join(CAR_MODEL).exists()
+    base.join(crate::assets_dir()).join(path).exists()
 }
 
 fn add_model(
     trigger: On<Add<Vehicle>>,
+    vehicles: Query<&Vehicle>,
     asset_server: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut warned: Local<bool>,
+    mut warned: Local<bevy::platform::collections::HashSet<VehicleKind>>,
     mut commands: Commands,
 ) {
     let car = trigger.entity;
-    if model_exists() {
-        let scene = asset_server.load(GltfAssetLabel::Scene(0).from_asset(CAR_MODEL));
+    let Ok(&vehicle) = vehicles.get(car) else { return };
+    let spec = vehicle.spec();
+    let path = model_path(vehicle.kind);
+    if model_exists(&path) {
+        let scene = asset_server.load(GltfAssetLabel::Scene(0).from_asset(path));
         commands
             .entity(car)
             .insert(Visibility::default())
@@ -85,17 +88,15 @@ fn add_model(
             ));
         return;
     }
-    if !*warned {
-        *warned = true;
-        warn!("Нет {CAR_MODEL}, машина будет коробкой (см. tools/convert_synty_car.py).");
+    if warned.insert(vehicle.kind) {
+        warn!("Нет {path}, машина будет коробкой (см. tools/convert_synty_vehicles.py).");
     }
-    let body = meshes.add(Cuboid::from_size(BODY_SIZE));
+    let body = meshes.add(Cuboid::from_size(spec.body));
     let paint = materials.add(StandardMaterial {
         base_color: Color::srgb(0.32, 0.42, 0.5),
         perceptual_roughness: 0.8,
         ..default()
     });
-    let wheel = meshes.add(Cylinder::new(WHEEL_RADIUS, WHEEL_WIDTH));
     let rubber = materials.add(StandardMaterial {
         base_color: Color::srgb(0.08, 0.08, 0.08),
         perceptual_roughness: 0.95,
@@ -111,7 +112,8 @@ fn add_model(
                 MeshMaterial3d(paint),
                 Transform::default(),
             ));
-            for i in 0..WHEELS {
+            for i in 0..spec.wheel_count() {
+                let wheel = meshes.add(Cylinder::new(spec.wheel_radius(i), spec.wheel_width));
                 parent.spawn((
                     Name::new("Wheel"),
                     Wheel {
@@ -121,18 +123,19 @@ fn add_model(
                         base: Quat::from_rotation_z(FRAC_PI_2),
                         spin: 0.0,
                     },
-                    Mesh3d(wheel.clone()),
+                    Mesh3d(wheel),
                     MeshMaterial3d(rubber.clone()),
-                    Transform::from_translation(wheel_anchor(i)),
+                    Transform::from_translation(spec.wheel_anchor(i)),
                 ));
             }
         });
 }
 
-/// Модель загрузилась: узлы `Wheel_0`..`Wheel_3` становятся колёсами.
+/// Модель загрузилась: узлы `Wheel_0`..`Wheel_N` становятся колёсами.
 fn find_model_wheels(
     trigger: On<WorldInstanceReady>,
     scenes: Query<&CarScene>,
+    vehicles: Query<&Vehicle>,
     children: Query<&Children>,
     names: Query<&Name>,
     mut commands: Commands,
@@ -140,12 +143,13 @@ fn find_model_wheels(
     let Ok(scene) = scenes.get(trigger.entity) else {
         return;
     };
+    let wheels = vehicles.get(scene.0).map_or(0, |v| v.spec().wheel_count());
     for node in children.iter_descendants(trigger.entity) {
         let Some(index) = names
             .get(node)
             .ok()
             .and_then(|n| n.as_str().strip_prefix("Wheel_")?.parse::<usize>().ok())
-            .filter(|i| *i < WHEELS)
+            .filter(|i| *i < wheels)
         else {
             continue;
         };
@@ -192,7 +196,7 @@ fn render_pose(
     previous: &PreviousVehicle,
     interpolated: bool,
     alpha: f32,
-) -> (Transform, f32, [f32; WHEELS]) {
+) -> (Transform, f32, [f32; MAX_WHEELS]) {
     if interpolated {
         let tf = Transform::from_translation(state.position).with_rotation(state.rotation);
         return (tf, state.steer, state.suspension);
@@ -214,6 +218,7 @@ pub fn sync_vehicles(
     mut cars: Query<
         (
             Entity,
+            &Vehicle,
             &mut Transform,
             &VehicleState,
             &PreviousVehicle,
@@ -226,30 +231,33 @@ pub fn sync_vehicles(
 ) {
     let alpha = fixed_time.overstep_fraction();
     let mut poses = Vec::new();
-    for (entity, mut transform, state, previous, interpolated) in &mut cars {
+    for (entity, vehicle, mut transform, state, previous, interpolated) in &mut cars {
         let (pose, steer, suspension) = render_pose(state, previous, interpolated, alpha);
         *transform = pose;
-        poses.push((entity, pose, steer, suspension, state.forward_speed()));
+        poses.push((entity, vehicle.spec(), pose, steer, suspension, state.forward_speed()));
     }
     for (mut wheel, mut tf) in &mut wheels {
-        let Some(&(_, _, steer, suspension, speed)) = poses.iter().find(|p| p.0 == wheel.car)
+        let Some(&(_, spec, _, steer, suspension, speed)) = poses.iter().find(|p| p.0 == wheel.car)
         else {
             continue;
         };
         let i = wheel.index;
-        let turn = if is_front(i) { steer } else { 0.0 };
+        if i >= spec.wheel_count() {
+            continue;
+        }
+        let turn = if spec.is_front(i) { steer } else { 0.0 };
         // Едет вперёд (к -Z): верх колеса уходит вперёд, это поворот вокруг X
         // в минус.
-        wheel.spin = (wheel.spin - speed * time.delta_secs() / WHEEL_RADIUS)
+        wheel.spin = (wheel.spin - speed * time.delta_secs() / spec.wheel_radius(i))
             .rem_euclid(std::f32::consts::TAU);
-        tf.translation = wheel_anchor(i) - Vec3::Y * suspension[i];
+        tf.translation = spec.wheel_anchor(i) - Vec3::Y * suspension[i];
         tf.rotation = Quat::from_rotation_y(turn) * Quat::from_rotation_x(wheel.spin) * wheel.base;
     }
     for (seat, mut transform) in &mut seated {
-        let Some(&(_, car, ..)) = poses.iter().find(|p| p.0 == seat.vehicle) else {
+        let Some(&(_, spec, car, ..)) = poses.iter().find(|p| p.0 == seat.vehicle) else {
             continue;
         };
-        transform.translation = car.transform_point(seat_offset(seat.seat));
+        transform.translation = car.transform_point(spec.seat_offset(seat.seat));
         transform.rotation = car.rotation;
     }
 }
