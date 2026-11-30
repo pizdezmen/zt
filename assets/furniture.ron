@@ -62,6 +62,38 @@
             loot: (empty: 50, rolls: (1, 1), items: [
                 ("boots", 2, 1, 1), ("cap", 1, 1, 1), ("flashlight", 1, 1, 1),
             ])),
+        // Магазины, склады и многоэтажки (crates/worldgen/src/special.rs).
+        // Стеллажи торговых залов и складов стоят и у стен, и рядами посреди зала.
+        (key: "grocery_shelf", name: "Полка с продуктами", size: (1.8, 0.6, 1.8), color: (0.78, 0.62, 0.36), cells: 8,
+            loot: (empty: 25, rolls: (1, 3), items: [
+                ("canned_food", 5, 1, 3), ("water", 5, 1, 3),
+            ])),
+        (key: "pharmacy_shelf", name: "Аптечная полка", size: (1.6, 0.5, 1.8), color: (0.86, 0.90, 0.88), cells: 6,
+            loot: (empty: 30, rolls: (1, 2), items: [
+                ("bandage", 6, 1, 4), ("medkit", 2, 1, 1),
+            ])),
+        (key: "clothes_rack", name: "Вешалка с одеждой", size: (1.6, 0.6, 1.6), color: (0.55, 0.50, 0.62), cells: 8,
+            loot: (empty: 30, rolls: (1, 2), items: [
+                ("cap", 3, 1, 1), ("jacket", 3, 1, 1), ("gloves", 3, 1, 1), ("boots", 3, 1, 1),
+                ("backpack_small", 2, 1, 1), ("backpack_hiking", 1, 1, 1),
+            ])),
+        (key: "hardware_shelf", name: "Полка хозтоваров", size: (1.8, 0.6, 1.8), color: (0.60, 0.48, 0.34), cells: 8,
+            loot: (empty: 30, rolls: (1, 3), items: [
+                ("nails", 4, 10, 40), ("matches", 3, 1, 3), ("flashlight", 2, 1, 1), ("cloth", 3, 1, 4),
+            ])),
+        (key: "shop_crates", name: "Ящики с товаром", size: (1.2, 0.8, 1.0), color: (0.66, 0.52, 0.32), cells: 8,
+            loot: (empty: 40, rolls: (1, 2), items: [
+                ("canned_food", 3, 1, 3), ("water", 3, 1, 3), ("cloth", 2, 1, 3), ("nails", 2, 10, 30), ("matches", 2, 1, 2),
+            ])),
+        (key: "pallet_rack", name: "Стеллаж с поддонами", size: (2.4, 1.0, 2.4), color: (0.36, 0.42, 0.56), cells: 16,
+            loot: (empty: 45, rolls: (1, 3), items: [
+                ("canned_food", 3, 2, 5), ("water", 3, 2, 5), ("nails", 3, 20, 60), ("cloth", 2, 2, 6),
+                ("matches", 2, 1, 3), ("boots", 1, 1, 1), ("gloves", 1, 1, 1), ("flashlight", 1, 1, 1),
+            ])),
+        (key: "filing_cabinet", name: "Шкаф для бумаг", size: (0.6, 0.5, 1.3), color: (0.50, 0.52, 0.54), cells: 4,
+            loot: (empty: 50, rolls: (1, 1), items: [
+                ("matches", 2, 1, 2), ("flashlight", 1, 1, 1), ("bandage", 1, 1, 2),
+            ])),
     ],
     rooms: (
         living: [("sofa", 100), ("tv_stand", 80), ("bookshelf", 70), ("table", 60)],
@@ -69,5 +101,23 @@
         bedroom: [("bed", 100), ("wardrobe", 90), ("nightstand", 70), ("dresser", 50)],
         bathroom: [("bathtub", 90), ("toilet", 100), ("bath_cabinet", 80)],
         hall: [("shoe_cabinet", 80)],
+        // Торговые залы: стеллажи вдоль стен, сколько влезет (ряды посреди
+        // зала ставит код).
+        grocery: [("grocery_shelf", 100), ("grocery_shelf", 100), ("grocery_shelf", 100), ("grocery_shelf", 100),
+            ("grocery_shelf", 100), ("grocery_shelf", 100), ("grocery_shelf", 100), ("grocery_shelf", 100)],
+        pharmacy: [("pharmacy_shelf", 100), ("pharmacy_shelf", 100), ("pharmacy_shelf", 100), ("pharmacy_shelf", 100),
+            ("pharmacy_shelf", 100), ("pharmacy_shelf", 100), ("pharmacy_shelf", 100), ("pharmacy_shelf", 100)],
+        clothing: [("clothes_rack", 100), ("clothes_rack", 100), ("clothes_rack", 100), ("clothes_rack", 100),
+            ("clothes_rack", 100), ("clothes_rack", 100), ("clothes_rack", 100), ("clothes_rack", 100)],
+        hardware: [("hardware_shelf", 100), ("hardware_shelf", 100), ("hardware_shelf", 100), ("hardware_shelf", 100),
+            ("hardware_shelf", 100), ("hardware_shelf", 100), ("hardware_shelf", 100), ("hardware_shelf", 100)],
+        // Подсобка магазина и склада.
+        backroom: [("shop_crates", 100), ("shop_crates", 100), ("shop_crates", 80), ("shop_crates", 60), ("shop_crates", 40)],
+        // Зал склада: стеллажи вдоль стен (и рядами посреди зала).
+        storage: [("pallet_rack", 100), ("pallet_rack", 100), ("pallet_rack", 100), ("pallet_rack", 100), ("pallet_rack", 100),
+            ("pallet_rack", 100), ("pallet_rack", 100), ("pallet_rack", 100), ("pallet_rack", 100), ("pallet_rack", 100),
+            ("pallet_rack", 100), ("pallet_rack", 100)],
+        // Контора склада.
+        office: [("table", 100), ("filing_cabinet", 100), ("filing_cabinet", 60)],
     ),
 )

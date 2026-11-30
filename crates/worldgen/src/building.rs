@@ -40,6 +40,12 @@ pub const DOOR_HEIGHT: f32 = 2.1;
 pub const WINDOW_WIDTH: f32 = 1.2;
 pub const WINDOW_SILL: f32 = 0.9;
 pub const WINDOW_TOP: f32 = 2.1;
+/// Ворота склада: высота проёма, м (ширина во всю клетку).
+pub const GATE_HEIGHT: f32 = 2.4;
+/// Перила у лестницы, м.
+pub const RAILING_HEIGHT: f32 = 1.0;
+/// Высота этажа от пола до пола, м.
+pub const STOREY: f32 = WALL_HEIGHT + FLOOR_THICKNESS;
 
 /// Добавка к зерну, чтобы дом не повторял рельеф с тем же зерном.
 const HOUSE_SALT: u64 = 0x486F_7573_6531;
@@ -53,6 +59,23 @@ pub enum RoomKind {
     Kitchen,
     Bedroom,
     Bathroom,
+    // Комнаты особых зданий ([`crate::special`]).
+    /// Торговый зал продуктового магазина.
+    Grocery,
+    /// Торговый зал аптеки.
+    Pharmacy,
+    /// Торговый зал магазина одежды.
+    Clothing,
+    /// Торговый зал хозяйственного магазина.
+    Hardware,
+    /// Подсобка магазина.
+    Backroom,
+    /// Зал склада.
+    Storage,
+    /// Контора склада.
+    Office,
+    /// Лестничная клетка многоэтажки.
+    Stairs,
 }
 
 impl RoomKind {
@@ -64,6 +87,7 @@ impl RoomKind {
             RoomKind::Kitchen => 18,
             RoomKind::Bedroom => 16,
             RoomKind::Bathroom => 8,
+            _ => 10,
         }
     }
 
@@ -75,16 +99,17 @@ impl RoomKind {
             RoomKind::Kitchen => 2,
             RoomKind::Bedroom => 3,
             RoomKind::Hall => 4,
+            _ => 5,
         }
     }
 
     /// Насколько хорошо заходить в другие комнаты из этой.
-    fn hub(self) -> i32 {
+    pub(crate) fn hub(self) -> i32 {
         match self {
             RoomKind::Hall => 10,
             RoomKind::Living => 6,
             RoomKind::Kitchen => 2,
-            RoomKind::Bedroom | RoomKind::Bathroom => 0,
+            _ => 0,
         }
     }
 }
@@ -99,12 +124,16 @@ pub enum Edge {
     Window,
     /// Входная дверь, снаружи внутрь.
     FrontDoor,
+    /// Ворота склада: проём во всю клетку высотой [`GATE_HEIGHT`].
+    Gate,
+    /// Перила у проёма лестницы высотой [`RAILING_HEIGHT`].
+    Railing,
 }
 
 impl Edge {
     /// Можно ли пройти сквозь ребро.
     pub fn passable(self) -> bool {
-        matches!(self, Edge::None | Edge::Door | Edge::FrontDoor)
+        matches!(self, Edge::None | Edge::Door | Edge::FrontDoor | Edge::Gate)
     }
 }
 
@@ -297,7 +326,7 @@ fn try_house(seed: u64, attempt: u64) -> (HousePlan, bool) {
 /// Делит прямоугольник на комнаты из списка: пополам по площади, пока в
 /// каждом куске не останется одна комната. Первая половина списка ложится
 /// ближе к фасаду (меньшие z) или на случайную сторону по X.
-fn split(rng: &mut Rng, rect: Rect, kinds: &[RoomKind], out: &mut Vec<Room>) {
+pub(crate) fn split(rng: &mut Rng, rect: Rect, kinds: &[RoomKind], out: &mut Vec<Room>) {
     if kinds.is_empty() {
         return;
     }
@@ -388,7 +417,7 @@ fn place_front_door(rng: &mut Rng, plan: &mut HousePlan) -> u8 {
 }
 
 /// Общие рёбра двух комнат: (линия по X?, x, z).
-fn shared_edges(plan: &HousePlan, a: u8, b: u8) -> Vec<(bool, u32, u32)> {
+pub(crate) fn shared_edges(plan: &HousePlan, a: u8, b: u8) -> Vec<(bool, u32, u32)> {
     let mut out = Vec::new();
     for z in 0..plan.depth {
         for x in 1..plan.width {
@@ -409,7 +438,7 @@ fn shared_edges(plan: &HousePlan, a: u8, b: u8) -> Vec<(bool, u32, u32)> {
     out
 }
 
-fn put_door(rng: &mut Rng, plan: &mut HousePlan, edges: &[(bool, u32, u32)]) {
+pub(crate) fn put_door(rng: &mut Rng, plan: &mut HousePlan, edges: &[(bool, u32, u32)]) {
     let mid = (edges.len() - 1) / 2;
     let i = if edges.len() >= 3 && rng.chance(50) { mid + 1 } else { mid };
     let (on_x, x, z) = edges[i];
@@ -471,9 +500,9 @@ fn place_doors(rng: &mut Rng, plan: &mut HousePlan, entrance: u8) {
 
 /// Окна: во внешних стенах каждой комнаты, кроме прихожей, через одно ребро,
 /// начиная со второго от угла комнаты; в ванной одно.
-fn place_windows(plan: &mut HousePlan) {
+pub(crate) fn place_windows(plan: &mut HousePlan) {
     for room in plan.rooms.clone().iter() {
-        if room.kind == RoomKind::Hall {
+        if matches!(room.kind, RoomKind::Hall | RoomKind::Stairs) {
             continue;
         }
         // Внешние стены комнаты по сторонам: (линия по X?, x, z).
@@ -704,6 +733,8 @@ pub fn pieces(plan: &HousePlan) -> Vec<Piece> {
                 block(side, CELL - side, 0.0, WINDOW_SILL);
                 block(side, CELL - side, WINDOW_TOP, WALL_HEIGHT);
             }
+            Edge::Gate => block(a, b, GATE_HEIGHT, WALL_HEIGHT),
+            Edge::Railing => block(0.0, CELL, 0.0, RAILING_HEIGHT),
         }
     };
     for z in 0..plan.depth {
