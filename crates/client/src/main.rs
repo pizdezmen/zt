@@ -15,6 +15,7 @@
 mod animation;
 mod camera;
 mod focus;
+mod forest;
 mod foot_ik;
 mod health_bar;
 mod houses;
@@ -103,6 +104,7 @@ fn main() {
     ));
     app.add_plugins(focus::FocusPlugin);
     app.add_plugins(world_plan::WorldPlanPlugin);
+    app.add_plugins(forest::ForestPlugin);
     app.add_plugins(minimap::MinimapPlugin);
     app.add_plugins(vitals::VitalsPlugin);
     app.add_plugins(houses::HousesPlugin);

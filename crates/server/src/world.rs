@@ -148,7 +148,8 @@ pub fn try_load_or_create(args: &WorldArgs) -> Result<(Terrain, Plan), String> {
     );
     save(&dir, &args.name, &terrain, &plan)
         .map_err(|e| format!("Не удалось сохранить мир в {}: {e}", dir.display()))?;
-    Ok((Terrain::new(terrain), Plan::new(plan)))
+    let plan = Plan::new(plan, &terrain);
+    Ok((Terrain::new(terrain), plan))
 }
 
 /// Подходит ли имя для папки мира.
@@ -234,12 +235,30 @@ pub fn load(dir: &Path) -> Result<(Terrain, Plan), Box<dyn std::error::Error>> {
     let bytes = std::fs::read(dir.join("terrain.bin"))?;
     let terrain = Terrain::new(TerrainData::from_bytes(&bytes)?);
     // Мир, созданный до плана: без воды и дорог.
-    let plan = match std::fs::read(dir.join("plan.bin")) {
+    let mut plan = match std::fs::read(dir.join("plan.bin")) {
         Ok(bytes) => WorldPlan::from_bytes(&bytes)?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => WorldPlan::default(),
         Err(e) => return Err(e.into()),
     };
-    Ok((terrain, Plan::new(plan)))
+    // Мир до лесов и мостов: досчитываем их по зерну, если генератор
+    // выдаёт тот же мир, и сохраняем, чтобы не считать при каждой загрузке.
+    if plan.cover.is_empty() && !plan.roads.is_empty() {
+        let started = std::time::Instant::now();
+        if worldgen::plan::upgrade(&terrain, &mut plan) {
+            info!(
+                "В мир добавлены леса и мосты ({} мостов) за {:.2} с",
+                plan.bridges.len(),
+                started.elapsed().as_secs_f32()
+            );
+            if let Err(e) = write_atomic(&dir.join("plan.bin"), &plan.to_bytes()) {
+                warn!("План мира с лесами не сохранён: {e}");
+            }
+        } else {
+            warn!("Мир создан другой версией генератора: лесов и мостов в нём не будет");
+        }
+    }
+    let plan = Plan::new(plan, &terrain);
+    Ok((terrain, plan))
 }
 
 /// Сначала во временный файл, потом переименование: если игра упадёт посреди

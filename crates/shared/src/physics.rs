@@ -6,6 +6,10 @@
 //! зомби и машин, у клиента вокруг своего персонажа и машины, которой он
 //! рулит), и убираются, когда рядом никого нет.
 //!
+//! Вместе с куском земли грузятся стволы деревьев на нём ([`worldgen::trees`]):
+//! одно неподвижное тело с цилиндрами. Мосты ([`worldgen::bridge`]) в
+//! физике все сразу, их немного.
+//!
 //! Поверхность куска совпадает с [`TerrainData::height`] до миллиметра: те же
 //! точки поверхности через [`SURFACE_STEP`] и та же диагональ в каждой клетке.
 //! Поэтому сервер и клиент стоят на одной и той же земле, а картинка земли
@@ -20,6 +24,8 @@ use lightyear::prelude::Interpolated;
 
 use crate::movement::{Character, SimPosition};
 use crate::terrain::{BuiltFor, Plan, SURFACE_STEP, Terrain, TerrainData};
+use worldgen::bridge::bridge_blocks;
+use worldgen::trees::{Tree, trees_in};
 use crate::vehicle::{Vehicle, VehicleState};
 
 /// Сторона куска земли в физике, м.
@@ -54,7 +60,8 @@ impl Plugin for WorldPhysicsPlugin {
         app.add_plugins(PhysicsPlugins::default())
             .add_plugins(crate::houses::HousePhysicsPlugin)
             .init_resource::<TerrainChunks>()
-            .add_systems(PreUpdate, stream_terrain_chunks);
+            .init_resource::<BridgeBodies>()
+            .add_systems(PreUpdate, (stream_terrain_chunks, spawn_bridges));
     }
 }
 
@@ -62,10 +69,25 @@ impl Plugin for WorldPhysicsPlugin {
 #[derive(Component, Debug)]
 pub struct TerrainChunk(pub IVec2);
 
-/// Какие куски загружены, и для какого рельефа.
+/// Стволы деревьев куска земли в физике.
+#[derive(Component, Debug)]
+pub struct TreeTrunks(pub IVec2);
+
+/// Мост в физике.
+#[derive(Component, Debug)]
+pub struct BridgeBody(pub u32);
+
+/// Мосты мира в физике.
+#[derive(Resource, Default)]
+struct BridgeBodies {
+    loaded: Vec<Entity>,
+    built: BuiltFor,
+}
+
+/// Какие куски загружены, и для какого рельефа: земля и (если есть) стволы.
 #[derive(Resource, Default)]
 struct TerrainChunks {
-    loaded: HashMap<IVec2, Entity>,
+    loaded: HashMap<IVec2, (Entity, Option<Entity>)>,
     /// Мир, из которого построены куски. Сменился мир = всё заново.
     built: BuiltFor,
 }
@@ -136,6 +158,82 @@ pub fn chunk_collider(terrain: &TerrainData, chunk: IVec2) -> (Collider, Vec3) {
     )
 }
 
+/// Стволы деревьев куска одним коллайдером (`None`, если деревьев нет) и
+/// его центр. Ствол = цилиндр от чуть ниже земли.
+pub fn trunks_collider(trees: &[Tree], chunk: IVec2) -> Option<(Collider, Vec3)> {
+    if trees.is_empty() {
+        return None;
+    }
+    let center = (chunk.as_vec2() + Vec2::splat(0.5)) * CHUNK_SIZE;
+    let center = Vec3::new(center.x, 0.0, center.y);
+    let parts = trees
+        .iter()
+        .map(|t| {
+            let h = t.trunk_height() + TRUNK_DIG;
+            (
+                Vec3::new(t.x, t.y - TRUNK_DIG + h / 2.0, t.z) - center,
+                Rotation::default(),
+                Collider::cylinder(t.trunk_radius(), h),
+            )
+        })
+        .collect();
+    Some((Collider::compound(parts), center))
+}
+
+/// Ствол уходит в землю на столько, м (на склоне не висит над землёй).
+pub const TRUNK_DIG: f32 = 0.5;
+
+/// Деревья на куске физики.
+pub fn chunk_trees(terrain: &TerrainData, plan: &Plan, chunk: IVec2) -> Vec<Tree> {
+    let min = chunk.as_vec2() * CHUNK_SIZE;
+    trees_in(terrain, &plan.0, plan.index(), min.x, min.y, CHUNK_SIZE)
+}
+
+/// Мосты в физике: все сразу, как только есть мир.
+fn spawn_bridges(
+    terrain: Option<Res<Terrain>>,
+    plan: Option<Res<Plan>>,
+    mut bodies: ResMut<BridgeBodies>,
+    mut commands: Commands,
+) {
+    if !bodies.built.changed(terrain.as_deref(), plan.as_deref()) {
+        return;
+    }
+    for e in bodies.loaded.drain(..) {
+        commands.entity(e).despawn();
+    }
+    let (Some(terrain), Some(plan)) = (terrain, plan) else {
+        return;
+    };
+    for (i, bridge) in plan.bridges.iter().enumerate() {
+        let blocks = bridge_blocks(bridge, &terrain);
+        let Some(origin) = blocks.first().map(|b| b.center) else {
+            continue;
+        };
+        let parts = blocks
+            .iter()
+            .map(|b| {
+                (
+                    b.center - origin,
+                    Rotation(b.rotation),
+                    Collider::cuboid(b.half.x * 2.0, b.half.y * 2.0, b.half.z * 2.0),
+                )
+            })
+            .collect();
+        let e = commands
+            .spawn((
+                Name::new("BridgeBody"),
+                BridgeBody(i as u32),
+                RigidBody::Static,
+                Collider::compound(parts),
+                CollisionLayers::new(GameLayer::World, LayerMask::ALL),
+                Transform::from_translation(origin),
+            ))
+            .id();
+        bodies.loaded.push(e);
+    }
+}
+
 /// Подгружает куски земли вокруг персонажей и убирает лишние.
 fn stream_terrain_chunks(
     terrain: Option<Res<Terrain>>,
@@ -146,19 +244,25 @@ fn stream_terrain_chunks(
     mut commands: Commands,
 ) {
     if chunks.built.changed(terrain.as_deref(), plan.as_deref()) {
-        for (_, entity) in chunks.loaded.drain() {
+        for (_, (entity, trees)) in chunks.loaded.drain() {
             commands.entity(entity).despawn();
+            if let Some(t) = trees {
+                commands.entity(t).despawn();
+            }
         }
     }
     let Some(terrain) = terrain else { return };
     let positions = stream_points(&characters, &vehicles);
 
-    chunks.loaded.retain(|&chunk, entity| {
+    chunks.loaded.retain(|&chunk, (entity, trees)| {
         let keep = positions
             .iter()
             .any(|p| distance_to_chunk(chunk, p.x, p.z) <= UNLOAD_RADIUS);
         if !keep {
             commands.entity(*entity).despawn();
+            if let Some(t) = trees {
+                commands.entity(*t).despawn();
+            }
         }
         keep
     });
@@ -191,7 +295,22 @@ fn stream_terrain_chunks(
                         Transform::from_translation(center),
                     ))
                     .id();
-                chunks.loaded.insert(chunk, entity);
+                let trees = plan
+                    .as_deref()
+                    .and_then(|plan| trunks_collider(&chunk_trees(&terrain, plan, chunk), chunk))
+                    .map(|(collider, center)| {
+                        commands
+                            .spawn((
+                                Name::new("TreeTrunks"),
+                                TreeTrunks(chunk),
+                                RigidBody::Static,
+                                collider,
+                                CollisionLayers::new(GameLayer::World, LayerMask::ALL),
+                                Transform::from_translation(center),
+                            ))
+                            .id()
+                    });
+                chunks.loaded.insert(chunk, (entity, trees));
             }
         }
     }

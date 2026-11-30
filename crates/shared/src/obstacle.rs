@@ -1,4 +1,5 @@
-//! Что стоит на прямом пути между двумя точками: земля, дома, машины.
+//! Что стоит на прямом пути между двумя точками: земля, дома, стволы
+//! деревьев, мосты, машины.
 //!
 //! Одна проверка на всех: пуля у клиента, прицел у клиента и проверка
 //! попадания на сервере. Поэтому клиент и сервер видят одни и те же стены.
@@ -6,7 +7,8 @@
 //! Дома проверяются по плану мира, а не по физике: в физике дома есть только
 //! рядом с персонажами (см. [`crate::houses`]), а пуля летит дальше. У
 //! клиента и сервера рядом с дальним домом разные персонажи (у сервера там
-//! могут стоять зомби), так что по физике они видели бы разное.
+//! могут стоять зомби), так что по физике они видели бы разное. Стволы
+//! деревьев так же: считаются по зерну вдоль пути. Мосты в физике все.
 
 use avian3d::prelude::*;
 use bevy::ecs::system::SystemParam;
@@ -14,7 +16,7 @@ use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
 
 use crate::houses::{HouseBodies, house_blocks, house_transform};
-use crate::physics::GameLayer;
+use crate::physics::{CHUNK_SIZE, GameLayer, TRUNK_DIG, chunk_of, chunk_trees};
 use crate::terrain::{Plan, Terrain, TerrainData};
 use worldgen::plan::PlanHouse;
 
@@ -65,7 +67,29 @@ impl Obstacles<'_, '_> {
                 }
             }
         }
-        // Остальное в физике: машины (и загруженные куски земли и дома).
+        if let (Some(terrain), Some(plan)) = (self.terrain.as_deref(), self.plan.as_deref())
+            && !plan.cover.is_empty()
+        {
+            // Куски физики, над которыми идёт отрезок (с запасом на радиус ствола).
+            let mut chunks = HashSet::new();
+            let steps = (len / (CHUNK_SIZE / 4.0)).ceil().max(1.0) as usize;
+            for i in 0..=steps {
+                let p = a.lerp(b, i as f32 / steps as f32);
+                for (dx, dz) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                    chunks.insert(chunk_of(p.x + dx, p.z + dz));
+                }
+            }
+            for chunk in chunks {
+                for t in chunk_trees(terrain, plan, chunk) {
+                    let bottom = t.y - TRUNK_DIG;
+                    let top = t.y + t.trunk_height();
+                    if let Some(k) = segment_hits_trunk(a, b, Vec2::new(t.x, t.z), t.trunk_radius(), bottom, top) {
+                        take(k);
+                    }
+                }
+            }
+        }
+        // Остальное в физике: машины и мосты (и загруженные куски земли и дома).
         if let Ok(dir) = Dir3::new(b - a) {
             let filter = SpatialQueryFilter::from_mask(GameLayer::World);
             if let Some(hit) = self.spatial.cast_ray(a, dir, len, true, &filter) {
@@ -86,6 +110,40 @@ pub fn segment_hits_house(house: &PlanHouse, terrain: &TerrainData, a: Vec3, b: 
         .iter()
         .filter_map(|block| segment_hits_box(la, lb, block.center, block.half, block.rotation))
         .min_by(f32::total_cmp)
+}
+
+/// Где отрезок `a`–`b` входит в стоячий цилиндр (ствол): доля пути от `a`.
+pub fn segment_hits_trunk(a: Vec3, b: Vec3, center: Vec2, radius: f32, bottom: f32, top: f32) -> Option<f32> {
+    let d = b - a;
+    let o = a.xz() - center;
+    let v = d.xz();
+    let (qa, qb, qc) = (v.dot(v), 2.0 * o.dot(v), o.dot(o) - radius * radius);
+    let (t0, t1) = if qa < 1e-12 {
+        if qc > 0.0 {
+            return None;
+        }
+        (0.0, 1.0)
+    } else {
+        let disc = qb * qb - 4.0 * qa * qc;
+        if disc < 0.0 {
+            return None;
+        }
+        let r = disc.sqrt();
+        ((-qb - r) / (2.0 * qa), (-qb + r) / (2.0 * qa))
+    };
+    // По высоте: где отрезок между низом и верхом ствола.
+    let (h0, h1) = if d.y.abs() < 1e-9 {
+        if a.y < bottom || a.y > top {
+            return None;
+        }
+        (0.0, 1.0)
+    } else {
+        let (ta, tb) = ((bottom - a.y) / d.y, (top - a.y) / d.y);
+        (ta.min(tb), ta.max(tb))
+    };
+    let lo = t0.max(h0).max(0.0);
+    let hi = t1.min(h1).min(1.0);
+    (lo <= hi).then_some(lo)
 }
 
 /// Где отрезок первый раз уходит под землю (шагами в метр, потом точнее).
@@ -212,6 +270,17 @@ mod tests {
             }
         }
         assert!(checked > 20, "проверено {checked}");
+    }
+
+    #[test]
+    fn trunk_hit() {
+        let c = Vec2::new(5.0, 0.0);
+        let k = segment_hits_trunk(Vec3::new(0.0, 1.0, 0.0), Vec3::new(10.0, 1.0, 0.0), c, 0.5, 0.0, 8.0).unwrap();
+        assert!((k * 10.0 - 4.5).abs() < 1e-4, "{k}");
+        // Над стволом.
+        assert!(segment_hits_trunk(Vec3::new(0.0, 9.0, 0.0), Vec3::new(10.0, 9.0, 0.0), c, 0.5, 0.0, 8.0).is_none());
+        // Мимо сбоку.
+        assert!(segment_hits_trunk(Vec3::new(0.0, 1.0, 1.0), Vec3::new(10.0, 1.0, 1.0), c, 0.5, 0.0, 8.0).is_none());
     }
 
     #[test]
