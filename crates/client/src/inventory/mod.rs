@@ -55,6 +55,7 @@ impl Plugin for InventoryUiPlugin {
                     close_outside_game,
                     toggle,
                     give_test_items,
+                    select_slot,
                     mouse,
                     screen::rebuild.run_if(screen::needs_rebuild),
                     screen::move_ghost,
@@ -105,6 +106,27 @@ fn give_test_items(
         && *state.get() == GameState::InGame
     {
         send(&mut senders, InventoryRequest::GiveTestItems);
+    }
+}
+
+/// Клавиши 1–9: выбрать быстрый слот (то, что в нём, берётся в руки).
+fn select_slot(
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    settings: Res<Settings>,
+    screen: Res<Screen>,
+    state: Res<State<GameState>>,
+    mine: Res<MyInventory>,
+    mut senders: Query<&mut MessageSender<InventoryRequest>, With<Client>>,
+) {
+    if *screen != Screen::None || *state.get() != GameState::InGame {
+        return;
+    }
+    let pressed = Control::SLOTS.iter().position(|&c| settings.bindings.just_pressed(c, &keys, &mouse));
+    if let Some(index) = pressed
+        && mine.0.as_ref().is_none_or(|inv| inv.selected as usize != index)
+    {
+        send(&mut senders, InventoryRequest::Select(index as u8));
     }
 }
 

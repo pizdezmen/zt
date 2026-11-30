@@ -17,6 +17,9 @@
 //! см. [`Zombie`]), скорость клипа подстраивается под скорость тела, как у
 //! игрока. Ноги встают на землю IK (см. `foot_ik.rs`), у всех зомби, и у
 //! пробного тоже. Падающий зомби показывает `idle`: клипа падения у зомби нет.
+//!
+//! Убитый зомби (труп, см. `zombie_net.rs`) пока без клипа смерти: анимация
+//! замирает, и тело заваливается на спину.
 
 use std::time::Duration;
 
@@ -30,6 +33,7 @@ use shared::zombie::{SPAWN_COUNTS, SpawnZombies, Zombie, ZombieChannel};
 
 use crate::foot_ik::{FootIkRig, Skeleton};
 use crate::net::GameState;
+use crate::zombie_net::Corpse;
 
 pub const ZOMBIE_MODEL: &str = "characters/zombies.glb";
 /// Клипы в `zombies.glb`.
@@ -56,6 +60,7 @@ impl Plugin for ZombiePlugin {
                     attach_animations.run_if(resource_exists::<ZombieAssets>),
                     cycle_test_clips.run_if(resource_exists::<ZombieAssets>),
                     drive_animations.run_if(resource_exists::<ZombieAssets>),
+                    fall_corpses,
                     request_zombies.run_if(in_state(GameState::InGame)),
                 ),
             )
@@ -284,7 +289,7 @@ fn attach_animations(
 /// тела, чтобы ноги не скользили.
 fn drive_animations(
     assets: Res<ZombieAssets>,
-    zombies: Query<&Zombie>,
+    zombies: Query<&Zombie, Without<Corpse>>,
     mut animators: Query<(&mut ZombieAnimator, &mut AnimationPlayer, &mut AnimationTransitions)>,
 ) {
     for (mut animator, mut player, mut transitions) in &mut animators {
@@ -319,6 +324,38 @@ fn drive_animations(
         if let Some(active) = player.animation_mut(node) {
             active.set_speed(rate);
         }
+    }
+}
+
+/// Сколько секунд труп заваливается.
+const FALL_SECS: f32 = 0.6;
+
+/// Труп: анимация замирает, ноги больше не ставятся IK, тело
+/// заваливается назад вокруг ступней.
+fn fall_corpses(
+    new: Query<Entity, Added<Corpse>>,
+    mut corpses: Query<(&Corpse, &Zombie, &mut Transform)>,
+    mut animators: Query<(&ZombieAnimator, &mut AnimationPlayer)>,
+    mut commands: Commands,
+) {
+    for entity in &new {
+        commands.entity(entity).remove::<FootIkRig>();
+    }
+    if !new.is_empty() {
+        for (animator, mut player) in &mut animators {
+            if new.contains(animator.owner) {
+                player.pause_all();
+            }
+        }
+    }
+    for (corpse, zombie, mut transform) in &mut corpses {
+        if corpse.age > FALL_SECS + 0.1 {
+            continue;
+        }
+        let k = (corpse.age / FALL_SECS).min(1.0);
+        // Быстрее к концу, как падение.
+        let angle = k * k * core::f32::consts::FRAC_PI_2;
+        transform.rotation = Quat::from_rotation_y(zombie.yaw) * Quat::from_rotation_x(-angle);
     }
 }
 

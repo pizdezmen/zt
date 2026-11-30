@@ -45,6 +45,9 @@ impl Plugin for ProtocolPlugin {
         // Инвентарь (см. `inventory_net`).
         crate::inventory_net::register(app);
 
+        // Стрельба (см. `weapon`).
+        crate::weapon::register(app);
+
         app.component::<Player>().replicate();
         // Машины (см. `vehicle`): у водителя предсказываются, у остальных
         // интерполируются. Кто где сидит, решает сервер.

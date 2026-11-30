@@ -33,7 +33,14 @@ pub struct ZombieSync {
     sent: HashMap<u32, (ZombieState, u8)>,
     /// Ушедшие зомби: номер и сколько раз ещё сообщить.
     leaving: Vec<(u32, u8)>,
+    /// Убитые зомби, которых игрок видел: номер и сколько раз ещё сообщить.
+    dying: Vec<(u32, u8)>,
 }
+
+/// Зомби, убитые с прошлой рассылки (номера). Пишет `weapon`, рассылка
+/// сообщает о них игрокам и очищает список.
+#[derive(Resource, Default)]
+pub struct ZombieKills(pub Vec<u32>);
 
 /// Номер рассылки и время до следующей.
 #[derive(Resource)]
@@ -62,10 +69,12 @@ pub fn send_zombies(
     players: Query<(&SimPosition, Option<&Seated>, &ControlledBy), With<Player>>,
     vehicles: Query<&VehicleState, With<Vehicle>>,
     mut clients: Query<(Entity, &mut ZombieSync, &mut MessageSender<ZombieUpdate>), With<ClientOf>>,
+    mut kills: ResMut<ZombieKills>,
 ) {
     if !clock.timer.tick(time.delta()).just_finished() {
         return;
     }
+    let killed: HashSet<u32> = kills.0.drain(..).collect();
     clock.seq = clock.seq.wrapping_add(1);
     let seq = clock.seq;
 
@@ -135,6 +144,18 @@ pub fn send_zombies(
             }
         }
 
+        // Убитые, которых игрок знал: сообщить несколько раз.
+        for &id in &killed {
+            if sync.sent.remove(&id).is_some() {
+                sync.dying.push((id, REPEATS + 1));
+            }
+        }
+        let dead: Vec<u32> = sync.dying.iter().map(|(id, _)| *id).collect();
+        for (_, times) in &mut sync.dying {
+            *times -= 1;
+        }
+        sync.dying.retain(|(_, times)| *times > 0);
+
         // Кого больше не видно: сообщить несколько раз.
         let gone: Vec<u32> = sync
             .sent
@@ -163,6 +184,7 @@ pub fn send_zombies(
                 origin,
                 entries,
                 left: Vec::new(),
+                killed: Vec::new(),
             });
         }
         for chunk in left.chunks(LEFT_PER_MESSAGE) {
@@ -171,6 +193,16 @@ pub fn send_zombies(
                 origin,
                 entries: Vec::new(),
                 left: chunk.to_vec(),
+                killed: Vec::new(),
+            });
+        }
+        for chunk in dead.chunks(LEFT_PER_MESSAGE) {
+            sender.send::<ZombieUpdateChannel>(ZombieUpdate {
+                seq,
+                origin,
+                entries: Vec::new(),
+                left: Vec::new(),
+                killed: chunk.to_vec(),
             });
         }
     }

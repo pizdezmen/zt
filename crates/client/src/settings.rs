@@ -146,10 +146,21 @@ pub enum Control {
     SwitchCamera,
     PerfOverlay,
     Inventory,
+    Reload,
+    /// Быстрые слоты 1–9.
+    Slot1,
+    Slot2,
+    Slot3,
+    Slot4,
+    Slot5,
+    Slot6,
+    Slot7,
+    Slot8,
+    Slot9,
 }
 
 impl Control {
-    pub const ALL: [Control; 21] = [
+    pub const ALL: [Control; 31] = [
         Control::Forward,
         Control::Back,
         Control::Left,
@@ -171,6 +182,29 @@ impl Control {
         Control::SwitchCamera,
         Control::PerfOverlay,
         Control::Inventory,
+        Control::Reload,
+        Control::Slot1,
+        Control::Slot2,
+        Control::Slot3,
+        Control::Slot4,
+        Control::Slot5,
+        Control::Slot6,
+        Control::Slot7,
+        Control::Slot8,
+        Control::Slot9,
+    ];
+
+    /// Быстрые слоты по порядку.
+    pub const SLOTS: [Control; 9] = [
+        Control::Slot1,
+        Control::Slot2,
+        Control::Slot3,
+        Control::Slot4,
+        Control::Slot5,
+        Control::Slot6,
+        Control::Slot7,
+        Control::Slot8,
+        Control::Slot9,
     ];
 
     pub fn label(self) -> &'static str {
@@ -185,7 +219,7 @@ impl Control {
             Control::Prone => "Лечь / ползти",
             Control::Jump => "Прыжок (в машине ручной тормоз)",
             Control::Roll => "Кувырок",
-            Control::Punch => "Удар рукой",
+            Control::Punch => "Удар рукой / выстрел",
             Control::Kick => "Удар ногой",
             Control::Throw => "Бросок",
             Control::Wave => "Помахать",
@@ -196,6 +230,16 @@ impl Control {
             Control::SwitchCamera => "Вид из-за спины / сверху",
             Control::PerfOverlay => "Замеры производительности",
             Control::Inventory => "Инвентарь",
+            Control::Reload => "Перезарядка",
+            Control::Slot1 => "Быстрый слот 1",
+            Control::Slot2 => "Быстрый слот 2",
+            Control::Slot3 => "Быстрый слот 3",
+            Control::Slot4 => "Быстрый слот 4",
+            Control::Slot5 => "Быстрый слот 5",
+            Control::Slot6 => "Быстрый слот 6",
+            Control::Slot7 => "Быстрый слот 7",
+            Control::Slot8 => "Быстрый слот 8",
+            Control::Slot9 => "Быстрый слот 9",
         }
     }
 }
@@ -247,14 +291,25 @@ impl Default for Bindings {
                     Control::Punch => [Some(Mouse(MouseButton::Left)), key(KeyCode::KeyF)],
                     Control::Kick => [key(KeyCode::KeyG), None],
                     Control::Throw => [key(KeyCode::KeyT), None],
-                    Control::Wave => [key(KeyCode::Digit1), None],
-                    Control::ThumbsUp => [key(KeyCode::Digit2), None],
-                    Control::Point => [key(KeyCode::Digit3), None],
-                    Control::Drink => [key(KeyCode::Digit4), None],
+                    // Цифры у быстрых слотов, жесты назначаются в настройках.
+                    Control::Wave => [None, None],
+                    Control::ThumbsUp => [None, None],
+                    Control::Point => [None, None],
+                    Control::Drink => [None, None],
                     Control::UseVehicle => [key(KeyCode::KeyE), None],
                     Control::SwitchCamera => [key(KeyCode::F5), None],
                     Control::PerfOverlay => [key(KeyCode::F3), None],
                     Control::Inventory => [key(KeyCode::Tab), None],
+                    Control::Reload => [key(KeyCode::KeyR), None],
+                    Control::Slot1 => [key(KeyCode::Digit1), None],
+                    Control::Slot2 => [key(KeyCode::Digit2), None],
+                    Control::Slot3 => [key(KeyCode::Digit3), None],
+                    Control::Slot4 => [key(KeyCode::Digit4), None],
+                    Control::Slot5 => [key(KeyCode::Digit5), None],
+                    Control::Slot6 => [key(KeyCode::Digit6), None],
+                    Control::Slot7 => [key(KeyCode::Digit7), None],
+                    Control::Slot8 => [key(KeyCode::Digit8), None],
+                    Control::Slot9 => [key(KeyCode::Digit9), None],
                 };
                 (control, slots)
             })
@@ -268,6 +323,26 @@ impl Bindings {
     /// умолчанию (если эти клавиши ещё ни на что не назначены).
     pub fn fill_missing(&mut self) {
         let defaults = Bindings::default();
+        // Файл времён, когда цифры 1–4 стояли на жестах, а быстрых слотов не
+        // было: цифры переходят к слотам (жесты остаются без клавиш, если на
+        // них стояли именно эти старые цифры).
+        if !self.0.contains_key(&Control::Slot1) {
+            let old = [
+                (Control::Wave, KeyCode::Digit1),
+                (Control::ThumbsUp, KeyCode::Digit2),
+                (Control::Point, KeyCode::Digit3),
+                (Control::Drink, KeyCode::Digit4),
+            ];
+            for (control, key) in old {
+                if let Some(slots) = self.0.get_mut(&control) {
+                    for s in slots.iter_mut() {
+                        if *s == Some(Binding::Key(key)) {
+                            *s = None;
+                        }
+                    }
+                }
+            }
+        }
         for control in Control::ALL {
             if self.0.contains_key(&control) {
                 continue;
@@ -546,5 +621,30 @@ mod tests {
         s.bindings.set(Control::Jump, 1, Some(Binding::Key(KeyCode::F3)));
         s.bindings.fill_missing();
         assert_eq!(s.bindings.get(Control::PerfOverlay), [None, None]);
+    }
+
+    /// Старый файл: цифры 1–4 на жестах, быстрых слотов нет. Цифры уходят
+    /// к слотам, остальные клавиши не трогаются.
+    #[test]
+    fn digits_move_from_gestures_to_slots() {
+        let mut s = Settings::default();
+        for slot in Control::SLOTS {
+            s.bindings.0.remove(&slot);
+        }
+        s.bindings.0.remove(&Control::Reload);
+        let digit = |k| [Some(Binding::Key(k)), None];
+        s.bindings.0.insert(Control::Wave, digit(KeyCode::Digit1));
+        s.bindings
+            .0
+            .insert(Control::ThumbsUp, digit(KeyCode::Digit2));
+        s.bindings.0.insert(Control::Point, digit(KeyCode::Digit3));
+        // Попить игрок сам перевёл на H: так и остаётся.
+        s.bindings.0.insert(Control::Drink, digit(KeyCode::KeyH));
+        s.bindings.fill_missing();
+        assert_eq!(s.bindings.get(Control::Wave), [None, None]);
+        assert_eq!(s.bindings.get(Control::Drink), digit(KeyCode::KeyH));
+        assert_eq!(s.bindings.get(Control::Slot1), digit(KeyCode::Digit1));
+        assert_eq!(s.bindings.get(Control::Slot4), digit(KeyCode::Digit4));
+        assert_eq!(s.bindings.get(Control::Reload), digit(KeyCode::KeyR));
     }
 }

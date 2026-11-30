@@ -21,6 +21,8 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::weapon::GunDef;
+
 /// Номер предмета в каталоге. По сети и в сохранениях идёт только он.
 pub type ItemId = u16;
 
@@ -88,6 +90,9 @@ pub struct ItemDef {
     /// Сколько ячеек даёт (рюкзак).
     #[serde(default)]
     pub cells: u16,
+    /// Огнестрельное оружие: как стреляет (см. [`crate::weapon`]).
+    #[serde(default)]
+    pub gun: Option<GunDef>,
 }
 
 fn one() -> u16 {
@@ -140,6 +145,14 @@ impl ItemCatalog {
                     def.key
                 ));
             }
+            if let Some(gun) = &def.gun {
+                if def.stack != 1 {
+                    return Err(format!("{}: оружие не складывается, stack: 1", def.key));
+                }
+                if !items.iter().any(|d| d.key == gun.ammo) {
+                    return Err(format!("{}: нет патронов {}", def.key, gun.ammo));
+                }
+            }
         }
         Ok(Self { items, by_id })
     }
@@ -172,6 +185,9 @@ pub struct ItemStack {
     /// пропущенное поле сдвинуло бы всё, что идёт после него.
     #[serde(default)]
     pub cells: Vec<Slot>,
+    /// Сколько патронов внутри (у оружия). У остальных 0.
+    #[serde(default)]
+    pub loaded: u16,
 }
 
 impl ItemStack {
@@ -181,6 +197,7 @@ impl ItemStack {
             item: def.id,
             count,
             cells: vec![None; def.cells as usize],
+            loaded: 0,
         }
     }
 }
@@ -218,6 +235,55 @@ impl Inventory {
     /// Что в руках (выбранный быстрый слот).
     pub fn in_hands(&self) -> Option<&ItemStack> {
         self.hotbar[self.selected as usize].as_ref()
+    }
+
+    pub fn in_hands_mut(&mut self) -> Option<&mut ItemStack> {
+        self.hotbar[self.selected as usize].as_mut()
+    }
+
+    /// Ячейки, из которых можно брать вещи: быстрые слоты и рюкзак.
+    fn carried_mut(&mut self) -> impl Iterator<Item = &mut Slot> {
+        let back = self.equipment[EquipSlot::Back.index()]
+            .as_mut()
+            .map(|b| b.cells.iter_mut());
+        self.hotbar.iter_mut().chain(back.into_iter().flatten())
+    }
+
+    /// Сколько штук предмета в быстрых слотах и рюкзаке.
+    pub fn count_item(&self, item: ItemId) -> u32 {
+        self.hotbar
+            .iter()
+            .chain(self.backpack())
+            .flatten()
+            .filter(|s| s.item == item)
+            .map(|s| s.count as u32)
+            .sum()
+    }
+
+    /// Забрать до `count` штук предмета из быстрых слотов и рюкзака
+    /// (сначала из рюкзака). Возвращает, сколько забрали.
+    pub fn take_item(&mut self, item: ItemId, count: u16) -> u16 {
+        let mut left = count;
+        let mut slots: Vec<&mut Slot> = self.carried_mut().collect();
+        // Рюкзак раньше быстрых слотов: они идут после быстрых.
+        let hotbar = HOTBAR_SLOTS.min(slots.len());
+        slots.rotate_left(hotbar);
+        for slot in slots {
+            if left == 0 {
+                break;
+            }
+            if let Some(s) = slot.as_mut()
+                && s.item == item
+            {
+                let n = left.min(s.count);
+                s.count -= n;
+                left -= n;
+                if s.count == 0 {
+                    *slot = None;
+                }
+            }
+        }
+        count - left
     }
 }
 
@@ -791,5 +857,38 @@ mod tests {
         let text = ron::to_string(&inv).unwrap();
         let back: Inventory = ron::from_str(&text).unwrap();
         assert_eq!(back, inv);
+    }
+
+    #[test]
+    fn take_ammo_from_backpack_first() {
+        let c = cat();
+        let ammo = id(&c, "ammo_9mm");
+        let mut inv = player(&c);
+        inv.hotbar[0] = Some(stack(&c, "ammo_9mm", 10));
+        inv.equipment[EquipSlot::Back.index()]
+            .as_mut()
+            .unwrap()
+            .cells[3] = Some(stack(&c, "ammo_9mm", 6));
+        assert_eq!(inv.count_item(ammo), 16);
+        assert_eq!(inv.take_item(ammo, 8), 8);
+        // Рюкзак опустел первым, остальное из быстрого слота.
+        assert!(inv.backpack()[3].is_none());
+        assert_eq!(inv.hotbar[0].as_ref().unwrap().count, 8);
+        assert_eq!(inv.take_item(ammo, 20), 8);
+        assert_eq!(inv.count_item(ammo), 0);
+        assert!(inv.hotbar[0].is_none());
+    }
+
+    #[test]
+    fn pistol_is_a_gun() {
+        let c = cat();
+        let pistol = c.by_key("pistol_01").unwrap();
+        let gun = pistol.gun.as_ref().unwrap();
+        assert_eq!(pistol.stack, 1);
+        assert!(c.by_key(&gun.ammo).is_some());
+        // Старое сохранение без поля `loaded` читается, патронов 0.
+        let old = format!("(item: {}, count: 1, cells: [])", pistol.id);
+        let s: ItemStack = ron::from_str(&old).unwrap();
+        assert_eq!(s.loaded, 0);
     }
 }

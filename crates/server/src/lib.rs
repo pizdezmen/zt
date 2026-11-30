@@ -7,6 +7,7 @@
 //! высаживает, считает движение по вводу от клиентов и рассылает результат всем.
 
 pub mod inventory;
+pub mod weapon;
 pub mod world;
 pub mod zombie_net;
 
@@ -38,7 +39,7 @@ pub struct GameServerPlugin;
 impl Plugin for GameServerPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(ReplicationMetadata::new(SEND_INTERVAL))
-            .add_plugins(inventory::InventoryPlugin)
+            .add_plugins((inventory::InventoryPlugin, weapon::WeaponPlugin))
             .add_observer(on_new_link)
             .add_observer(on_connected)
             .add_systems(Update, (upload_terrain, spawn_zombies, spawn_car))
@@ -47,6 +48,7 @@ impl Plugin for GameServerPlugin {
                 vehicle::seat_requests.in_set(vehicle::VehicleSystems::Seats),
             )
             .init_resource::<zombie_net::ZombieSendClock>()
+            .init_resource::<zombie_net::ZombieKills>()
             .add_systems(Update, zombie_net::send_zombies.after(spawn_zombies))
             .add_systems(Update, send_perf.run_if(resource_changed::<PerfReport>));
     }
