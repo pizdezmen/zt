@@ -29,8 +29,7 @@ use lightyear::prelude::*;
 use shared::perf::{Part, PerfChannel, PerfReport};
 use shared::terrain::{PIECE_SIZE, Plan, Terrain, TerrainChannel, TerrainPiece, pack_world};
 use shared::inventory_net::Outfit;
-use shared::needs::{Needs, Stamina};
-use shared::player_health::PlayerHealth;
+use shared::needs::Stamina;
 use shared::vehicle::{self, HandledUse, Vehicle, VehicleState};
 use shared::zombie::{self, ZombieBody};
 use shared::{Facing, PRIVATE_KEY, PROTOCOL_ID, Player, SimPosition};
@@ -229,6 +228,8 @@ fn on_connected(
     let save_key = saves::SaveKey::of(client_id, is_host);
     let saved = saves::starting_player(saves.as_deref(), &save_key);
     let inv = saved.inventory;
+    // Здоровье, сытость, вода и травмы: как ушёл. Нет в файле: всё полное.
+    let vitals = saved.vitals.unwrap_or_default();
     let (position, facing) = match saved.place {
         // Был здесь раньше: туда же, где ушёл (не ниже земли и не за краем).
         Some(place) => {
@@ -256,9 +257,7 @@ fn on_connected(
             SimPosition(position),
             facing,
             HandledUse::default(),
-            Stamina::default(),
-            Needs::default(),
-            PlayerHealth::default(),
+            (Stamina::default(), vitals.needs(), vitals.health(), vitals.injuries),
             Outfit::of(&inv),
             inv,
             save_key,
