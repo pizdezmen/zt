@@ -59,10 +59,11 @@ fn read_input(
     mode: Res<CameraMode>,
     camera: Single<(&Camera, &GlobalTransform, &GameCamera)>,
     player: Single<(&GlobalTransform, Has<Seated>), With<LocalPlayer>>,
-    (mine, catalog, needs): (
+    (mine, catalog, needs, container_target): (
         Res<shared::inventory_net::MyInventory>,
         Res<shared::inventory::ItemCatalog>,
         Res<shared::needs::MyNeeds>,
+        Res<crate::loot::ContainerTarget>,
     ),
     mut local: ResMut<LocalInput>,
     mut consume: ResMut<crate::vitals::ConsumePressed>,
@@ -104,7 +105,8 @@ fn read_input(
     }
     let dir = dir.normalize_or_zero();
 
-    if just(Control::UseVehicle) {
+    // Рядом хранилище в доме: E открывает его (см. `loot`), а не машину.
+    if just(Control::UseVehicle) && container_target.0.is_none() {
         input.presses.press_use_vehicle();
     }
     // В машине: те же клавиши это руль и газ, прыжок это ручник.

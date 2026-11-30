@@ -17,8 +17,10 @@
 //! Сидящие в машине ([`Seated`]) в толкании не участвуют.
 
 use avian3d::prelude::*;
+use bevy::ecs::entity::EntityHashMap;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
+use bevy::tasks::{ComputeTaskPool, ParallelSlice};
 use lightyear::prelude::Interpolated;
 
 use crate::movement::{
@@ -70,7 +72,7 @@ pub fn push_bodies(
     time: Res<Time>,
     move_and_slide: MoveAndSlide,
     mut characters: Query<
-        (&mut SimPosition, &MotionState, &Facing, &mut Velocity, Option<&mut Rest>),
+        (Entity, &mut SimPosition, &MotionState, &Facing, &mut Velocity, Option<&mut Rest>),
         (With<Character>, Without<Interpolated>, Without<Seated>),
     >,
     interpolated: Query<
@@ -84,13 +86,19 @@ pub fn push_bodies(
     if dt <= 0.0 {
         return;
     }
+    // Номер тела в списке для каждого двигаемого персонажа.
+    let mut index: EntityHashMap<usize> = EntityHashMap::default();
     let mut bodies: Vec<Body> = characters
         .iter()
-        .map(|(p, state, _, _, rest)| Body {
+        .enumerate()
+        .map(|(i, (entity, p, state, _, _, rest))| {
+            index.insert(entity, i);
+            Body {
             feet: p.0,
             height: height(state.stance),
             movable: true,
             asleep: rest.is_some_and(|r| r.asleep && !r.fresh),
+            }
         })
         .collect();
     let movers = bodies.len();
@@ -130,54 +138,77 @@ pub fn push_bodies(
     // Сдвиг каждого двигаемого тела. Спящие друг в друга не залезают (их
     // уже развели, пока они не уснули), поэтому пары считаем от неспящих:
     // неспящий сдвигает себя, а спящего соседа будит и сдвигает сам.
-    let mut pushes = vec![Vec2::ZERO; movers];
-    for i in 0..movers {
-        let a = bodies[i];
-        if a.asleep {
-            continue;
-        }
-        let home = cell_of(a.feet);
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                let Some(cell) = grid.get(&(home + IVec2::new(dx, dz))) else {
-                    continue;
-                };
-                for &j in cell {
-                    if j == i {
+    //
+    // Тела считаются кусками по всем ядрам. Своё тело кусок сдвигает сразу,
+    // а сдвиги спящих соседей откладывает списком и складывает потом по
+    // порядку, как будто тела считались одно за другим: так сумма та же
+    // до последнего бита.
+    let pool = ComputeTaskPool::get();
+    let chunk = movers.div_ceil(pool.thread_num().max(1) * 4).max(64);
+    let parts = (&bodies[..movers]).par_chunk_map(pool, chunk, |part, slice| {
+        let first = part * chunk;
+        let mut own = vec![Vec2::ZERO; slice.len()];
+        let mut sleepers: Vec<(usize, Vec2)> = Vec::new();
+        for (k, a) in slice.iter().enumerate() {
+            let i = first + k;
+            if a.asleep {
+                continue;
+            }
+            let home = cell_of(a.feet);
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let Some(cell) = grid.get(&(home + IVec2::new(dx, dz))) else {
                         continue;
-                    }
-                    let b = bodies[j];
-                    // По высоте не пересекаются (один над другим).
-                    if a.feet.y >= b.feet.y + b.height || b.feet.y >= a.feet.y + a.height {
-                        continue;
-                    }
-                    let d = a.feet.xz() - b.feet.xz();
-                    let dist = d.length();
-                    if dist >= BODY_GAP {
-                        continue;
-                    }
-                    // Стоят в одной точке: расходимся в разные стороны по
-                    // номеру, одинаково при каждом пересчёте.
-                    let dir = if dist > 1e-4 {
-                        d / dist
-                    } else {
-                        let k = if i < j { 1.0 } else { -1.0 };
-                        Vec2::from_angle((i.min(j) as f32) * 2.399) * k
                     };
-                    let share = if b.movable { 0.5 } else { 1.0 };
-                    pushes[i] += dir * (BODY_GAP - dist) * share;
-                    if b.movable && b.asleep {
-                        pushes[j] -= dir * (BODY_GAP - dist) * 0.5;
+                    for &j in cell {
+                        if j == i {
+                            continue;
+                        }
+                        let b = bodies[j];
+                        // По высоте не пересекаются (один над другим).
+                        if a.feet.y >= b.feet.y + b.height || b.feet.y >= a.feet.y + a.height {
+                            continue;
+                        }
+                        let d = a.feet.xz() - b.feet.xz();
+                        let dist = d.length();
+                        if dist >= BODY_GAP {
+                            continue;
+                        }
+                        // Стоят в одной точке: расходимся в разные стороны по
+                        // номеру, одинаково при каждом пересчёте.
+                        let dir = if dist > 1e-4 {
+                            d / dist
+                        } else {
+                            let k = if i < j { 1.0 } else { -1.0 };
+                            Vec2::from_angle((i.min(j) as f32) * 2.399) * k
+                        };
+                        let share = if b.movable { 0.5 } else { 1.0 };
+                        own[k] += dir * (BODY_GAP - dist) * share;
+                        if b.movable && b.asleep {
+                            sleepers.push((j, -dir * (BODY_GAP - dist) * 0.5));
+                        }
                     }
                 }
             }
+        }
+        (own, sleepers)
+    });
+    let mut pushes = Vec::with_capacity(movers);
+    for (own, _) in &parts {
+        pushes.extend_from_slice(own);
+    }
+    // Спящих сосед только толкает, сам спящий себе ничего не прибавляет.
+    for (_, sleepers) in &parts {
+        for &(j, push) in sleepers {
+            pushes[j] += push;
         }
     }
 
     let config = MoveAndSlideConfig::default();
     let filter = body_filter();
-    for (i, (mut position, state, facing, mut velocity, rest)) in characters.iter_mut().enumerate() {
-        let push = pushes[i].clamp_length_max(MAX_PUSH);
+    // Сдвигаем тоже по всем ядрам: каждое тело трогает только себя.
+    characters.par_iter_mut().for_each(|(entity, mut position, state, facing, mut velocity, rest)| {
+        let push = pushes[index[&entity]].clamp_length_max(MAX_PUSH);
         let pushed = push.length_squared() >= 1e-8;
         if let Some(mut rest) = rest {
             if rest.fresh {
@@ -189,7 +220,7 @@ pub fn push_bodies(
             }
         }
         if !pushed {
-            continue;
+            return;
         }
         let (shape, offset, rotation) =
             body_shape(state.stance, state.action.map(|a| a.action), facing.0, state.ground_up);
@@ -211,7 +242,7 @@ pub fn push_bodies(
         if along > 0.0 {
             velocity.0 -= into * along;
         }
-    }
+    });
 }
 
 #[cfg(test)]

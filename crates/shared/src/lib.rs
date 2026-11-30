@@ -18,6 +18,7 @@ pub mod houses;
 pub mod input;
 pub mod inventory;
 pub mod inventory_net;
+pub mod loot;
 pub mod movement;
 pub mod needs;
 pub mod obstacle;
@@ -66,6 +67,36 @@ pub const PRIVATE_KEY: [u8; 32] = [0; 32];
 /// Адрес выделенного сервера на этом же компьютере.
 pub fn local_server_addr(port: u16) -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
+}
+
+/// Потоки выделенного сервера: все ядра на расчёт.
+///
+/// По умолчанию Bevy отдаёт четверть ядер под чтение файлов и сеть (IO) и
+/// ещё четверть под фоновые задачи, а на расчёт остаётся половина: на 4 ядрах
+/// всего 2. Серверу эти два пула почти не нужны (по одному потоку, которые
+/// спят), а движение персонажей идёт по всем потокам расчёта
+/// ([`simulate_characters`]). Поэтому расчёту отдаём все ядра.
+pub fn server_task_pools() -> TaskPoolPlugin {
+    use bevy::app::{TaskPoolOptions, TaskPoolThreadAssignmentPolicy};
+    use bevy::tasks::available_parallelism;
+    let cores = available_parallelism();
+    let one = TaskPoolThreadAssignmentPolicy {
+        min_threads: 1,
+        max_threads: 1,
+        percent: 0.0,
+        on_thread_spawn: None,
+        on_thread_destroy: None,
+    };
+    TaskPoolPlugin {
+        task_pool_options: TaskPoolOptions {
+            // Ядра + по потоку на IO и фоновые задачи: на расчёт остаются все ядра.
+            min_total_threads: cores + 2,
+            max_total_threads: cores + 2,
+            io: one.clone(),
+            async_compute: one,
+            ..default()
+        },
+    }
 }
 
 /// Добавлять после `ClientPlugins` / `ServerPlugins` из lightyear.

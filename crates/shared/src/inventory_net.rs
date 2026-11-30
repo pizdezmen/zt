@@ -16,7 +16,8 @@ use bevy::prelude::*;
 use lightyear::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::inventory::{EquipSlot, Inventory, ItemId, SlotRef};
+use crate::inventory::{Container, EquipSlot, Inventory, ItemId, SlotRef};
+use crate::loot::ContainerKey;
 
 /// Канал инвентаря: надёжный и по порядку, в обе стороны.
 pub struct InventoryChannel;
@@ -30,7 +31,18 @@ pub enum InventoryRequest {
     QuickMove { from: SlotRef },
     /// Выбрать быстрый слот (клавиши 1–9), номер 0..9.
     Select(u8),
+    /// Открыть хранилище в доме (стоя рядом). Пока оно открыто, его ячейки
+    /// это [`crate::inventory::Section::Container`].
+    Open(ContainerKey),
+    /// Закрыть открытое хранилище.
+    Close,
 }
+
+/// Открытое хранилище, от сервера тому, кто его открыл: после открытия и
+/// каждого изменения. `None`: хранилище закрыто (сам закрыл, отошёл или
+/// открыть нельзя).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContainerSync(pub Option<(ContainerKey, Container)>);
 
 /// Инвентарь целиком, от сервера хозяину.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +83,8 @@ pub fn register(app: &mut App) {
     app.register_message::<InventoryRequest>()
         .add_direction(NetworkDirection::ClientToServer);
     app.register_message::<InventorySync>()
+        .add_direction(NetworkDirection::ServerToClient);
+    app.register_message::<ContainerSync>()
         .add_direction(NetworkDirection::ServerToClient);
     app.component::<Outfit>().replicate();
 }
