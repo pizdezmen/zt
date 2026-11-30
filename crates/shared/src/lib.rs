@@ -13,6 +13,7 @@ use bevy::prelude::*;
 
 pub mod crowd;
 pub mod ground;
+pub mod houses;
 pub mod input;
 pub mod inventory;
 pub mod inventory_net;

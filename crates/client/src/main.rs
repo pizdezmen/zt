@@ -15,6 +15,7 @@
 mod animation;
 mod camera;
 mod foot_ik;
+mod houses;
 mod hud;
 mod input;
 mod inventory;
@@ -95,6 +96,7 @@ fn main() {
         inventory::InventoryUiPlugin,
     ));
     app.add_plugins(world_plan::WorldPlanPlugin);
+    app.add_plugins(houses::HousesPlugin);
     app.add_plugins(weapon::WeaponPlugin);
 
     if let Some(mode) = start {
