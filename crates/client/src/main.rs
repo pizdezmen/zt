@@ -27,6 +27,7 @@ mod terrain;
 mod ui;
 mod vehicle;
 mod world;
+mod world_plan;
 mod zombie;
 mod zombie_net;
 
@@ -92,6 +93,7 @@ fn main() {
         vehicle::VehiclePlugin,
         inventory::InventoryUiPlugin,
     ));
+    app.add_plugins(world_plan::WorldPlanPlugin);
 
     if let Some(mode) = start {
         app.add_systems(Startup, move |mut commands: Commands| {

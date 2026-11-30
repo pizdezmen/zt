@@ -9,6 +9,7 @@ pub mod building;
 pub mod cover;
 pub mod hydro;
 pub mod noise;
+pub mod plan;
 pub mod relief;
 pub mod roads;
 pub mod settlements;

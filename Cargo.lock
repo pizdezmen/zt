@@ -2683,6 +2683,7 @@ dependencies = [
  "serde",
  "server",
  "shared",
+ "worldgen",
 ]
 
 [[package]]
@@ -7508,6 +7509,7 @@ dependencies = [
  "ron",
  "serde",
  "shared",
+ "worldgen",
 ]
 
 [[package]]

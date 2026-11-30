@@ -4,7 +4,12 @@
 //! saves/<имя>/
 //!   world.ron      зерно, размер и настройки рельефа, чтобы их можно было прочитать
 //!   terrain.bin    рельеф: настройки и сжатая сетка высот
+//!   plan.bin       план мира: озёра, реки, дороги, место появления
+//!                  (у миров, созданных до него, файла нет: вода и дороги пустые)
 //! ```
+//!
+//! Новый мир строится [`worldgen::plan::build_world`]: рельеф по областям
+//! (равнины, холмы, возвышенности, горы), реки, озёра и дороги.
 //!
 //! Флаги запуска (и у игры, и у выделенного сервера):
 //! - `--new-world имя [--size метры] [--seed число]` — создать новый мир;
@@ -14,7 +19,7 @@
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
-use shared::terrain::{Terrain, TerrainData, TerrainSettings, generate};
+use shared::terrain::{Plan, Terrain, TerrainData, TerrainSettings, WorldPlan};
 
 /// Папка с мирами (от папки, из которой запущена игра).
 pub const SAVES_DIR: &str = "saves";
@@ -86,15 +91,15 @@ pub fn world_dir(name: &str) -> PathBuf {
     saves_dir().join(name)
 }
 
-/// Создаёт или загружает мир по флагам запуска и возвращает его рельеф.
+/// Создаёт или загружает мир по флагам запуска и возвращает его рельеф и план.
 /// При ошибке (мира нет, имя занято, файл битый) останавливает программу:
 /// так ведёт себя выделенный сервер. Меню игры берёт [`try_load_or_create`].
-pub fn load_or_create(args: &WorldArgs) -> Terrain {
+pub fn load_or_create(args: &WorldArgs) -> (Terrain, Plan) {
     try_load_or_create(args).unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// То же, что [`load_or_create`], но ошибку возвращает текстом для игрока.
-pub fn try_load_or_create(args: &WorldArgs) -> Result<Terrain, String> {
+pub fn try_load_or_create(args: &WorldArgs) -> Result<(Terrain, Plan), String> {
     let dir = world_dir(&args.name);
     let exists = dir.join("terrain.bin").exists();
     if args.create && exists {
@@ -108,13 +113,13 @@ pub fn try_load_or_create(args: &WorldArgs) -> Result<Terrain, String> {
         if args.size.is_some() || args.seed.is_some() {
             warn!("--size и --seed действуют только с --new-world, мир «{}» уже создан", args.name);
         }
-        let terrain =
+        let (terrain, plan) =
             load(&dir).map_err(|e| format!("Мир «{}» не загрузился: {e}", args.name))?;
         info!(
             "Загружен мир «{}»: {} м, зерно {}",
             args.name, terrain.settings.size, terrain.settings.seed
         );
-        return Ok(terrain);
+        return Ok((terrain, plan));
     }
     if !args.create && args.name != DEFAULT_WORLD {
         return Err(format!(
@@ -126,22 +131,24 @@ pub fn try_load_or_create(args: &WorldArgs) -> Result<Terrain, String> {
         return Err(e.into());
     }
 
-    let settings = TerrainSettings::new(
+    let started = std::time::Instant::now();
+    let (terrain, plan) = worldgen::plan::build_world(
         args.seed.unwrap_or_else(random_seed),
         args.size.unwrap_or(DEFAULT_SIZE),
     );
-    let started = std::time::Instant::now();
-    let terrain = Terrain::new(generate(&settings));
     info!(
-        "Создан мир «{}»: {} м, зерно {}, за {:.2} с",
+        "Создан мир «{}»: {} м, зерно {}, озёр {}, рек {}, дорог {}, за {:.2} с",
         args.name,
         terrain.settings.size,
         terrain.settings.seed,
+        plan.lakes.len(),
+        plan.rivers.len(),
+        plan.roads.len(),
         started.elapsed().as_secs_f32()
     );
-    save(&dir, &args.name, &terrain)
+    save(&dir, &args.name, &terrain, &plan)
         .map_err(|e| format!("Не удалось сохранить мир в {}: {e}", dir.display()))?;
-    Ok(terrain)
+    Ok((Terrain::new(terrain), Plan::new(plan)))
 }
 
 /// Подходит ли имя для папки мира.
@@ -210,7 +217,7 @@ pub fn world_exists(name: &str) -> bool {
     world_dir(name).join("terrain.bin").exists()
 }
 
-pub fn save(dir: &Path, name: &str, terrain: &TerrainData) -> std::io::Result<()> {
+pub fn save(dir: &Path, name: &str, terrain: &TerrainData, plan: &WorldPlan) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let info = WorldInfo {
         name,
@@ -219,12 +226,20 @@ pub fn save(dir: &Path, name: &str, terrain: &TerrainData) -> std::io::Result<()
     let text = ron::ser::to_string_pretty(&info, ron::ser::PrettyConfig::default())
         .map_err(std::io::Error::other)?;
     write_atomic(&dir.join("world.ron"), text.as_bytes())?;
+    write_atomic(&dir.join("plan.bin"), &plan.to_bytes())?;
     write_atomic(&dir.join("terrain.bin"), &terrain.to_bytes())
 }
 
-pub fn load(dir: &Path) -> Result<Terrain, Box<dyn std::error::Error>> {
+pub fn load(dir: &Path) -> Result<(Terrain, Plan), Box<dyn std::error::Error>> {
     let bytes = std::fs::read(dir.join("terrain.bin"))?;
-    Ok(Terrain::new(TerrainData::from_bytes(&bytes)?))
+    let terrain = Terrain::new(TerrainData::from_bytes(&bytes)?);
+    // Мир, созданный до плана: без воды и дорог.
+    let plan = match std::fs::read(dir.join("plan.bin")) {
+        Ok(bytes) => WorldPlan::from_bytes(&bytes)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => WorldPlan::default(),
+        Err(e) => return Err(e.into()),
+    };
+    Ok((terrain, Plan::new(plan)))
 }
 
 /// Сначала во временный файл, потом переименование: если игра упадёт посреди
@@ -272,10 +287,14 @@ mod tests {
     #[test]
     fn save_and_load() {
         let dir = std::env::temp_dir().join(format!("zt-world-test-{}", std::process::id()));
-        let terrain = Terrain::new(generate(&TerrainSettings::new(9, 512)));
-        save(&dir, "test", &terrain).unwrap();
-        let loaded = load(&dir).unwrap();
-        assert_eq!(*loaded.0, *terrain.0);
+        let (terrain, plan) = worldgen::plan::build_world(9, 512);
+        save(&dir, "test", &terrain, &plan).unwrap();
+        let (loaded, loaded_plan) = load(&dir).unwrap();
+        assert_eq!(*loaded.0, terrain);
+        assert_eq!(*loaded_plan.0, plan);
+        // Старый мир без plan.bin грузится с пустым планом.
+        std::fs::remove_file(dir.join("plan.bin")).unwrap();
+        assert_eq!(*load(&dir).unwrap().1, WorldPlan::default());
         assert!(std::fs::read_to_string(dir.join("world.ron")).unwrap().contains("seed: 9"));
         std::fs::remove_dir_all(dir).ok();
     }
