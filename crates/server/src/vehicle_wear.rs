@@ -240,3 +240,172 @@ pub fn service_vehicles(
         handled.0 = Some(counter);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::time::TimeUpdateStrategy;
+    use shared::physics::WorldPhysicsPlugin;
+    use shared::terrain::{Terrain, TerrainSettings, generate};
+    use shared::vehicle::{VehicleKind, VehiclePlugin};
+
+    fn app() -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, WorldPhysicsPlugin, VehiclePlugin))
+            .insert_resource(Time::<Fixed>::from_hz(shared::TICK_HZ))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(shared::TICK_DURATION))
+            .insert_resource(Terrain::new(generate(&TerrainSettings::new(31337, 512))))
+            .init_resource::<ItemCatalog>()
+            .init_resource::<ZombieKills>()
+            .add_observer(add_wear)
+            .add_systems(
+                FixedUpdate,
+                (
+                    service_vehicles.before(VehicleSystems::Seats),
+                    shared::vehicle::seat_requests.in_set(VehicleSystems::Seats),
+                    (wear_vehicles, ram_zombies, shared::simulate_characters, shared::crowd::push_bodies)
+                        .chain()
+                        .after(VehicleSystems::Drive),
+                ),
+            );
+        app.finish();
+        app.cleanup();
+        app
+    }
+
+    fn height(app: &App, x: f32, z: f32) -> f32 {
+        app.world().resource::<Terrain>().height(x, z)
+    }
+
+    /// Машина едет по −Z со скоростью `speed`, зомби стоят впереди.
+    fn car_and_zombies(app: &mut App, speed: f32, count: u32) -> (Entity, Vec<Entity>) {
+        let spec = VehicleKind::CarMedium.spec();
+        let y = height(app, 0.0, 0.0) + spec.ride_height() + 0.05;
+        let mut state = VehicleState::parked(Vec3::new(0.0, y, 0.0), Quat::IDENTITY);
+        state.linear = Vec3::NEG_Z * speed;
+        let car = app.world_mut().spawn((Vehicle::new(VehicleKind::CarMedium), state)).id();
+        let zombies = (0..count)
+            .map(|i| {
+                let z = -5.0 - i as f32 * 1.5;
+                let feet = Vec3::new(0.3, height(app, 0.3, z), z);
+                app.world_mut().spawn((ZombieBody { id: i + 1, variant: 0 }, SimPosition(feet))).id()
+            })
+            .collect();
+        (car, zombies)
+    }
+
+    fn run(app: &mut App, ticks: usize) {
+        for _ in 0..ticks {
+            app.update();
+        }
+    }
+
+    #[test]
+    fn fast_car_kills_and_gets_hurt() {
+        let mut app = app();
+        let (car, zombies) = car_and_zombies(&mut app, 14.0, 3);
+        run(&mut app, 25);
+        for z in zombies {
+            assert!(app.world().get_entity(z).is_err(), "зомби {z:?} жив");
+        }
+        assert_eq!(app.world().resource::<ZombieKills>().0.len(), 3);
+        let wear = *app.world().get::<VehicleWear>(car).unwrap();
+        let spec = VehicleKind::CarMedium.spec();
+        assert!(wear.condition < spec.durability, "машина не пострадала");
+        assert!(!wear.broken());
+    }
+
+    #[test]
+    fn slow_car_pushes_without_killing() {
+        let mut app = app();
+        let (car, zombies) = car_and_zombies(&mut app, 2.0, 1);
+        run(&mut app, 60);
+        let z = zombies[0];
+        assert!(app.world().get_entity(z).is_ok(), "медленная машина убила");
+        assert_eq!(app.world().get::<Health>(z).unwrap().0, shared::zombie::ZOMBIE_HEALTH);
+        // Зомби не внутри кузова.
+        let s = *app.world().get::<VehicleState>(car).unwrap();
+        let feet = app.world().get::<SimPosition>(z).unwrap().0;
+        let d = distance_to_body(VehicleKind::CarMedium.spec(), &s, feet + Vec3::Y);
+        assert!(d >= BODY_RADIUS * 0.9, "зомби в кузове: {d}");
+    }
+
+    #[test]
+    fn stalled_car_does_not_accelerate() {
+        let mut app = app();
+        let spec = VehicleKind::CarMedium.spec();
+        let y = height(&app, 0.0, 0.0) + spec.ride_height() + 0.05;
+        let car = app
+            .world_mut()
+            .spawn((
+                Vehicle::new(VehicleKind::CarMedium),
+                VehicleState::parked(Vec3::new(0.0, y, 0.0), Quat::IDENTITY),
+                VehicleWear { fuel: 0.0, condition: spec.durability },
+            ))
+            .id();
+        let driver = app
+            .world_mut()
+            .spawn((
+                Player,
+                SimPosition(Vec3::new(0.0, y, 0.0)),
+                ActionState(PlayerInput::default()),
+                HandledUse::default(),
+                Seated { vehicle: car, seat: 0 },
+            ))
+            .id();
+        app.world_mut().get_mut::<ActionState<PlayerInput>>(driver).unwrap().0.drive = Vec2::Y;
+        run(&mut app, 90);
+        let s = *app.world().get::<VehicleState>(car).unwrap();
+        assert!(s.forward_speed() < 0.3, "пустой бак, а едет {}", s.forward_speed());
+        // Долили: едет и тратит.
+        app.world_mut().get_mut::<VehicleWear>(car).unwrap().fuel = 5.0;
+        run(&mut app, 120);
+        let s = *app.world().get::<VehicleState>(car).unwrap();
+        assert!(s.forward_speed() > 5.0, "с бензином не едет {}", s.forward_speed());
+        assert!(app.world().get::<VehicleWear>(car).unwrap().fuel < 5.0);
+    }
+
+    #[test]
+    fn jerrycan_refuels_instead_of_entering() {
+        let mut app = app();
+        let spec = VehicleKind::CarMedium.spec();
+        let y = height(&app, 0.0, 0.0) + spec.ride_height() + 0.05;
+        let car = app
+            .world_mut()
+            .spawn((
+                Vehicle::new(VehicleKind::CarMedium),
+                VehicleState::parked(Vec3::new(0.0, y, 0.0), Quat::IDENTITY),
+                VehicleWear { fuel: 3.0, condition: spec.durability },
+            ))
+            .id();
+        let catalog = ItemCatalog::builtin();
+        let can = catalog.by_key(JERRYCAN_KEY).unwrap();
+        let mut inv = Inventory::default();
+        inv.hotbar[0] = Some(shared::inventory::ItemStack::new(can, 1));
+        let feet = Vec3::new(-2.0, height(&app, -2.0, 0.0), 0.0);
+        let player = app
+            .world_mut()
+            .spawn((Player, SimPosition(feet), ActionState(PlayerInput::default()), HandledUse::default(), inv))
+            .id();
+        run(&mut app, 2);
+        app.world_mut()
+            .get_mut::<ActionState<PlayerInput>>(player)
+            .unwrap()
+            .0
+            .presses
+            .press_use_vehicle();
+        run(&mut app, 2);
+        assert_eq!(app.world().get::<VehicleWear>(car).unwrap().fuel, 3.0 + JERRYCAN_LITERS);
+        assert!(app.world().get::<Inventory>(player).unwrap().hotbar[0].is_none(), "канистра не потрачена");
+        assert!(app.world().get::<Seated>(player).is_none(), "сел вместо заправки");
+        // Второй раз (канистры нет): садится.
+        app.world_mut()
+            .get_mut::<ActionState<PlayerInput>>(player)
+            .unwrap()
+            .0
+            .presses
+            .press_use_vehicle();
+        run(&mut app, 2);
+        assert!(app.world().get::<Seated>(player).is_some());
+    }
+}
