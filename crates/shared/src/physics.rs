@@ -47,6 +47,29 @@ pub enum GameLayer {
     World,
     /// Тела персонажей.
     Body,
+    /// Тела, которые двигает сама физика Avian (падают, катятся, толкаются):
+    /// только с ними мир ищет столкновения (см. [`world_layers`]).
+    Dynamic,
+}
+
+/// Слои для всего неподвижного и твёрдого в мире: земля, деревья, мосты,
+/// дома, машины.
+///
+/// Такое тело есть в мире для наших запросов (лучи колёс, MoveAndSlide
+/// персонажей, пули), а сами запросы смотрят только на то, в каком оно слое.
+/// Столкновения Avian ищет для него только с телами, которые двигает сама
+/// физика ([`dynamic_layers`]). Между собой (машина и земля, машина и дом)
+/// не ищет: мы их нигде не читаем, а иначе каждая машина рядом с игроком
+/// каждый тик считала бы касания с землёй и домами.
+pub fn world_layers() -> CollisionLayers {
+    CollisionLayers::new(GameLayer::World, GameLayer::Dynamic)
+}
+
+/// Слои для тела, которое двигает сама физика Avian (`RigidBody::Dynamic`):
+/// оно стоит на земле и упирается в дома и машины, а персонажи и наши
+/// запросы видят его как часть мира.
+pub fn dynamic_layers() -> CollisionLayers {
+    CollisionLayers::new([GameLayer::World, GameLayer::Dynamic], LayerMask::ALL)
 }
 
 pub struct WorldPhysicsPlugin;
@@ -233,7 +256,7 @@ fn spawn_bridges(
                 BridgeBody(i as u32),
                 RigidBody::Static,
                 Collider::compound(parts),
-                CollisionLayers::new(GameLayer::World, LayerMask::ALL),
+                world_layers(),
                 Transform::from_translation(origin),
             ))
             .id();
@@ -298,7 +321,7 @@ fn stream_terrain_chunks(
                         TerrainChunk(chunk),
                         RigidBody::Static,
                         collider,
-                        CollisionLayers::new(GameLayer::World, LayerMask::ALL),
+                        world_layers(),
                         Transform::from_translation(center),
                     ))
                     .id();
@@ -312,7 +335,7 @@ fn stream_terrain_chunks(
                                 TreeTrunks(chunk),
                                 RigidBody::Static,
                                 collider,
-                                CollisionLayers::new(GameLayer::World, LayerMask::ALL),
+                                world_layers(),
                                 Transform::from_translation(center),
                             ))
                             .id()

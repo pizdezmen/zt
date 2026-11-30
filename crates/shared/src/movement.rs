@@ -1395,12 +1395,12 @@ mod tests {
     /// Неподвижная преграда мира с центром на земле в (x, z).
     fn world_body(app: &App, x: f32, z: f32, lift: f32, collider: Collider, body: RigidBody) -> impl Bundle {
         let y = app.world().resource::<Terrain>().height(x, z) + lift;
-        (
-            body,
-            collider,
-            CollisionLayers::new(GameLayer::World, LayerMask::ALL),
-            Transform::from_xyz(x, y, z),
-        )
+        let layers = if body == RigidBody::Dynamic {
+            crate::physics::dynamic_layers()
+        } else {
+            crate::physics::world_layers()
+        };
+        (body, collider, layers, Transform::from_xyz(x, y, z))
     }
 
     /// По голой земле зомби идёт дешёвым шагом, но стену не проходит.

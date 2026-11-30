@@ -14,6 +14,7 @@
 
 mod animation;
 mod camera;
+mod correction;
 mod focus;
 mod forest;
 mod foot_ik;
@@ -107,6 +108,7 @@ fn main() {
         vehicle::VehiclePlugin,
         inventory::InventoryUiPlugin,
     ));
+    app.add_plugins(correction::CorrectionPlugin);
     app.add_plugins(focus::FocusPlugin);
     app.add_plugins(world_plan::WorldPlanPlugin);
     app.add_plugins(forest::ForestPlugin);

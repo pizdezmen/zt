@@ -245,7 +245,7 @@ fn add_body(
     commands.entity(trigger.entity).insert((
         RigidBody::Kinematic,
         Collider::cuboid(body.x, body.y, body.z),
-        CollisionLayers::new(GameLayer::World, LayerMask::ALL),
+        crate::physics::world_layers(),
         Position(state.position),
         Rotation(state.rotation),
         Transform::from_translation(state.position).with_rotation(state.rotation),

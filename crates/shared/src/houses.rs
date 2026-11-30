@@ -21,7 +21,7 @@ use worldgen::building::{
 use worldgen::furniture::{Furniture, FurnitureCatalog};
 use worldgen::plan::{PlanHouse, WorldPlan};
 
-use crate::physics::{GameLayer, StreamCharacters, StreamVehicles, stream_points};
+use crate::physics::{StreamCharacters, StreamVehicles, stream_points};
 use crate::terrain::{BuiltFor, Plan, Terrain, TerrainData};
 
 /// Дома ближе этого расстояния до персонажа загружаются в физику, м.
@@ -414,7 +414,7 @@ fn stream_house_bodies(
                 HouseBody(i),
                 RigidBody::Static,
                 collider,
-                CollisionLayers::new(GameLayer::World, LayerMask::ALL),
+                crate::physics::world_layers(),
                 house_transform(house),
             ))
             .id();

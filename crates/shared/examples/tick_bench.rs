@@ -15,7 +15,9 @@
 //!   и расталкивают спящих;
 //! - `ядер`: сколько потоков у Bevy (0 = все);
 //! - `dump.txt`: записать состояние всех тел каждый тик, чтобы сравнить
-//!   результат двух версий кода побитово (`cmp`).
+//!   результат двух версий кода побитово (`cmp`);
+//! - `cars=K` (в любом месте): поставить K стоящих машин среди толпы, как
+//!   машины мира рядом с игроком (для замера физики Avian с машинами).
 
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
@@ -27,6 +29,7 @@ use bevy::tasks::available_parallelism;
 use bevy::time::TimeUpdateStrategy;
 use shared::crowd::push_bodies;
 use shared::physics::WorldPhysicsPlugin;
+use shared::vehicle::{Untouched, Vehicle, VehicleKind, VehiclePlugin, VehicleState};
 use shared::terrain::{Terrain, TerrainSettings, generate};
 use shared::zombie::{Rng, ZombieBody, crowd_radius, random_in_circle};
 use shared::{BotInput, Facing, MotionState, PlayerInput, Rest, SimPosition, Velocity, simulate_characters};
@@ -57,7 +60,17 @@ enum Mode {
 struct Tick(u32);
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut cars: u32 = 0;
+    let args: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|a| match a.strip_prefix("cars=") {
+            Some(k) => {
+                cars = k.parse().unwrap();
+                false
+            }
+            None => true,
+        })
+        .collect();
     let count: u32 = args.first().map_or(1000, |a| a.parse().unwrap());
     let mode = match args.get(1).map(String::as_str) {
         Some("horde") => Mode::Horde,
@@ -81,6 +94,7 @@ fn main() {
     app.add_plugins((
         MinimalPlugins.set(pools),
         WorldPhysicsPlugin,
+        VehiclePlugin,
     ))
     .insert_resource(Time::<Fixed>::from_hz(shared::TICK_HZ))
     .insert_resource(TimeUpdateStrategy::ManualDuration(shared::TICK_DURATION))
@@ -109,6 +123,19 @@ fn main() {
         ));
     }
 
+    // Стоящие машины мира среди толпы.
+    for i in 0..cars {
+        let p = random_in_circle(&mut rng, Vec2::ZERO, radius.max(20.0));
+        let y = terrain.height(p.x, p.y);
+        let kind = VehicleKind::ALL[i as usize % VehicleKind::ALL.len()];
+        let rotation = Quat::from_rotation_y(i as f32 * 1.3);
+        app.world_mut().spawn((
+            Vehicle::new(kind),
+            VehicleState::parked(Vec3::new(p.x, y + 1.0, p.y), rotation),
+            Untouched,
+        ));
+    }
+
     let mut dump = dump_path.map(|p| std::io::BufWriter::new(std::fs::File::create(p).unwrap()));
     let warmup = 30;
     let mut frame = Duration::ZERO;
@@ -129,7 +156,7 @@ fn main() {
     totals[4] = frame;
     let compute = bevy::tasks::ComputeTaskPool::get().thread_num();
     println!(
-        "{count} зомби, {}, потоков расчёта {compute} (ядер {}), тиков {ticks}",
+        "{count} зомби, машин {cars}, {}, потоков расчёта {compute} (ядер {}), тиков {ticks}",
         match mode {
             Mode::March => "идут строем",
             Mode::Horde => "толпа к точке",
