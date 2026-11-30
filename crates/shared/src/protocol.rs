@@ -48,6 +48,9 @@ impl Plugin for ProtocolPlugin {
         // Стрельба (см. `weapon`).
         crate::weapon::register(app);
 
+        // Голод, жажда, выносливость (см. `needs`).
+        crate::needs::register(app);
+
         // Меню разработчика (см. `dev`).
         crate::dev::register(app);
 

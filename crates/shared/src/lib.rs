@@ -20,6 +20,7 @@ pub mod inventory;
 pub mod inventory_net;
 pub mod loot;
 pub mod movement;
+pub mod needs;
 pub mod obstacle;
 pub mod perf;
 pub mod physics;
@@ -58,7 +59,7 @@ pub const TICK_DURATION: Duration = Duration::from_nanos((1e9 / TICK_HZ) as u64)
 pub const DEFAULT_PORT: u16 = 5000;
 
 /// Номер версии протокола: клиент и сервер с разными номерами не соединятся.
-pub const PROTOCOL_ID: u64 = 6;
+pub const PROTOCOL_ID: u64 = 7;
 /// Ключ для netcode. Пока подключение по IP без авторизации, ключ общий.
 /// Steam и настоящая авторизация будут позже.
 pub const PRIVATE_KEY: [u8; 32] = [0; 32];
@@ -113,9 +114,15 @@ impl Plugin for SharedPlugin {
             .init_resource::<inventory::ItemCatalog>()
             .init_resource::<inventory_net::MyInventory>()
             .init_resource::<weapon::MyWeaponStatus>()
+            .init_resource::<needs::MyNeeds>()
             .add_systems(
                 PreUpdate,
-                (terrain::receive_terrain, inventory_net::receive_inventory, weapon::receive_status)
+                (
+                    terrain::receive_terrain,
+                    inventory_net::receive_inventory,
+                    weapon::receive_status,
+                    needs::receive_status,
+                )
                     .after(lightyear::prelude::MessageSystems::Receive),
             )
             .add_systems(
