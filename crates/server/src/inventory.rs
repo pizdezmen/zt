@@ -14,6 +14,7 @@ use lightyear::prelude::server::ClientOf;
 use lightyear::prelude::*;
 use std::collections::HashSet;
 
+use crate::inbox::Inbox;
 use crate::changes::{Change, Thing, WorldChanges};
 
 use shared::inventory::{Bags, Container, EquipSlot, Inventory, ItemCatalog, ItemStack, MoveError};
@@ -21,10 +22,11 @@ use shared::inventory_net::{ContainerSync, InventoryChannel, InventoryRequest, I
 use shared::loot::{CLOSE_DISTANCE, ContainerKey, OPEN_DISTANCE, distance_to, find_container, loot_seed, roll_loot};
 use shared::movement::SimPosition;
 use shared::terrain::Plan;
+use shared::tick::Tick;
 
 pub struct InventoryPlugin;
 
-/// Отправка инвентаря хозяину (после всех изменений за кадр).
+/// Отправка инвентаря хозяину (после всех изменений за тик).
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SendInventory;
 
@@ -39,15 +41,16 @@ struct ChangedContainers(HashSet<ContainerKey>);
 impl Plugin for InventoryPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ChangedContainers>()
+            .add_plugins(crate::inbox::plugin::<InventoryRequest>)
             .add_systems(
-                Update,
+                FixedUpdate,
                 (
-                    handle_requests,
-                    close_when_far,
-                    send_containers,
-                    (send_to_owner, update_outfit).in_set(SendInventory),
-                )
-                    .chain(),
+                    handle_requests.in_set(Tick::Input),
+                    close_when_far.in_set(Tick::Effects),
+                    (send_containers, (send_to_owner, update_outfit).in_set(SendInventory))
+                        .chain()
+                        .in_set(Tick::Send),
+                ),
             );
     }
 }
@@ -165,7 +168,7 @@ pub fn give_test_items(inv: &mut Inventory, catalog: &ItemCatalog) {
 }
 
 fn handle_requests(
-    mut receivers: Query<(Entity, &mut MessageReceiver<InventoryRequest>, Option<&crate::PlayerEntity>), With<ClientOf>>,
+    mut receivers: Query<(Entity, &mut Inbox<InventoryRequest>, Option<&crate::PlayerEntity>), With<ClientOf>>,
     mut players: Query<(&mut Inventory, &SimPosition, Option<&Looking>)>,
     mut senders: Query<&mut MessageSender<ContainerSync>, With<ClientOf>>,
     catalog: Res<ItemCatalog>,
@@ -175,7 +178,7 @@ fn handle_requests(
     mut commands: Commands,
 ) {
     for (client, mut receiver, me) in &mut receivers {
-        let requests: Vec<InventoryRequest> = receiver.receive().collect();
+        let requests: Vec<InventoryRequest> = receiver.drain().collect();
         if requests.is_empty() {
             continue;
         }

@@ -31,6 +31,7 @@ pub mod protocol;
 pub mod seat;
 pub mod sound;
 pub mod terrain;
+pub mod tick;
 pub mod vehicle;
 pub mod water;
 pub mod weapon;
@@ -125,6 +126,7 @@ pub struct SharedPlugin;
 impl Plugin for SharedPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((
+            tick::plugin,
             protocol::ProtocolPlugin,
             physics::WorldPhysicsPlugin,
             perf::PerfPlugin,
@@ -149,7 +151,8 @@ impl Plugin for SharedPlugin {
                 FixedUpdate,
                 (simulate_characters, crowd::push_bodies, weapon::update_aim_pose)
                     .chain()
-                    .after(vehicle::VehicleSystems::Drive),
+                    .after(vehicle::VehicleSystems::Drive)
+                    .in_set(tick::Tick::Move),
             );
     }
 }

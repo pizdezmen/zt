@@ -1,5 +1,5 @@
 //! Ближний бой на сервере: в момент удара (см. `shared::melee`) находим
-//! зомби перед игроком и отнимаем здоровье. Решает только сервер, по своим
+//! зомби перед игроком и шлём им урон (`zombie_damage`). Решает только сервер, по своим
 //! положениям зомби: клиент ничего не заявляет.
 
 use bevy::prelude::*;
@@ -9,7 +9,8 @@ use shared::obstacle::Obstacles;
 use shared::zombie::{Health, ZombieBody};
 use shared::{Facing, MotionState, Player, SimPosition};
 
-use crate::zombie_net::ZombieKills;
+use crate::zombie_damage::DamageZombie;
+use shared::tick::Tick;
 
 /// Высота, на которой проверяем, нет ли стены между игроком и зомби, м.
 const CHEST: f32 = 1.2;
@@ -20,9 +21,7 @@ impl Plugin for MeleePlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             FixedUpdate,
-            strike
-                .after(shared::simulate_characters)
-                .after(shared::crowd::push_bodies),
+            strike.in_set(Tick::Hits),
         );
     }
 }
@@ -33,9 +32,8 @@ fn strike(
     catalog: Res<ItemCatalog>,
     obstacles: Obstacles,
     players: Query<(&MotionState, &SimPosition, &Facing, &Inventory), With<Player>>,
-    mut zombies: Query<(Entity, &ZombieBody, &SimPosition, &mut Health)>,
-    mut kills: ResMut<ZombieKills>,
-    mut commands: Commands,
+    zombies: Query<(Entity, &ZombieBody, &SimPosition, &Health)>,
+    mut damage: MessageWriter<DamageZombie>,
 ) {
     let dt = time.delta_secs();
     for (state, feet, facing, inv) in &players {
@@ -61,14 +59,13 @@ fn strike(
             .map(|(entity, _, at, _)| (entity, at.0))
             .collect();
         for entity in pick_targets(feet.0, facing.0, def, candidates) {
-            let Ok((_, body, _, mut health)) = zombies.get_mut(entity) else {
+            let Ok((_, body, _, _)) = zombies.get(entity) else {
                 continue;
             };
-            health.0 -= def.damage;
-            if health.0 <= 0.0 {
-                kills.0.push(body.id);
-                commands.entity(entity).despawn();
-            }
+            damage.write(DamageZombie {
+                id: body.id,
+                amount: def.damage,
+            });
         }
     }
 }

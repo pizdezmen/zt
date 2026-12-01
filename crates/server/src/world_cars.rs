@@ -20,6 +20,7 @@ use lightyear::connection::host::HostClient;
 use lightyear::prelude::server::*;
 use lightyear::prelude::*;
 use shared::seat::Seated;
+use shared::tick::Tick;
 use shared::terrain::{BuiltFor, Plan, Terrain, TerrainData};
 use shared::vehicle::{Untouched, Vehicle, VehicleKind, VehicleState};
 use shared::{Player, SimPosition};
@@ -523,7 +524,7 @@ pub struct WorldCarsPlugin;
 impl Plugin for WorldCarsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<WorldCars>()
-            .add_systems(Update, (claim_touched, stream_world_cars).chain());
+            .add_systems(FixedUpdate, (claim_touched, stream_world_cars).chain().in_set(Tick::Effects));
     }
 }
 

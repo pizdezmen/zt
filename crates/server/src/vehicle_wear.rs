@@ -20,10 +20,11 @@ use shared::vehicle::wear::{self, JERRYCAN_KEY, JERRYCAN_LITERS, REPAIR_KIT_KEY,
 use shared::vehicle::{
     ENTER_DISTANCE, HandledUse, Vehicle, VehicleState, VehicleSystems, VehicleWear, distance_to_body,
 };
-use shared::zombie::{Health, ZombieBody};
+use shared::zombie::ZombieBody;
 use shared::{Facing, Player, PlayerInput};
 
-use crate::zombie_net::ZombieKills;
+use crate::zombie_damage::DamageZombie;
+use shared::tick::Tick;
 
 pub struct VehicleWearPlugin;
 
@@ -32,9 +33,10 @@ impl Plugin for VehicleWearPlugin {
         app.add_observer(add_wear).add_systems(
             FixedUpdate,
             (
-                service_vehicles.before(VehicleSystems::Seats),
+                service_vehicles.in_set(Tick::Input).before(VehicleSystems::Seats),
                 (wear_vehicles, ram_zombies)
                     .chain()
+                    .in_set(Tick::Move)
                     .after(VehicleSystems::Drive)
                     .before(shared::simulate_characters),
             ),
@@ -102,11 +104,10 @@ pub fn ram_zombies(
     move_and_slide: MoveAndSlide,
     mut vehicles: Query<(Entity, &Vehicle, &mut VehicleState, &mut VehicleWear)>,
     mut zombies: Query<
-        (Entity, &ZombieBody, &mut SimPosition, &mut Velocity, &mut Health, &mut Rest, &MotionState, &Facing),
+        (&ZombieBody, &mut SimPosition, &mut Velocity, &mut Rest, &MotionState, &Facing),
         Without<Seated>,
     >,
-    mut kills: ResMut<ZombieKills>,
-    mut commands: Commands,
+    mut damage: MessageWriter<DamageZombie>,
     time: Res<Time>,
 ) {
     let dt = time.delta_secs();
@@ -123,7 +124,7 @@ pub fn ram_zombies(
         let reach = half.length() + BODY_RADIUS;
         let filter = body_filter().with_excluded_entities([car]);
         let inverse = state.rotation.inverse();
-        for (zombie, body, mut feet, mut velocity, mut health, mut rest, motion, facing) in &mut zombies {
+        for (body, mut feet, mut velocity, mut rest, motion, facing) in &mut zombies {
             let middle = feet.0 + Vec3::Y * (STANDING_HEIGHT / 2.0);
             if middle.distance_squared(state.position) > reach * reach {
                 continue;
@@ -154,16 +155,15 @@ pub fn ram_zombies(
                 rest.asleep = false;
             }
             if speed >= wear::RAM_MIN_SPEED {
-                health.0 -= wear::ram_damage_to_zombie(spec, speed);
+                // Умрёт ли, решит `zombie_damage` в этом же тике.
+                damage.write(DamageZombie {
+                    id: body.id,
+                    amount: wear::ram_damage_to_zombie(spec, speed),
+                });
                 wear.damage(wear::ram_wear(speed));
                 // Отдача: машина теряет скорость в сторону зомби.
                 let loss = (wear::ZOMBIE_MASS * speed / spec.mass).min(speed);
                 state.linear -= out * loss;
-                if health.0 <= 0.0 {
-                    kills.0.push(body.id);
-                    commands.entity(zombie).despawn();
-                    continue;
-                }
                 velocity.0 = out * speed;
             }
             // Живого зомби выталкиваем из кузова (не сквозь стену).
@@ -248,15 +248,17 @@ mod tests {
     use shared::physics::WorldPhysicsPlugin;
     use shared::terrain::{Terrain, TerrainSettings, generate};
     use shared::vehicle::{VehicleKind, VehiclePlugin};
+    use shared::zombie::Health;
 
     fn app() -> App {
         let mut app = App::new();
-        app.add_plugins((MinimalPlugins, WorldPhysicsPlugin, VehiclePlugin))
+        app.add_plugins((MinimalPlugins, shared::tick::plugin, WorldPhysicsPlugin, VehiclePlugin))
+            .add_plugins(crate::zombie_damage::plugin)
             .insert_resource(Time::<Fixed>::from_hz(shared::TICK_HZ))
             .insert_resource(TimeUpdateStrategy::ManualDuration(shared::TICK_DURATION))
             .insert_resource(Terrain::new(generate(&TerrainSettings::new(31337, 512))))
             .init_resource::<ItemCatalog>()
-            .init_resource::<ZombieKills>()
+            .init_resource::<Killed>()
             .add_observer(add_wear)
             .add_systems(
                 FixedUpdate,
@@ -265,13 +267,22 @@ mod tests {
                     shared::vehicle::seat_requests.in_set(VehicleSystems::Seats),
                     (wear_vehicles, ram_zombies, shared::simulate_characters, shared::crowd::push_bodies)
                         .chain()
+                        .in_set(Tick::Move)
                         .after(VehicleSystems::Drive),
+                    (|mut r: MessageReader<crate::zombie_damage::ZombieKilled>, mut k: ResMut<Killed>| {
+                        k.0 += r.read().count();
+                    })
+                    .in_set(Tick::Effects),
                 ),
             );
         app.finish();
         app.cleanup();
         app
     }
+
+    /// Сколько зомби убито.
+    #[derive(Resource, Default)]
+    struct Killed(usize);
 
     fn height(app: &App, x: f32, z: f32) -> f32 {
         app.world().resource::<Terrain>().height(x, z)
@@ -308,7 +319,7 @@ mod tests {
         for z in zombies {
             assert!(app.world().get_entity(z).is_err(), "зомби {z:?} жив");
         }
-        assert_eq!(app.world().resource::<ZombieKills>().0.len(), 3);
+        assert_eq!(app.world().resource::<Killed>().0, 3);
         let wear = *app.world().get::<VehicleWear>(car).unwrap();
         let spec = VehicleKind::CarMedium.spec();
         assert!(wear.condition < spec.durability, "машина не пострадала");

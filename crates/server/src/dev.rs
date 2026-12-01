@@ -15,8 +15,10 @@ use shared::seat::Seated;
 use shared::terrain::Terrain;
 use shared::vehicle::{self, Vehicle, VehicleState};
 use shared::zombie::{self, ZombieBody};
+use shared::tick::Tick;
 use shared::{Facing, Player, SimPosition};
 
+use crate::inbox::Inbox;
 use crate::inventory::give_test_items;
 use crate::population::Resident;
 use crate::{NextZombieId, PlayerEntity, place_vehicle, place_zombies};
@@ -31,23 +33,15 @@ pub struct DevPlugin;
 
 impl Plugin for DevPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            Update,
-            handle_requests
-                .in_set(DevSystems)
-                .before(crate::inventory::SendInventory),
-        );
+        app.add_plugins(crate::inbox::plugin::<DevRequest>)
+            .add_systems(FixedUpdate, handle_requests.in_set(Tick::Input));
     }
 }
-
-/// Просьбы меню разработчика (после них зомби уже стоят или убраны).
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub struct DevSystems;
 
 #[allow(clippy::too_many_arguments)]
 fn handle_requests(
     mut receivers: Query<
-        (Entity, &mut MessageReceiver<DevRequest>, Has<HostClient>, Option<&PlayerEntity>),
+        (Entity, &mut Inbox<DevRequest>, Has<HostClient>, Option<&PlayerEntity>),
         With<ClientOf>,
     >,
     mut players: Query<(&SimPosition, &Facing, Option<&Seated>, &mut Inventory), With<Player>>,
@@ -62,7 +56,7 @@ fn handle_requests(
     mut commands: Commands,
 ) {
     for (client, mut receiver, is_host, me) in &mut receivers {
-        let requests: Vec<DevRequest> = receiver.receive().collect();
+        let requests: Vec<DevRequest> = receiver.drain().collect();
         if requests.is_empty() {
             continue;
         }

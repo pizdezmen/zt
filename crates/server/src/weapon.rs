@@ -12,7 +12,6 @@
 
 use std::collections::VecDeque;
 
-use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use lightyear::prelude::server::*;
 use lightyear::prelude::*;
@@ -28,9 +27,11 @@ use shared::weapon::{
 use shared::zombie::{Health, ZombieBody};
 use shared::{BODY_RADIUS, Player, STANDING_HEIGHT, SimPosition};
 
+use crate::inbox::Inbox;
 use crate::PlayerEntity;
 use crate::population::Population;
-use crate::zombie_net::ZombieKills;
+use crate::zombie_damage::{DamageZombie, ZombieIndex};
+use shared::tick::Tick;
 
 /// Дуло должно быть не дальше этого от плеча игрока, м.
 const MUZZLE_REACH: f32 = 2.0;
@@ -60,43 +61,23 @@ pub struct WeaponPlugin;
 
 impl Plugin for WeaponPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<ZombieIndex>()
-            .add_observer(index_zombie)
-            .add_observer(unindex_zombie)
-            .add_observer(add_gunner)
-            .add_systems(
-                Update,
-                (
-                    (handle_fire, handle_hits, handle_reload, finish_reload)
-                        .chain()
-                        .before(crate::inventory::SendInventory),
-                    send_status.after(crate::inventory::SendInventory),
-                ),
-            );
-    }
-}
-
-/// Зомби по номеру.
-#[derive(Resource, Default)]
-pub struct ZombieIndex(pub HashMap<u32, Entity>);
-
-fn index_zombie(
-    trigger: On<Add<ZombieBody>>,
-    bodies: Query<&ZombieBody>,
-    mut index: ResMut<ZombieIndex>,
-) {
-    if let Ok(body) = bodies.get(trigger.entity) {
-        index.0.insert(body.id, trigger.entity);
-    }
-}
-
-fn unindex_zombie(
-    trigger: On<Remove<ZombieBody>>,
-    bodies: Query<&ZombieBody>,
-    mut index: ResMut<ZombieIndex>,
-) {
-    if let Ok(body) = bodies.get(trigger.entity) {
-        index.0.remove(&body.id);
+        app.add_plugins((
+            crate::inbox::plugin::<Fire>,
+            crate::inbox::plugin::<HitClaim>,
+            crate::inbox::plugin::<Reload>,
+        ))
+        .add_observer(add_gunner)
+        .add_systems(
+            FixedUpdate,
+            (
+                (handle_fire, handle_reload).chain().in_set(Tick::Input),
+                handle_hits.in_set(Tick::Hits),
+                finish_reload.in_set(Tick::Effects),
+                // Сначала инвентарь (там патроны), потом состояние оружия:
+                // оба идут хозяину по одному каналу, по порядку.
+                send_status.in_set(Tick::Send).after(crate::inventory::SendInventory),
+            ),
+        );
     }
 }
 
@@ -141,14 +122,14 @@ fn gun_in_hands<'a>(inv: &Inventory, catalog: &'a ItemCatalog) -> Option<(ItemId
 fn handle_fire(
     time: Res<Time>,
     catalog: Res<ItemCatalog>,
-    mut receivers: Query<(Entity, &mut MessageReceiver<Fire>, Option<&PlayerEntity>), With<ClientOf>>,
+    mut receivers: Query<(Entity, &mut Inbox<Fire>, Option<&PlayerEntity>), With<ClientOf>>,
     mut players: Query<(&SimPosition, &mut Inventory, &mut Gunner, Has<Seated>)>,
     mut others: Query<(Entity, &mut MessageSender<ShotFired>, Option<&PlayerEntity>), With<ClientOf>>,
 ) {
     let now = time.elapsed_secs_f64();
     let mut fired: Vec<(Entity, ShotFired)> = Vec::new();
     for (client, mut receiver, me) in &mut receivers {
-        let shots: Vec<Fire> = receiver.receive().collect();
+        let shots: Vec<Fire> = receiver.drain().collect();
         if shots.is_empty() {
             continue;
         }
@@ -243,16 +224,15 @@ fn handle_hits(
     catalog: Res<ItemCatalog>,
     obstacles: Obstacles,
     index: Res<ZombieIndex>,
-    mut receivers: Query<(&mut MessageReceiver<HitClaim>, Option<&PlayerEntity>), With<ClientOf>>,
+    mut receivers: Query<(&mut Inbox<HitClaim>, Option<&PlayerEntity>), With<ClientOf>>,
     mut players: Query<&mut Gunner>,
-    mut zombies: Query<(&ZombieBody, &SimPosition, &mut Health)>,
-    mut kills: ResMut<ZombieKills>,
-    mut population: Option<ResMut<Population>>,
-    mut commands: Commands,
+    zombies: Query<(&SimPosition, &Health), With<ZombieBody>>,
+    population: Option<Res<Population>>,
+    mut damage: MessageWriter<DamageZombie>,
 ) {
     let blocked = |a: Vec3, b: Vec3| obstacles.first_hit(a, b).is_some();
     for (mut receiver, me) in &mut receivers {
-        let claims: Vec<HitClaim> = receiver.receive().collect();
+        let claims: Vec<HitClaim> = receiver.drain().collect();
         if claims.is_empty() {
             continue;
         }
@@ -265,35 +245,19 @@ fn handle_hits(
             let target = index
                 .0
                 .get(&claim.zombie)
-                .and_then(|&e| zombies.get(e).ok().map(|(_, feet, hp)| (feet.0, hp.0)))
+                .and_then(|&e| zombies.get(e).ok().map(|(feet, hp)| (feet.0, hp.0)))
                 .or_else(|| {
                     let record = population.as_ref()?.record(claim.zombie)?;
                     Some((record.feet, record.health))
                 });
-            let result = check_hit(&claim, &mut gunner, &catalog, target, &blocked);
-            let entity = index.0.get(&claim.zombie).copied();
-            let (damage, entity) = match (result, entity) {
-                (Ok(damage), Some(entity)) => (damage, entity),
-                (Ok(damage), None) => {
-                    if let Some(population) = population.as_mut()
-                        && population.wound(claim.zombie, damage)
-                    {
-                        kills.0.push(claim.zombie);
-                    }
-                    continue;
+            match check_hit(&claim, &mut gunner, &catalog, target, &blocked) {
+                Ok(amount) => {
+                    damage.write(DamageZombie {
+                        id: claim.zombie,
+                        amount,
+                    });
                 }
-                (Err(why), _) => {
-                    debug!("Попадание {claim:?} не засчитано: {why:?}");
-                    continue;
-                }
-            };
-            let Ok((body, _, mut health)) = zombies.get_mut(entity) else {
-                continue;
-            };
-            health.0 -= damage;
-            if health.0 <= 0.0 {
-                kills.0.push(body.id);
-                commands.entity(entity).despawn();
+                Err(why) => debug!("Попадание {claim:?} не засчитано: {why:?}"),
             }
         }
     }
@@ -371,14 +335,14 @@ fn check_hit(
 fn handle_reload(
     time: Res<Time>,
     catalog: Res<ItemCatalog>,
-    mut receivers: Query<(Entity, &mut MessageReceiver<Reload>, Option<&PlayerEntity>), With<ClientOf>>,
+    mut receivers: Query<(Entity, &mut Inbox<Reload>, Option<&PlayerEntity>), With<ClientOf>>,
     mut players: Query<(&SimPosition, &Inventory, &mut Gunner, Has<Seated>)>,
     mut hearers: Query<(Entity, &mut MessageSender<SoundAt>, Option<&PlayerEntity>), With<ClientOf>>,
 ) {
     let now = time.elapsed_secs_f64();
     let mut started: Vec<(Entity, Vec3)> = Vec::new();
     for (client, mut receiver, me) in &mut receivers {
-        if receiver.receive().count() == 0 {
+        if receiver.drain().count() == 0 {
             continue;
         }
         let Some((position, inv, mut gunner, seated)) =

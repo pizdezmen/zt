@@ -8,6 +8,7 @@
 
 pub mod changes;
 pub mod dev;
+pub mod inbox;
 pub mod inventory;
 pub mod melee;
 pub mod needs;
@@ -18,6 +19,7 @@ pub mod weapon;
 pub mod world;
 pub mod world_cars;
 pub mod zombie_brain;
+pub mod zombie_damage;
 pub mod zombie_nav;
 pub mod zombie_net;
 
@@ -32,6 +34,7 @@ use lightyear::netcode::NetcodeServer;
 use lightyear::prelude::server::*;
 use lightyear::prelude::*;
 use shared::perf::{Part, PerfChannel, PerfReport};
+use shared::tick::Tick;
 use shared::terrain::{PIECE_SIZE, Plan, Terrain, TerrainChannel, TerrainPiece, pack_world};
 use shared::inventory_net::Outfit;
 use shared::needs::Stamina;
@@ -41,7 +44,7 @@ use shared::{Facing, PRIVATE_KEY, PROTOCOL_ID, Player, SimPosition};
 
 /// Как часто сервер рассылает состояние мира клиентам.
 const SEND_INTERVAL: core::time::Duration = core::time::Duration::from_millis(50);
-/// Сколько кусков рельефа отправлять одному игроку за кадр.
+/// Сколько кусков рельефа отправлять одному игроку за тик.
 const PIECES_PER_FRAME: usize = 4;
 
 pub struct GameServerPlugin;
@@ -50,6 +53,7 @@ impl Plugin for GameServerPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(ReplicationMetadata::new(SEND_INTERVAL))
             .add_plugins((
+                zombie_damage::plugin,
                 inventory::InventoryPlugin,
                 needs::NeedsPlugin,
                 weapon::WeaponPlugin,
@@ -63,15 +67,16 @@ impl Plugin for GameServerPlugin {
             ))
             .add_observer(on_new_link)
             .add_observer(on_connected)
-            .add_systems(Update, (upload_terrain, spawn_car))
             .add_systems(
                 FixedUpdate,
-                vehicle::seat_requests.in_set(vehicle::VehicleSystems::Seats),
+                (
+                    vehicle::seat_requests.in_set(vehicle::VehicleSystems::Seats),
+                    spawn_car.in_set(Tick::Effects),
+                    upload_terrain.in_set(Tick::Send),
+                ),
             )
-            .init_resource::<zombie_net::ZombieSendClock>()
-            .init_resource::<zombie_net::ZombieKills>()
             .init_resource::<NextZombieId>()
-            .add_systems(Update, zombie_net::send_zombies.after(dev::DevSystems))
+            .add_plugins(zombie_net::plugin)
             .add_systems(Update, send_perf.run_if(resource_changed::<PerfReport>));
     }
 }
@@ -99,7 +104,7 @@ struct TerrainUpload {
     next: usize,
 }
 
-/// Шлёт рельеф кусками, по несколько за кадр, чтобы не забить канал.
+/// Шлёт рельеф кусками, по несколько за тик, чтобы не забить канал.
 fn upload_terrain(
     file: Option<Res<TerrainFile>>,
     mut uploads: Query<(Entity, &mut TerrainUpload, &mut MessageSender<TerrainPiece>)>,

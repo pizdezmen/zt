@@ -25,6 +25,7 @@
 
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
+use shared::tick::Tick;
 use bevy::utils::Parallel;
 use shared::injuries::{Dice, Injuries};
 use shared::needs::Needs;
@@ -68,11 +69,11 @@ impl Plugin for ZombieBrainPlugin {
             .init_resource::<zombie_nav::NavFields>()
             .init_resource::<zombie_nav::Chased>()
             .add_systems(
-            FixedUpdate,
-            (zombie_nav::build_fields, think, respawn_dead)
-                .chain()
-                .before(shared::simulate_characters),
-        );
+                FixedUpdate,
+                (zombie_nav::build_fields, think, respawn_dead)
+                    .chain()
+                    .in_set(Tick::Decide),
+            );
     }
 }
 

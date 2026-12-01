@@ -36,7 +36,8 @@ use worldgen::population::populate;
 
 use crate::changes::{Change, Thing, WorldChanges};
 use crate::zombie_brain::ZombieMind;
-use crate::zombie_net::ZombieKills;
+use crate::zombie_damage::ZombieKilled;
+use shared::tick::Tick;
 
 /// Ближе этого к игроку запись становится телом, м.
 pub const WAKE_RADIUS: f32 = 150.0;
@@ -55,18 +56,13 @@ pub struct PopulationPlugin;
 impl Plugin for PopulationPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
-            Update,
+            FixedUpdate,
             (build_population, record_kills, wake_and_sleep)
                 .chain()
-                .in_set(PopulationSystems)
-                .before(crate::zombie_net::send_zombies),
+                .in_set(Tick::Effects),
         );
     }
 }
-
-/// Записи построены, убитые записаны, кого надо, разбудили или усыпили.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub struct PopulationSystems;
 
 /// Зомби мира, пока он записью.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -179,8 +175,8 @@ impl Population {
         (self.cell_of.len(), self.awake.len())
     }
 
-    /// Пуля попала в зомби, который сейчас записью. `true`: убит (номер
-    /// надо положить в [`ZombieKills`], запись уберёт [`record_kills`]).
+    /// Урон зомби, который сейчас записью. `true`: убит (`zombie_damage`
+    /// сообщит [`ZombieKilled`], запись уберёт [`record_kills`]).
     pub fn wound(&mut self, id: u32, damage: f32) -> bool {
         let Some(cell) = self.cell_of.get(&id) else { return false };
         let Some(record) = self.cells.get_mut(cell).and_then(|rs| rs.iter_mut().find(|r| r.id == id)) else {
@@ -239,18 +235,17 @@ fn build_population(
     commands.insert_resource(pop);
 }
 
-/// Убитые зомби мира пропадают насовсем. Убитых пишет в [`ZombieKills`] тот,
-/// кто убил (пуля и всё остальное); список очищает рассылка позже, поэтому
-/// один номер может прийти сюда несколько раз.
+/// Убитые зомби мира пропадают насовсем (кто умер, решает `zombie_damage`).
 fn record_kills(
-    kills: Res<ZombieKills>,
+    mut kills: MessageReader<ZombieKilled>,
     population: Option<ResMut<Population>>,
     changes: Option<ResMut<WorldChanges>>,
 ) {
     let (Some(mut population), Some(mut changes)) = (population, changes) else {
+        kills.clear();
         return;
     };
-    for &id in kills.0.iter().filter(|&&id| id >= RESIDENT_ID_BASE) {
+    for id in kills.read().map(|k| k.id).filter(|&id| id >= RESIDENT_ID_BASE) {
         population.kill(id, &mut changes);
     }
 }
@@ -260,7 +255,6 @@ fn wake_and_sleep(
     time: Res<Time>,
     mut since: Local<core::time::Duration>,
     population: Option<ResMut<Population>>,
-    kills: Res<ZombieKills>,
     players: Query<(&SimPosition, Option<&Seated>), With<Player>>,
     vehicles: Query<(&Vehicle, &VehicleState)>,
     residents: Query<(Entity, &ZombieBody, &SimPosition, &Facing, &Health, &Resident)>,
@@ -279,7 +273,8 @@ fn wake_and_sleep(
 
     // Далеко от всех: снова запись.
     for (entity, body, feet, facing, health, resident) in &residents {
-        if kills.0.contains(&body.id) {
+        // Убит на этом тике (тело ещё не убрано): уже не запись.
+        if !population.awake.contains_key(&body.id) {
             continue;
         }
         let near = places.iter().any(|p| p.distance_squared(feet.0.xz()) <= SLEEP_RADIUS * SLEEP_RADIUS);
