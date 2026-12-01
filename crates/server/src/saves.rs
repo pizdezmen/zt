@@ -28,7 +28,7 @@ use shared::needs::{NEEDS_MAX, Needs};
 use shared::player_health::PlayerHealth;
 use shared::seat::Seated;
 use shared::terrain::Terrain;
-use shared::vehicle::{self, Untouched, Vehicle, VehicleKind, VehicleState, VehicleWear};
+use shared::vehicle::{self, Vehicle, VehicleKind, VehicleState, VehicleWear};
 use shared::{Facing, Player, SimPosition};
 
 use crate::changes::WorldChanges;
@@ -106,7 +106,7 @@ fn save_everything(
     changes: Option<ResMut<WorldChanges>>,
     players: Query<PlayerToSave, With<Player>>,
     vehicles: Query<(&Vehicle, &VehicleState)>,
-    parked: Query<(&Vehicle, &VehicleState, Option<&VehicleWear>), Without<Untouched>>,
+    parked: Query<(&Vehicle, &VehicleState, Option<&VehicleWear>), Without<crate::world_cars::WorldCar>>,
     spatial: SpatialQuery,
     terrain: Option<Res<Terrain>>,
 ) {

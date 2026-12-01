@@ -77,7 +77,7 @@ fn start_sync(trigger: On<Add<lightyear::connection::client::Connected>>, client
 }
 
 fn remember_kills(mut killed: MessageReader<ZombieKilled>, mut pending: ResMut<PendingKills>) {
-    pending.0.extend(killed.read().map(|k| k.id));
+    pending.0.extend(killed.read().map(|k| k.id.0));
 }
 
 /// Номер рассылки и время до следующей.
@@ -132,7 +132,7 @@ fn send_zombies(
         .iter()
         .map(|(body, position, facing, state, mind)| {
             (
-                body.id,
+                body.id.0,
                 ZombieState::from_body(position.0, facing.0, state, body.variant)
                     .with_attack(mind.is_some_and(ZombieMind::attacking)),
                 position.0,
@@ -209,7 +209,7 @@ fn send_zombies(
                     for r in population.in_cell(home + IVec2::new(dx, dz)) {
                         let distance = r.feet.xz().distance(center.xz());
                         if distance <= ZOMBIE_VIEW_DISTANCE {
-                            see(r.id, r.state, distance);
+                            see(r.id.0, r.state, distance);
                         }
                     }
                 }

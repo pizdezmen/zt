@@ -604,7 +604,7 @@ mod tests {
             .spawn((Player, SimPosition(inside), PlayerHealth::default()))
             .id();
         app.world_mut().spawn((
-            ZombieBody { id: 1, variant: 0 },
+            ZombieBody { id: shared::zombie::ZombieId(1), variant: 0 },
             SimPosition(Vec3::new(outside.x, y, outside.y)),
             // Заметил игрока раньше: теперь не видит, но помнит.
             crate::zombie_brain::ZombieMind::chasing(player),

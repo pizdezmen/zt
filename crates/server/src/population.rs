@@ -29,13 +29,12 @@ use bevy::prelude::*;
 use shared::seat::Seated;
 use shared::terrain::{Plan, Terrain, WorldPlan};
 use shared::vehicle::{Vehicle, VehicleState, occupant_place};
-use shared::zombie::{self, Health, ZOMBIE_HEALTH, ZombieBody};
+use shared::zombie::{self, Health, ZOMBIE_HEALTH, ZombieBody, ZombieId};
 use shared::zombie_net::ZombieState;
 use shared::{Facing, MotionState, Player, Rest, SimPosition};
 use worldgen::population::populate;
 
 use crate::changes::{Change, Thing, WorldChanges};
-use crate::zombie_brain::ZombieMind;
 use crate::zombie_damage::{DamageZombie, ZombieKilled};
 use shared::tick::Tick;
 
@@ -71,7 +70,7 @@ impl Plugin for PopulationPlugin {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Record {
     /// Номер ([`ZombieBody::id`]).
-    pub id: u32,
+    pub id: ZombieId,
     /// Где стоял при создании мира: по этому месту хранится, что он убит.
     pub home: Vec2,
     pub feet: Vec3,
@@ -83,7 +82,7 @@ pub struct Record {
 }
 
 impl Record {
-    fn new(id: u32, home: Vec2, feet: Vec3, yaw: f32, variant: u8, health: f32) -> Self {
+    fn new(id: ZombieId, home: Vec2, feet: Vec3, yaw: f32, variant: u8, health: f32) -> Self {
         let state = ZombieState::from_body(feet, zombie::facing_of(yaw), &MotionState::default(), variant);
         Self {
             id,
@@ -109,9 +108,9 @@ pub struct Population {
     plan: Arc<WorldPlan>,
     cells: HashMap<IVec2, Vec<Record>>,
     /// В какой клетке лежит запись.
-    cell_of: HashMap<u32, IVec2>,
+    cell_of: HashMap<ZombieId, IVec2>,
     /// Кто сейчас телом: номер → где стоял при создании мира.
-    awake: HashMap<u32, Vec2>,
+    awake: HashMap<ZombieId, Vec2>,
     /// Сколько всего было при создании мира и сколько убито.
     pub generated: u32,
     pub killed: u32,
@@ -135,7 +134,7 @@ impl Population {
         };
         for r in all {
             let home = Vec2::new(r.x, r.z);
-            let id = RESIDENT_ID_BASE + r.id;
+            let id = ZombieId(RESIDENT_ID_BASE + r.id);
             if changes.get(home, &thing(id)) == Some(&Change::Gone) {
                 pop.killed += 1;
                 continue;
@@ -151,7 +150,7 @@ impl Population {
         self.cells.entry(cell).or_default().push(record);
     }
 
-    fn take(&mut self, id: u32) -> Option<Record> {
+    fn take(&mut self, id: ZombieId) -> Option<Record> {
         let cell = self.cell_of.remove(&id)?;
         let records = self.cells.get_mut(&cell)?;
         let i = records.iter().position(|r| r.id == id)?;
@@ -163,7 +162,7 @@ impl Population {
     }
 
     /// Запись зомби (если он сейчас записью).
-    pub fn record(&self, id: u32) -> Option<&Record> {
+    pub fn record(&self, id: ZombieId) -> Option<&Record> {
         let cell = self.cell_of.get(&id)?;
         self.cells.get(cell)?.iter().find(|r| r.id == id)
     }
@@ -180,7 +179,7 @@ impl Population {
 
     /// Урон зомби, который сейчас записью. `true`: убит (запись уберёт
     /// [`record_kills`]).
-    pub fn wound(&mut self, id: u32, damage: f32) -> bool {
+    pub fn wound(&mut self, id: ZombieId, damage: f32) -> bool {
         let Some(cell) = self.cell_of.get(&id) else { return false };
         let Some(record) = self.cells.get_mut(cell).and_then(|rs| rs.iter_mut().find(|r| r.id == id)) else {
             return false;
@@ -190,7 +189,7 @@ impl Population {
     }
 
     /// Зомби убит: убрать насовсем и записать в изменения мира.
-    fn kill(&mut self, id: u32, changes: &mut WorldChanges) {
+    fn kill(&mut self, id: ZombieId, changes: &mut WorldChanges) {
         let home = match self.awake.remove(&id) {
             Some(home) => home,
             None => match self.take(id) {
@@ -204,8 +203,8 @@ impl Population {
 }
 
 /// Под каким номером зомби лежит в изменениях мира.
-fn thing(id: u32) -> Thing {
-    Thing::Zombie((id - RESIDENT_ID_BASE) as u64)
+fn thing(id: ZombieId) -> Thing {
+    Thing::Zombie((id.0 - RESIDENT_ID_BASE) as u64)
 }
 
 /// Мир загружен (или сменился): расставить зомби мира записями.
@@ -269,7 +268,7 @@ fn record_kills(
         kills.clear();
         return;
     };
-    for id in kills.read().map(|k| k.id).filter(|&id| id >= RESIDENT_ID_BASE) {
+    for id in kills.read().map(|k| k.id).filter(|&id| id.0 >= RESIDENT_ID_BASE) {
         population.kill(id, &mut changes);
     }
 }
@@ -344,20 +343,13 @@ fn wake_and_sleep(
         population.cell_of.remove(&r.id);
         population.awake.insert(r.id, r.home);
         commands.spawn((
-            Name::new("Zombie"),
-            ZombieBody {
-                id: r.id,
-                variant: r.variant,
-            },
+            zombie::zombie_body(r.id, r.variant, r.feet, zombie::facing_of(r.yaw)),
             Resident { home: r.home },
-            SimPosition(r.feet),
-            Facing(zombie::facing_of(r.yaw)),
             Health(r.health),
             Rest {
                 asleep: true,
                 fresh: false,
             },
-            ZombieMind::default(),
         ));
     }
 }

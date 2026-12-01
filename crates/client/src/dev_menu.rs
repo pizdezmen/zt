@@ -282,7 +282,7 @@ fn rebuild(
 
                 section(panel, font, "Машины", |list| {
                     for kind in VehicleKind::ALL {
-                        button(list, font, kind.spec().name, DevButton::Vehicle(kind), false);
+                        button(list, font, &kind.spec().name, DevButton::Vehicle(kind), false);
                     }
                 });
 

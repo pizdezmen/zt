@@ -23,8 +23,8 @@ shared/src/vehicle/kinds.rs). Без списка видов собираютс�
 Координаты как у машины в игре: вперёд -Z, влево -X, вверх +Y, метры.
 Начало координат машины в центре коробки кузова, которой машина сталкивается.
 
-В конце скрипт печатает размеры каждого вида (кусок кода для
-shared/src/vehicle/kinds.rs: коробка кузова, колёса, руль). Поменял модель
+В конце скрипт печатает размеры каждого вида (числа для
+assets/vehicles.ron: коробка кузова, колёса, руль). Поменял модель
 или вид: перенеси эти числа, иначе колёса и люди окажутся не на своих местах.
 
 Ассеты Synty в открытый репозиторий не кладём: glb собираются только локально.
@@ -254,7 +254,7 @@ def main():
     models = {k: ROOT + f"Models/{KINDS[k][0]}.fbx" for k in kinds}
     files = extract(find_package(src), list(models.values()) + [TEXTURE], tmp)
     report = [build(k, files[models[k]], files[TEXTURE], out_dir) for k in kinds]
-    print("\nРазмеры для shared/src/vehicle/kinds.rs:")
+    print("\nРазмеры для assets/vehicles.ron:")
     print("\n".join(report))
     print(f"Готово: {len(kinds)} машин в {out_dir}")
 

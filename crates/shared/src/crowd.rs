@@ -284,7 +284,7 @@ mod tests {
     fn zombie(app: &mut App, x: f32, z: f32) -> Entity {
         let p = ground(app, x, z);
         app.world_mut()
-            .spawn((ZombieBody { id: 0, variant: 0 }, SimPosition(p)))
+            .spawn((ZombieBody { id: crate::zombie::ZombieId(0), variant: 0 }, SimPosition(p)))
             .id()
     }
 

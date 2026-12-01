@@ -22,7 +22,8 @@ use lightyear::prelude::*;
 use shared::seat::Seated;
 use shared::tick::Tick;
 use shared::terrain::{BuiltFor, Plan, Terrain, TerrainData};
-use shared::vehicle::{Untouched, Vehicle, VehicleKind, VehicleState};
+use shared::stream::LoadsWorld;
+use shared::vehicle::{Vehicle, VehicleKind, VehicleState};
 use shared::{Player, SimPosition};
 use worldgen::building::{Edge, CELL};
 use worldgen::plan::{PlanHouse, RoadKind, WorldPlan};
@@ -494,6 +495,8 @@ impl Rng {
 // ------------------------------------------------------------ в игре
 
 /// Машина мира, которую ещё никто не трогал: появляется и убирается сама.
+/// Мир вокруг себя не грузит (их много, а стоят они там, где игроки и так
+/// рядом); тронули: метка снимается, машина грузит мир как обычная.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct WorldCar {
     pub id: u64,
@@ -524,8 +527,19 @@ pub struct WorldCarsPlugin;
 impl Plugin for WorldCarsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<WorldCars>()
+            .add_observer(quiet_world_car)
+            .add_observer(touched_world_car)
             .add_systems(FixedUpdate, (claim_touched, stream_world_cars).chain().in_set(Tick::Effects));
     }
+}
+
+fn quiet_world_car(trigger: On<Add<WorldCar>>, mut commands: Commands) {
+    commands.entity(trigger.entity).remove::<LoadsWorld>();
+}
+
+fn touched_world_car(trigger: On<Remove<WorldCar>>, mut commands: Commands) {
+    // Машину могут и убрать совсем, тогда ставить некуда.
+    commands.entity(trigger.entity).try_insert(LoadsWorld);
 }
 
 /// Машину тронули (в неё сели или её сдвинули): теперь она обычная машина,
@@ -547,7 +561,7 @@ fn claim_touched(
             changes.set(car.at, Thing::ParkedCar(car.id), Change::Gone);
         }
         world_cars.live.remove(&car.id);
-        commands.entity(entity).remove::<(WorldCar, Untouched)>();
+        commands.entity(entity).remove::<WorldCar>();
     }
 }
 
@@ -665,7 +679,6 @@ fn stream_world_cars(
                             id: spot.id,
                             at: spot.at,
                         },
-                        Untouched,
                     ));
                     wc.live.insert(spot.id, entity);
                 }
