@@ -75,6 +75,8 @@ fn client_app_on(port: u16) -> App {
         .add_plugins(SharedPlugin)
         .init_resource::<TestInput>()
         .init_resource::<ServerPerf>()
+        .init_resource::<MyInventory>()
+        .add_systems(PreUpdate, receive_inventory.after(MessageSystems::Receive))
         .add_systems(
             PreUpdate,
             (|mut q: Query<&mut MessageReceiver<PerfReport>>, mut got: ResMut<ServerPerf>| {
@@ -609,7 +611,7 @@ struct Rollbacks {
 /// Машина при пинге: клиент рулит (газ, повороты, тормоз) при задержке
 /// пакетов от сервера 60 ± 15 мс, а сервер считает машину чуть иначе, чем
 /// клиент (миллиметры). Такие расхождения не стоят пересчёта
-/// (`shared::protocol::vehicle_needs_rollback`): откатов почти нет, а
+/// (`shared::vehicle::vehicle_needs_rollback`): откатов почти нет, а
 /// предсказание не уходит от сервера. Печатает, сколько было откатов, для
 /// замера.
 #[test]
@@ -717,7 +719,22 @@ const INVENTORY_PORT: u16 = 5920;
 
 /// Свой инвентарь клиента (то, что прислал сервер).
 fn my_inventory(client: &App) -> Option<inventory::Inventory> {
-    client.world().resource::<inventory_net::MyInventory>().0.clone()
+    client.world().resource::<MyInventory>().0.clone()
+}
+
+/// Свой инвентарь у пробного клиента (у игры такой же в `client::inventory`).
+#[derive(Resource, Default)]
+struct MyInventory(Option<inventory::Inventory>);
+
+fn receive_inventory(
+    mut receivers: Query<&mut MessageReceiver<inventory_net::InventorySync>>,
+    mut mine: ResMut<MyInventory>,
+) {
+    for mut receiver in &mut receivers {
+        for inventory_net::InventorySync(inv) in receiver.receive() {
+            mine.0 = Some(inv);
+        }
+    }
 }
 
 fn server_inventory(server: &mut App) -> inventory::Inventory {

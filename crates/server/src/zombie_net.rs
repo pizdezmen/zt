@@ -59,6 +59,7 @@ struct PendingKills(Vec<u32>);
 pub fn plugin(app: &mut App) {
     app.init_resource::<ZombieSendClock>()
         .init_resource::<PendingKills>()
+        .add_observer(start_sync)
         .add_systems(
             FixedUpdate,
             (
@@ -66,6 +67,13 @@ pub fn plugin(app: &mut App) {
                 send_zombies.in_set(Tick::Send),
             ),
         );
+}
+
+/// Подключился игрок: с этого момента ему шлются зомби.
+fn start_sync(trigger: On<Add<lightyear::connection::client::Connected>>, clients: Query<(), With<ClientOf>>, mut commands: Commands) {
+    if clients.contains(trigger.entity) {
+        commands.entity(trigger.entity).insert(ZombieSync::default());
+    }
 }
 
 fn remember_kills(mut killed: MessageReader<ZombieKilled>, mut pending: ResMut<PendingKills>) {

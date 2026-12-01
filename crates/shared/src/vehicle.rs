@@ -213,6 +213,35 @@ pub enum VehicleSystems {
     Drive,
 }
 
+/// Машины по сети: у водителя предсказываются, у остальных
+/// интерполируются. Кто где сидит, решает сервер.
+pub fn register(app: &mut App) {
+    use lightyear::prelude::*;
+    app.component::<Vehicle>().replicate();
+    app.component::<VehicleWear>().replicate();
+    app.component::<VehicleState>()
+        .replicate()
+        .predict()
+        .with_rollback_condition(vehicle_needs_rollback)
+        .custom_correction()
+        .add_linear_interpolation();
+}
+
+/// Машина у водителя расходится с сервером заметно: нужен откат.
+pub fn vehicle_needs_rollback(server: &VehicleState, predicted: &VehicleState) -> bool {
+    server.asleep != predicted.asleep
+        || server.position.distance_squared(predicted.position) > crate::protocol::POSITION_TOLERANCE.powi(2)
+        || server.rotation.angle_between(predicted.rotation) > crate::protocol::ANGLE_TOLERANCE
+        || server.linear.distance_squared(predicted.linear) > crate::protocol::SPEED_TOLERANCE.powi(2)
+        || server.angular.distance_squared(predicted.angular) > crate::protocol::SPEED_TOLERANCE.powi(2)
+        || (server.steer - predicted.steer).abs() > crate::protocol::ANGLE_TOLERANCE
+        || server
+            .suspension
+            .iter()
+            .zip(predicted.suspension)
+            .any(|(a, b)| (a - b).abs() > crate::protocol::POSITION_TOLERANCE)
+}
+
 pub struct VehiclePlugin;
 
 impl Plugin for VehiclePlugin {

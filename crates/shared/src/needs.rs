@@ -208,10 +208,6 @@ pub struct NeedsStatus {
     pub water: u8,
 }
 
-/// Свои сытость и вода у клиента: последнее, что прислал сервер.
-#[derive(Resource, Default, Debug)]
-pub struct MyNeeds(pub Option<NeedsStatus>);
-
 pub fn register(app: &mut App) {
     // Клиент шлёт её по каналу инвентаря: по порядку с перекладываниями,
     // и вещь будет та, что сейчас в руках.
@@ -221,18 +217,6 @@ pub fn register(app: &mut App) {
         .add_direction(NetworkDirection::ServerToClient);
     app.component::<Stamina>().replicate().predict();
     app.component::<Injuries>().replicate().predict();
-}
-
-/// Клиент: запоминает присланное сервером.
-pub fn receive_status(
-    mut receivers: Query<&mut MessageReceiver<NeedsStatus>, With<Client>>,
-    mut mine: ResMut<MyNeeds>,
-) {
-    for mut receiver in &mut receivers {
-        for status in receiver.receive() {
-            mine.0 = Some(status);
-        }
-    }
 }
 
 #[cfg(test)]

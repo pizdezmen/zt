@@ -69,9 +69,9 @@ fn read_input(
         With<LocalPlayer>,
     >,
     (mine, catalog, needs, container_target): (
-        Res<shared::inventory_net::MyInventory>,
+        Res<crate::inventory::MyInventory>,
         Res<shared::inventory::ItemCatalog>,
-        Res<shared::needs::MyNeeds>,
+        Res<crate::vitals::MyNeeds>,
         Res<crate::loot::ContainerTarget>,
     ),
     mut local: ResMut<LocalInput>,

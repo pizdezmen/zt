@@ -8,7 +8,7 @@
 
 use bevy::prelude::*;
 use shared::inventory::{HOTBAR_SLOTS, Inventory, ItemCatalog};
-use shared::inventory_net::MyInventory;
+use super::MyInventory;
 
 use crate::focus::Focus;
 use crate::item_icons::ItemIcons;

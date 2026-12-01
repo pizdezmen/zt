@@ -133,6 +133,18 @@ impl PerfReport {
 /// Канал для отчёта сервера: без гарантии доставки, следующий придёт через секунду.
 pub struct PerfChannel;
 
+/// Замеры сервера по сети: раз в секунду всем игрокам.
+pub fn register(app: &mut App) {
+    use lightyear::prelude::*;
+    app.add_channel::<PerfChannel>(ChannelSettings {
+        mode: ChannelMode::UnorderedUnreliable,
+        ..default()
+    })
+    .add_direction(NetworkDirection::ServerToClient);
+    app.register_message::<PerfReport>()
+        .add_direction(NetworkDirection::ServerToClient);
+}
+
 pub struct PerfPlugin;
 
 impl Plugin for PerfPlugin {

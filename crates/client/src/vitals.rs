@@ -13,9 +13,11 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use lightyear::prelude::*;
 use shared::inventory::{ItemCatalog, ItemDef};
-use shared::inventory_net::{InventoryChannel, MyInventory};
+use crate::inventory::MyInventory;
+use lightyear::prelude::{Client, MessageReceiver, MessageSystems};
+use shared::inventory_net::InventoryChannel;
 use shared::injuries::{Injuries, Injury};
-use shared::needs::{Consume, MyNeeds, NEEDS_MAX, Needs, STAMINA_MAX, Stamina, consumable, worth_using};
+use shared::needs::{Consume, NEEDS_MAX, NeedsStatus, Needs, STAMINA_MAX, Stamina, consumable, worth_using};
 use shared::player_health::PlayerHealth;
 
 use crate::focus::Focus;
@@ -45,9 +47,27 @@ const ICON: f32 = 20.0;
 
 pub struct VitalsPlugin;
 
+/// Свои сытость и вода: последнее, что прислал сервер.
+#[derive(Resource, Default, Debug)]
+pub struct MyNeeds(pub Option<NeedsStatus>);
+
+/// Запомнить присланное сервером.
+fn receive_needs(
+    mut receivers: Query<&mut MessageReceiver<NeedsStatus>, With<Client>>,
+    mut mine: ResMut<MyNeeds>,
+) {
+    for mut receiver in &mut receivers {
+        for status in receiver.receive() {
+            mine.0 = Some(status);
+        }
+    }
+}
+
 impl Plugin for VitalsPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<VitalIcons>()
+        app.init_resource::<MyNeeds>()
+            .add_systems(PreUpdate, receive_needs.after(MessageSystems::Receive))
+            .init_resource::<VitalIcons>()
             .add_systems(Startup, spawn_panel)
             .add_systems(Update, (send_consume, show_panel, update_bars, update_chips));
     }

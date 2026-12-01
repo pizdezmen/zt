@@ -144,6 +144,26 @@ pub const PIECE_SIZE: usize = 16 * 1024;
 /// Канал для рельефа: надёжный, по порядку.
 pub struct TerrainChannel;
 
+/// Рельеф по сети: сервер шлёт его кусками подключившемуся игроку.
+pub fn register(app: &mut App) {
+    use lightyear::prelude::*;
+    app.add_channel::<TerrainChannel>(ChannelSettings {
+        mode: ChannelMode::OrderedReliable(ReliableSettings::default()),
+        ..default()
+    })
+    .add_direction(NetworkDirection::ServerToClient);
+    app.register_message::<TerrainPiece>()
+        .add_direction(NetworkDirection::ServerToClient);
+}
+
+/// Приём рельефа у клиента (на сервере сообщений нет, ничего не делает).
+pub fn plugin(app: &mut App) {
+    app.init_resource::<TerrainDownload>().add_systems(
+        PreUpdate,
+        receive_terrain.after(lightyear::prelude::MessageSystems::Receive),
+    );
+}
+
 /// Куски, которые клиент уже получил.
 #[derive(Resource, Default)]
 pub struct TerrainDownload {
@@ -152,7 +172,7 @@ pub struct TerrainDownload {
 
 /// Собирает куски рельефа, пришедшие с сервера. Когда пришли все, создаёт
 /// ресурс [`Terrain`]. На сервере сообщений нет, система ничего не делает.
-pub fn receive_terrain(
+fn receive_terrain(
     mut receivers: Query<&mut lightyear::prelude::MessageReceiver<TerrainPiece>>,
     mut download: ResMut<TerrainDownload>,
     mut commands: Commands,

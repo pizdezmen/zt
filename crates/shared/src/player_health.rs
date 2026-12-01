@@ -11,6 +11,12 @@
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+/// Здоровье игрока по сети: меняет только сервер.
+pub fn register(app: &mut App) {
+    use lightyear::prelude::*;
+    app.component::<PlayerHealth>().replicate();
+}
+
 /// Здоровье игрока целиком.
 pub const PLAYER_HEALTH: f32 = 100.0;
 

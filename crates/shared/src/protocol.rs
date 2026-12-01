@@ -1,4 +1,6 @@
-//! Что ходит по сети: ввод игрока, компоненты персонажа, машины, рельеф, зомби и замеры сервера.
+//! Что ходит по сети: ввод игрока и компоненты персонажа (ядро). Своё по
+//! сети механики регистрируют сами (`register` в своём модуле), здесь они
+//! только подключаются по порядку.
 //!
 //! Ввод идёт с клиента на сервер. Компоненты идут с сервера на клиенты:
 //! свой персонаж у клиента предсказывается (считается сразу и сверяется с
@@ -9,10 +11,6 @@ use bevy::prelude::*;
 use lightyear::prelude::input::native::InputPlugin;
 use lightyear::prelude::*;
 
-use crate::perf::{PerfChannel, PerfReport};
-use crate::terrain::{TerrainChannel, TerrainPiece};
-use crate::seat::Seated;
-use crate::vehicle::{Vehicle, VehicleState};
 use crate::{Facing, HandledPresses, MotionState, Player, PlayerInput, SimPosition, Velocity};
 
 pub struct ProtocolPlugin;
@@ -21,23 +19,11 @@ impl Plugin for ProtocolPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(InputPlugin::<PlayerInput>::default());
 
-        // Рельеф: сервер шлёт его кусками подключившемуся игроку.
-        app.add_channel::<TerrainChannel>(ChannelSettings {
-            mode: ChannelMode::OrderedReliable(ReliableSettings::default()),
-            ..default()
-        })
-        .add_direction(NetworkDirection::ServerToClient);
-        app.register_message::<TerrainPiece>()
-            .add_direction(NetworkDirection::ServerToClient);
-
-        // Замеры сервера: раз в секунду всем игрокам (см. `perf`).
-        app.add_channel::<PerfChannel>(ChannelSettings {
-            mode: ChannelMode::UnorderedUnreliable,
-            ..default()
-        })
-        .add_direction(NetworkDirection::ServerToClient);
-        app.register_message::<PerfReport>()
-            .add_direction(NetworkDirection::ServerToClient);
+        // Порядок регистраций = номера в сети: у клиента и сервера один и
+        // тот же, потому что это один и тот же код. Поменял порядок: поднять
+        // `PROTOCOL_ID`.
+        crate::terrain::register(app);
+        crate::perf::register(app);
 
         // Зомби для нагрузочной проверки (см. `zombie`).
         crate::zombie_net::register(app);
@@ -58,19 +44,9 @@ impl Plugin for ProtocolPlugin {
         crate::dev::register(app);
 
         app.component::<Player>().replicate();
-        // Машины (см. `vehicle`): у водителя предсказываются, у остальных
-        // интерполируются. Кто где сидит, решает сервер.
-        app.component::<Vehicle>().replicate();
-        app.component::<crate::vehicle::VehicleWear>().replicate();
-        app.component::<VehicleState>()
-            .replicate()
-            .predict()
-            .with_rollback_condition(vehicle_needs_rollback)
-            .custom_correction()
-            .add_linear_interpolation();
-        app.component::<Seated>().replicate();
-        // Здоровье игрока: меняет только сервер (см. `player_health`).
-        app.component::<crate::player_health::PlayerHealth>().replicate();
+        crate::vehicle::register(app);
+        crate::seat::register(app);
+        crate::player_health::register(app);
         app.component::<SimPosition>()
             .replicate()
             .predict()
@@ -104,21 +80,6 @@ pub const POSITION_TOLERANCE: f32 = 0.02;
 pub const ANGLE_TOLERANCE: f32 = 0.01;
 /// Расхождение скорости, м/с (и вращения, рад/с).
 pub const SPEED_TOLERANCE: f32 = 0.05;
-
-/// Машина у водителя расходится с сервером заметно: нужен откат.
-pub fn vehicle_needs_rollback(server: &VehicleState, predicted: &VehicleState) -> bool {
-    server.asleep != predicted.asleep
-        || server.position.distance_squared(predicted.position) > POSITION_TOLERANCE.powi(2)
-        || server.rotation.angle_between(predicted.rotation) > ANGLE_TOLERANCE
-        || server.linear.distance_squared(predicted.linear) > SPEED_TOLERANCE.powi(2)
-        || server.angular.distance_squared(predicted.angular) > SPEED_TOLERANCE.powi(2)
-        || (server.steer - predicted.steer).abs() > ANGLE_TOLERANCE
-        || server
-            .suspension
-            .iter()
-            .zip(predicted.suspension)
-            .any(|(a, b)| (a - b).abs() > POSITION_TOLERANCE)
-}
 
 impl Ease for SimPosition {
     fn interpolating_curve_unbounded(start: Self, end: Self) -> impl Curve<Self> {

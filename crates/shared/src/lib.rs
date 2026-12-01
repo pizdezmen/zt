@@ -140,21 +140,8 @@ impl Plugin for SharedPlugin {
             physics::WorldPhysicsPlugin,
             perf::PerfPlugin,
             vehicle::VehiclePlugin,
-        ))
-            .init_resource::<terrain::TerrainDownload>()
-            .init_resource::<inventory::ItemCatalog>()
-            .init_resource::<inventory_net::MyInventory>()
-            .init_resource::<weapon::MyWeaponStatus>()
-            .init_resource::<needs::MyNeeds>()
-            .add_systems(
-                PreUpdate,
-                (
-                    terrain::receive_terrain,
-                    inventory_net::receive_inventory,
-                    weapon::receive_status,
-                    needs::receive_status,
-                )
-                    .after(lightyear::prelude::MessageSystems::Receive),
-            );
+            terrain::plugin,
+            inventory::plugin,
+        ));
     }
 }

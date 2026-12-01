@@ -25,7 +25,8 @@ use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 use lightyear::prelude::{Client, MessageSender};
 use shared::inventory::{Container, EquipSlot, Inventory, ItemStack, Section, SlotRef};
-use shared::inventory_net::{InventoryChannel, InventoryRequest, MyInventory};
+use lightyear::prelude::{MessageReceiver, MessageSystems};
+use shared::inventory_net::{InventoryChannel, InventoryRequest, InventorySync};
 
 use crate::focus::{Focus, Panel};
 use crate::settings::{Control, Settings};
@@ -40,9 +41,28 @@ struct SlotNode(SlotRef);
 
 pub struct InventoryUiPlugin;
 
+/// Свой инвентарь у клиента: последнее, что прислал сервер.
+/// `None`, пока сервер ничего не прислал.
+#[derive(Resource, Default, Debug)]
+pub struct MyInventory(pub Option<Inventory>);
+
+/// Запомнить свой инвентарь, присланный сервером.
+fn receive_inventory(
+    mut receivers: Query<&mut MessageReceiver<InventorySync>, With<Client>>,
+    mut mine: ResMut<MyInventory>,
+) {
+    for mut receiver in &mut receivers {
+        for InventorySync(inv) in receiver.receive() {
+            mine.0 = Some(inv);
+        }
+    }
+}
+
 impl Plugin for InventoryUiPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Drag>()
+        app.init_resource::<MyInventory>()
+            .add_systems(PreUpdate, receive_inventory.after(MessageSystems::Receive))
+            .init_resource::<Drag>()
             .add_systems(Startup, screen::spawn_hover_name)
             .add_systems(
                 Update,
