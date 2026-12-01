@@ -8,6 +8,10 @@ name = "dedicated"
 path = "src/main.rs"
 
 # Без графики: выделенный сервер запускается без окна.
+[features]
+# Замеры для профайлера Tracy: `--features tracy` (см. docs/profiling.md).
+tracy = ["bevy/trace_tracy"]
+
 [dependencies]
 shared = { path = "../shared" }
 worldgen = { path = "../worldgen" }

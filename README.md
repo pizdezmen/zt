@@ -118,6 +118,8 @@ IK ног (`crates/client/src/foot_ik.rs`): после анимации кажд
 
 Клавиши меняются в настройках, на вкладке «Управление» (у каждого действия две клавиши).
 
+Замеры в профайлере Tracy (`--features tracy`) и схема порядка систем (`--dump-schedules`): [docs/profiling.md](docs/profiling.md).
+
 ## Шрифт
 
 Меню использует Noto Sans (`assets/fonts`), лицензия SIL Open Font License, текст в `assets/fonts/OFL.txt`.

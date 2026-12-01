@@ -11,6 +11,10 @@
 //! - `--connect-steam 76561198000000000` — подключиться к другу через Steam;
 //! - `--new-world имя --size 4096 --seed 123` — создать мир и играть;
 //! - `--world имя` — играть в готовый мир.
+//!
+//! Для разработчика: `--dump-schedules` пишет схему порядка систем и выходит
+//! (см. [`schedule_dump`]); `--features tracy` включает замеры для Tracy
+//! (см. docs/profiling.md).
 
 mod animation;
 mod camera;
@@ -31,6 +35,7 @@ mod minimap;
 mod net;
 mod perf_overlay;
 mod player;
+mod schedule_dump;
 mod settings;
 mod sound;
 mod steam;
@@ -126,6 +131,10 @@ fn main() {
     app.add_plugins(health_bar::HealthBarPlugin);
     app.add_plugins(vehicle_panel::VehiclePanelPlugin);
 
+    if let Some(dir) = schedule_dump::requested() {
+        schedule_dump::write(&mut app, &dir);
+        return;
+    }
     if let Some(mode) = start {
         app.add_systems(Startup, move |mut commands: Commands| {
             commands.queue(net::StartGame(mode.clone()));
