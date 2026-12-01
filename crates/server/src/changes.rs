@@ -24,7 +24,7 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 use shared::inventory::Container;
 
-use crate::saves::{read_ron, write_ron};
+use crate::ron_file::{read_ron, write_ron};
 
 /// Сторона куска изменений, м (8×8 кусков земли по 64 м).
 pub const REGION_SIZE: f32 = 512.0;

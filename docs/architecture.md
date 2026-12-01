@@ -76,6 +76,10 @@ client/src/weapon/   прицел, модели, эффекты, плагин cl
   кадрам): у хозяина своей игры кадры зависят от видеокарты.
 - Каждая система механики ставится в фазу: `.in_set(Tick::Effects)`.
   `.after/.before` только внутри одной механики.
+- Внутри `Tick::Move` шаг персонажей идёт частями `shared::MoveSet`:
+  `Prepare` (ядро сбрасывает ограничения) → `Limits` (механики пишут
+  `MoveLimits`) → `Step` (шаг движения) → `Apply` (механики читают
+  `MoveUsed`). Машины едут до `Prepare`.
 - Сообщения от игроков lightyear выбрасывает в конце кадра, а тиков в кадре
   бывает ноль. Поэтому сервер читает их не из `MessageReceiver`, а из
   `server::inbox::Inbox<M>` (подключить: `app.add_plugins(inbox::plugin::<M>)`).
@@ -143,11 +147,12 @@ client/src/weapon/   прицел, модели, эффекты, плагин cl
 1. Сделано (01.12.2026): фазы тика (правило 4), логика сервера в
    `FixedUpdate`, смерть зомби в одном месте (`server::zombie_damage`,
    события `DamageZombie` и `ZombieKilled`).
-2. Ядро без механик (правило 2): `movement.rs` перестаёт знать о
-   выносливости, травмах, воде и оружии; убрать круги модулей в `shared`
-   (movement↔crowd, physics↔vehicle, vehicle↔movement, inventory↔weapon,
-   needs↔inventory, zombie↔movement) и в `server` (zombie_brain↔zombie_nav,
-   changes↔saves↔world_cars).
+2. Сделано (01.12.2026): ядро без механик (правило 2). Движение не знает о
+   выносливости, травмах и оружии: механики заполняют `MoveLimits` в
+   `MoveSet::Limits` и читают `MoveUsed` в `MoveSet::Apply`. Слои физики в
+   `shared::layers`, вокруг чего грузить мир в `shared::stream` (метка
+   `LoadsWorld`), описание ствола в `shared::item_defs`, файлы RON сервера
+   в `server::ron_file`. Кругов модулей в `shared` и `server` нет.
 3. Плагины механик (правило 1): регистрации из `protocol.rs`, `SharedPlugin`,
    `GameServerPlugin` и `client/main.rs` переезжают в плагины механик;
    приёмники сообщений клиента и ресурсы `My*` из `shared` в `client`.

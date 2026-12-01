@@ -13,6 +13,7 @@ pub mod inventory;
 pub mod melee;
 pub mod needs;
 pub mod population;
+pub mod ron_file;
 pub mod saves;
 pub mod vehicle_wear;
 pub mod weapon;

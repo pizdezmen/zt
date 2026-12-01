@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 use bevy::prelude::*;
 
+pub mod action;
 pub mod crowd;
 pub mod dev;
 pub mod ground;
@@ -18,7 +19,9 @@ pub mod houses;
 pub mod injuries;
 pub mod input;
 pub mod inventory;
+pub mod item_defs;
 pub mod inventory_net;
+pub mod layers;
 pub mod loot;
 pub mod melee;
 pub mod movement;
@@ -30,6 +33,7 @@ pub mod player_health;
 pub mod protocol;
 pub mod seat;
 pub mod sound;
+pub mod stream;
 pub mod terrain;
 pub mod tick;
 pub mod vehicle;
@@ -127,6 +131,11 @@ impl Plugin for SharedPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((
             tick::plugin,
+            movement::plugin,
+            crowd::plugin,
+            needs::plugin,
+            injuries::plugin,
+            weapon::plugin,
             protocol::ProtocolPlugin,
             physics::WorldPhysicsPlugin,
             perf::PerfPlugin,
@@ -146,13 +155,6 @@ impl Plugin for SharedPlugin {
                     needs::receive_status,
                 )
                     .after(lightyear::prelude::MessageSystems::Receive),
-            )
-            .add_systems(
-                FixedUpdate,
-                (simulate_characters, crowd::push_bodies, weapon::update_aim_pose)
-                    .chain()
-                    .after(vehicle::VehicleSystems::Drive)
-                    .in_set(tick::Tick::Move),
             );
     }
 }
