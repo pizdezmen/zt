@@ -114,6 +114,11 @@ fn one() -> u16 {
     1
 }
 
+/// Список предметов из `assets/items.ron`.
+pub fn plugin(app: &mut App) {
+    app.init_resource::<ItemCatalog>();
+}
+
 /// Все предметы игры. Один и тот же у сервера и клиента.
 #[derive(Resource, Debug, Clone)]
 pub struct ItemCatalog {

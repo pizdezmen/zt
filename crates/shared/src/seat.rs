@@ -8,6 +8,12 @@
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+/// Кто где сидит, по сети (решает сервер).
+pub fn register(app: &mut App) {
+    use lightyear::prelude::*;
+    app.component::<Seated>().replicate();
+}
+
 /// Игрок сидит в машине `vehicle` на месте `seat` (0 = водитель).
 /// Пока сидит, сам не ходит и ни во что не упирается.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

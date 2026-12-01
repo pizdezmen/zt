@@ -48,11 +48,6 @@ pub struct ContainerSync(pub Option<(ContainerKey, Container)>);
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InventorySync(pub Inventory);
 
-/// Свой инвентарь у клиента: последнее, что прислал сервер.
-/// `None`, пока сервер ничего не прислал.
-#[derive(Resource, Default, Debug)]
-pub struct MyInventory(pub Option<Inventory>);
-
 /// Что на персонаже видно другим: надетые вещи и вещь в руках.
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Outfit {
@@ -87,18 +82,6 @@ pub fn register(app: &mut App) {
     app.register_message::<ContainerSync>()
         .add_direction(NetworkDirection::ServerToClient);
     app.component::<Outfit>().replicate();
-}
-
-/// Клиент: запоминает свой инвентарь, присланный сервером.
-pub fn receive_inventory(
-    mut receivers: Query<&mut MessageReceiver<InventorySync>, With<Client>>,
-    mut mine: ResMut<MyInventory>,
-) {
-    for mut receiver in &mut receivers {
-        for InventorySync(inv) in receiver.receive() {
-            mine.0 = Some(inv);
-        }
-    }
 }
 
 #[cfg(test)]

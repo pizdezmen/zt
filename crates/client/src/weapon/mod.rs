@@ -25,11 +25,13 @@ use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use lightyear::prelude::{Client, MessageReceiver, MessageSender};
 use shared::inventory::{ItemCatalog, ItemStack};
-use shared::inventory_net::{MyInventory, Outfit};
+use crate::inventory::MyInventory;
+use lightyear::prelude::MessageSystems;
+use shared::inventory_net::Outfit;
 use shared::seat::Seated;
 use shared::obstacle::Obstacles;
 use shared::weapon::{
-    AimPose, BULLET_MAX_TIME, Fire, GunDef, HitClaim, HitZone, MyWeaponStatus, Reload, ShotFired,
+    AimPose, BULLET_MAX_TIME, Fire, GunDef, HitClaim, HitZone, Reload, WeaponStatus, ShotFired,
     WeaponChannel, bullet_at, bullet_velocity, segment_hits_body, shot_newer,
 };
 use shared::zombie::{Rng, ZombieId};
@@ -79,9 +81,28 @@ const SLIDE_SECS: f32 = 0.09;
 
 pub struct WeaponPlugin;
 
+/// Своё последнее [`WeaponStatus`] (и в одиночной игре тоже приходит
+/// сообщением).
+#[derive(Resource, Default, Debug)]
+pub struct MyWeaponStatus(pub Option<WeaponStatus>);
+
+/// Запомнить присланное сервером.
+fn receive_status(
+    mut receivers: Query<&mut MessageReceiver<WeaponStatus>, With<Client>>,
+    mut mine: ResMut<MyWeaponStatus>,
+) {
+    for mut receiver in &mut receivers {
+        for status in receiver.receive() {
+            mine.0 = Some(status);
+        }
+    }
+}
+
 impl Plugin for WeaponPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<MyGun>()
+        app.init_resource::<MyWeaponStatus>()
+            .add_systems(PreUpdate, receive_status.after(MessageSystems::Receive))
+            .init_resource::<MyGun>()
             .init_resource::<Flights>()
             .add_systems(Startup, (setup_assets, spawn_ammo_text))
             .add_systems(

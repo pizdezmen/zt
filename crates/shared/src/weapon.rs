@@ -195,23 +195,6 @@ pub struct WeaponStatus {
     pub reload_left: f32,
 }
 
-/// Своё последнее [`WeaponStatus`] у клиента (и в одиночной игре тоже
-/// приходит сообщением).
-#[derive(Resource, Default, Debug)]
-pub struct MyWeaponStatus(pub Option<WeaponStatus>);
-
-/// Клиент: запоминает присланное сервером.
-pub fn receive_status(
-    mut receivers: Query<&mut MessageReceiver<WeaponStatus>, With<Client>>,
-    mut mine: ResMut<MyWeaponStatus>,
-) {
-    for mut receiver in &mut receivers {
-        for status in receiver.receive() {
-            mine.0 = Some(status);
-        }
-    }
-}
-
 /// Сервер остальным игрокам рядом: кто-то выстрелил (рисуют вспышку и пулю).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ShotFired {

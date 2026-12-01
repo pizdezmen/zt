@@ -24,6 +24,11 @@ client/src/weapon/   прицел, модели, эффекты, плагин cl
 
 - Один файл = один плагин (функция `pub(crate) fn plugin(app: &mut App)`;
   структура `Plugin` только если у плагина есть настройки).
+- Сетевую часть механики (каналы, сообщения и компоненты lightyear) в
+  `shared` регистрирует её функция `register(app)`, а логику её `plugin`:
+  так логику можно проверить на `MinimalPlugins` без lightyear.
+  `protocol.rs` вызывает `register` механик по порядку (порядок = номера в
+  сети, поменял: поднять `PROTOCOL_ID`).
 - Всё, что относится к механике (компоненты, ресурсы, сообщения сети, системы,
   регистрация в протоколе), регистрирует её плагин. Центральные файлы
   (`protocol.rs`, `SharedPlugin`, `GameServerPlugin`, `client/main.rs`) только
@@ -153,8 +158,10 @@ client/src/weapon/   прицел, модели, эффекты, плагин cl
    `shared::layers`, вокруг чего грузить мир в `shared::stream` (метка
    `LoadsWorld`), описание ствола в `shared::item_defs`, файлы RON сервера
    в `server::ron_file`. Кругов модулей в `shared` и `server` нет.
-3. Плагины механик (правило 1): регистрации из `protocol.rs`, `SharedPlugin`,
-   `GameServerPlugin` и `client/main.rs` переезжают в плагины механик;
-   приёмники сообщений клиента и ресурсы `My*` из `shared` в `client`.
+3. Сделано (01.12.2026): плагины механик (правило 1). `protocol.rs` только
+   вызывает `register` механик, `SharedPlugin` и `GameServerPlugin` только
+   подключают плагины; сервер разложен на `net`, `players`,
+   `terrain_upload`, `perf`, `vehicles`, `zombie_spawn`. Приёмники
+   сообщений клиента и ресурсы `My*` переехали в `client`.
 4. Шаблоны сущностей (7), номера (8), машины в `assets/vehicles.ron` (9),
    большие файлы (мелкие правила).

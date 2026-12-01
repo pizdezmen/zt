@@ -4,7 +4,7 @@
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 use shared::inventory::{Container, EquipSlot, HOTBAR_SLOTS, Inventory, ItemCatalog, ItemStack, Section, SlotRef};
-use shared::inventory_net::MyInventory;
+use super::MyInventory;
 
 use crate::focus::Panel;
 use crate::item_icons::ItemIcons;
