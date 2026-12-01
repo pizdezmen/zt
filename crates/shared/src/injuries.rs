@@ -15,6 +15,19 @@
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::movement::{MoveLimits, MoveSet};
+
+/// Перелом в шаге движения: перед шагом запрещает бег.
+pub fn plugin(app: &mut App) {
+    app.add_systems(FixedUpdate, injury_limits.in_set(MoveSet::Limits));
+}
+
+fn injury_limits(mut players: Query<(&Injuries, &mut MoveLimits)>) {
+    for (injuries, mut limits) in &mut players {
+        limits.can_sprint &= injuries.can_sprint();
+    }
+}
+
 /// Шанс кровотечения от удара зомби.
 pub const BLEED_CHANCE: f32 = 0.3;
 /// Шанс перелома ноги от удара зомби.
@@ -47,6 +60,7 @@ impl Injury {
 
 /// Травмы персонажа игрока.
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Reflect)]
+#[require(MoveLimits)]
 pub struct Injuries {
     pub bleeding: bool,
     pub fracture: bool,

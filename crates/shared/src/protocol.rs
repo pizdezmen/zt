@@ -40,7 +40,7 @@ impl Plugin for ProtocolPlugin {
             .add_direction(NetworkDirection::ServerToClient);
 
         // Зомби для нагрузочной проверки (см. `zombie`).
-        crate::zombie::register(app);
+        crate::zombie_net::register(app);
 
         // Инвентарь (см. `inventory_net`).
         crate::inventory_net::register(app);

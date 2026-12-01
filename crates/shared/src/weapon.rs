@@ -29,47 +29,7 @@ use crate::seat::Seated;
 /// Как долго пуля может лететь, с. Дальше её не ведём.
 pub const BULLET_MAX_TIME: f32 = 2.0;
 
-/// Описание ствола (часть предмета в `assets/items.ron`, поле `gun`).
-#[derive(Deserialize, Clone, Debug, PartialEq)]
-pub struct GunDef {
-    /// Какие патроны (`key` предмета).
-    pub ammo: String,
-    /// Сколько патронов влезает.
-    pub capacity: u16,
-    /// Выстрелов в секунду, не чаще.
-    pub rate: f32,
-    /// Держать кнопку = стрелять очередью.
-    #[serde(default)]
-    pub auto: bool,
-    /// Урон по телу.
-    pub damage: f32,
-    /// Во сколько раз больше урон в голову.
-    pub head_mult: f32,
-    /// Сколько тел пробивает одна пуля.
-    #[serde(default = "one")]
-    pub pierce: u8,
-    /// Разброс, градусов (половина угла конуса).
-    pub spread: f32,
-    /// Скорость пули у дула, м/с.
-    pub speed: f32,
-    /// Как быстро пуля теряет скорость в воздухе, доля в секунду.
-    pub drag: f32,
-    /// Перезарядка, с.
-    pub reload: f32,
-    /// Сколько дробин в одном выстреле (дробовик). У остальных одна пуля.
-    #[serde(default = "one")]
-    pub pellets: u8,
-    /// Длинный ствол: держат двумя руками у плеча (автомат, ружьё).
-    /// Короткий (пистолет) держат перед собой на вытянутых руках.
-    #[serde(default)]
-    pub long: bool,
-    /// Модель (`assets/weapons/<model>.glb`).
-    pub model: String,
-}
-
-fn one() -> u8 {
-    1
-}
+pub use crate::item_defs::GunDef;
 
 /// Где пуля через `t` секунд после выстрела.
 ///
@@ -304,6 +264,13 @@ pub fn update_aim_pose(
 pub struct WeaponChannel;
 /// Чужие выстрелы: без гарантии, потеря одного не страшна.
 pub struct ShotChannel;
+
+/// Поза прицеливания игрока: есть у каждого игрока, считается после шага
+/// движения.
+pub fn plugin(app: &mut App) {
+    app.register_required_components::<crate::movement::Player, AimPose>()
+        .add_systems(FixedUpdate, update_aim_pose.in_set(crate::movement::MoveSet::Apply));
+}
 
 pub fn register(app: &mut App) {
     app.add_channel::<WeaponChannel>(ChannelSettings {

@@ -2,16 +2,16 @@
 //!
 //! Кто задел зомби (`weapon`, `melee`, `vehicle_wear`), шлёт [`DamageZombie`]
 //! в фазе `Hits` (или раньше). Здесь, в фазе `Damage`, урон снимается со
-//! здоровья: у тела ([`ZombieBody`]) или у зомби мира, который сейчас
-//! записью (`population`). Умер: тело убирается и уходит [`ZombieKilled`].
-//! Его слушают зомби мира (больше не появится) и рассылка (сказать игрокам).
+//! здоровья тела ([`ZombieBody`]). Умер: тело убирается и уходит
+//! [`ZombieKilled`]. Его слушают зомби мира (больше не появится) и рассылка
+//! (сказать игрокам). Урон зомби мира, у которого сейчас нет тела (он
+//! записью), снимают сами зомби мира (`population`) и тоже шлют
+//! [`ZombieKilled`].
 
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use shared::tick::Tick;
 use shared::zombie::{Health, ZombieBody};
-
-use crate::population::Population;
 
 /// Урон зомби с номером `id` ([`ZombieBody::id`]).
 #[derive(Message, Clone, Copy, Debug, PartialEq)]
@@ -58,7 +58,6 @@ fn apply_damage(
     mut killed: MessageWriter<ZombieKilled>,
     index: Res<ZombieIndex>,
     mut bodies: Query<&mut Health, With<ZombieBody>>,
-    mut population: Option<ResMut<Population>>,
     mut commands: Commands,
 ) {
     let mut dead = HashSet::new();
@@ -66,21 +65,19 @@ fn apply_damage(
         if dead.contains(&hit.id) {
             continue;
         }
-        let died = match index.0.get(&hit.id) {
-            Some(&entity) => match bodies.get_mut(entity) {
-                Ok(mut health) if health.0 > 0.0 => {
-                    health.0 -= hit.amount;
-                    if health.0 <= 0.0 {
-                        commands.entity(entity).despawn();
-                        true
-                    } else {
-                        false
-                    }
+        // Тела нет: это не здесь (зомби мира записью или уже убран).
+        let Some(&entity) = index.0.get(&hit.id) else { continue };
+        let died = match bodies.get_mut(entity) {
+            Ok(mut health) if health.0 > 0.0 => {
+                health.0 -= hit.amount;
+                if health.0 <= 0.0 {
+                    commands.entity(entity).despawn();
+                    true
+                } else {
+                    false
                 }
-                _ => false,
-            },
-            // Тела нет: зомби мира, который сейчас записью.
-            None => population.as_mut().is_some_and(|p| p.wound(hit.id, hit.amount)),
+            }
+            _ => false,
         };
         if died {
             dead.insert(hit.id);

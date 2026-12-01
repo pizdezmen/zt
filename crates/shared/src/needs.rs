@@ -1,9 +1,11 @@
 //! Голод, жажда и выносливость игрока.
 //!
-//! - Выносливость ([`Stamina`]) тратится на бег (Shift) и сама
-//!   восстанавливается. Она часть движения, поэтому считается в
-//!   [`crate::simulate_characters`] и у клиента предсказывается вместе с
-//!   позицией: иначе бег без сил дёргался бы откатами.
+//! - Выносливость ([`Stamina`]) тратится на бег (Shift) и удары и сама
+//!   восстанавливается. Перед шагом движения она говорит ядру, можно ли
+//!   бежать и сколько сил на удар ([`MoveLimits`]), после шага тратит то,
+//!   что ушло ([`MoveUsed`]). Считается в `FixedUpdate` и у клиента
+//!   предсказывается вместе с позицией: иначе бег без сил дёргался бы
+//!   откатами.
 //! - Сытость и вода ([`Needs`]) убывают со временем только на сервере.
 //!   Пополняются едой и водой из рук: клиент шлёт [`Consume`], сервер
 //!   проверяет вещь и убирает одну штуку. Хозяину сервер шлёт
@@ -17,9 +19,43 @@ use serde::{Deserialize, Serialize};
 
 use crate::injuries::Injuries;
 use crate::inventory::ItemDef;
+use crate::movement::{MoveLimits, MoveSet, MoveUsed};
 use crate::player_health::PlayerHealth;
 
 // ------------------------------------------------------------ выносливость
+
+/// Выносливость в шаге движения (на сервере и у клиента для своего персонажа).
+pub fn plugin(app: &mut App) {
+    app.add_systems(
+        FixedUpdate,
+        (
+            stamina_limits.in_set(MoveSet::Limits),
+            stamina_use.in_set(MoveSet::Apply),
+        ),
+    );
+}
+
+/// Перед шагом: выдохся, бежать нельзя; на удар есть столько, сколько сил.
+fn stamina_limits(mut players: Query<(&Stamina, &mut MoveLimits)>) {
+    for (stamina, mut limits) in &mut players {
+        limits.can_sprint &= stamina.can_sprint();
+        limits.effort = stamina.value;
+    }
+}
+
+/// После шага: бег тратит силы, без бега они копятся; удар забирает свою цену.
+fn stamina_use(time: Res<Time>, mut players: Query<(&mut Stamina, &MoveUsed)>) {
+    let dt = time.delta_secs();
+    for (mut stamina, used) in &mut players {
+        if !used.stepped {
+            continue;
+        }
+        stamina.tick(used.sprinted, dt);
+        if used.effort > 0.0 {
+            stamina.value = (stamina.value - used.effort).max(0.0);
+        }
+    }
+}
 
 /// Полная выносливость.
 pub const STAMINA_MAX: f32 = 100.0;
@@ -32,6 +68,7 @@ pub const STAMINA_RECOVER: f32 = 25.0;
 
 /// Выносливость персонажа игрока. У зомби её нет, они бегают без устали.
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Reflect)]
+#[require(MoveLimits, MoveUsed)]
 pub struct Stamina {
     pub value: f32,
     /// Выдохся: бег запрещён, пока не наберётся [`STAMINA_RECOVER`].
@@ -51,15 +88,6 @@ impl Stamina {
     /// Хватает ли сил бежать.
     pub fn can_sprint(&self) -> bool {
         !self.winded && self.value > 0.0
-    }
-
-    /// Потратить `cost` сил (удар). Не хватает: ничего не тратит, `false`.
-    pub fn spend(&mut self, cost: f32) -> bool {
-        if self.value < cost {
-            return false;
-        }
-        self.value -= cost;
-        true
     }
 
     /// Один тик: бежит (`sprinting`) или нет.
@@ -211,6 +239,75 @@ pub fn receive_status(
 mod tests {
     use super::*;
     use crate::inventory::ItemCatalog;
+    use crate::input::PlayerInput;
+    use crate::movement::{Gait, MotionState, Player, SimPosition};
+    use crate::terrain::{Terrain, TerrainSettings, generate};
+    use bevy::time::TimeUpdateStrategy;
+    use lightyear::prelude::input::native::ActionState;
+
+    /// Движение с выносливостью и травмами, без остальной игры.
+    fn move_app() -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, crate::physics::WorldPhysicsPlugin))
+            .add_plugins((crate::tick::plugin, crate::movement::plugin, plugin, crate::injuries::plugin))
+            .insert_resource(Time::<Fixed>::from_hz(crate::TICK_HZ))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(crate::TICK_DURATION))
+            .insert_resource(Terrain::new(generate(&TerrainSettings::new(31337, 512))));
+        app.finish();
+        app.cleanup();
+        app
+    }
+
+    fn sprinter(app: &mut App, extra: impl Bundle) -> Entity {
+        let input = PlayerInput {
+            move_dir: Vec2::new(0.0, -1.0),
+            aim: Some(Vec2::new(0.0, -1.0)),
+            sprint: true,
+            ..default()
+        };
+        let y = app.world().resource::<Terrain>().height(10.0, 100.0);
+        app.world_mut()
+            .spawn((Player, SimPosition(Vec3::new(10.0, y, 100.0)), ActionState(input), extra))
+            .id()
+    }
+
+    fn gait(app: &App, e: Entity) -> Option<Gait> {
+        app.world().get::<MotionState>(e).unwrap().moving.map(|(g, _)| g)
+    }
+
+    /// Бег тратит выносливость через шаг движения; выдохся: бежит дальше
+    /// без спринта.
+    #[test]
+    fn sprint_spends_stamina_in_movement() {
+        let mut app = move_app();
+        let e = sprinter(&mut app, Stamina::default());
+        for _ in 0..30 {
+            app.update();
+        }
+        assert_eq!(gait(&app, e), Some(Gait::Sprint));
+        let s = *app.world().get::<Stamina>(e).unwrap();
+        assert!(s.value < STAMINA_MAX - 5.0, "силы не тратятся: {}", s.value);
+        for _ in 0..(11.0 * crate::TICK_HZ) as usize {
+            app.update();
+        }
+        assert!(app.world().get::<Stamina>(e).unwrap().winded);
+        assert_eq!(gait(&app, e), Some(Gait::Run));
+    }
+
+    /// Со сломанной ногой не бежит, хотя силы есть.
+    #[test]
+    fn fracture_stops_sprint() {
+        let mut app = move_app();
+        let mut injuries = Injuries::default();
+        injuries.zombie_hit(1.0, 0.0);
+        assert!(!injuries.can_sprint());
+        let e = sprinter(&mut app, (Stamina::default(), injuries));
+        for _ in 0..30 {
+            app.update();
+        }
+        assert_eq!(gait(&app, e), Some(Gait::Run));
+        assert_eq!(app.world().get::<Stamina>(e).unwrap().value, STAMINA_MAX);
+    }
 
     #[test]
     fn sprint_runs_out_and_recovers() {

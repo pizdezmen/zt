@@ -13,7 +13,7 @@
 use bevy::{ecs::entity::MapEntities, prelude::*};
 use serde::{Deserialize, Serialize};
 
-use crate::movement::Action;
+use crate::action::Action;
 
 /// Что нажал игрок на одном тике.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Reflect)]

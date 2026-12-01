@@ -33,7 +33,8 @@ use crate::movement::{
     Facing, MotionState, PreviousSim, SimPosition, Stance, Velocity, body_filter,
     body_shape,
 };
-use crate::physics::GameLayer;
+use crate::layers::GameLayer;
+use crate::stream::LoadsWorld;
 use crate::seat::Seated;
 use crate::terrain::Terrain;
 
@@ -83,7 +84,7 @@ pub const ENTER_DISTANCE: f32 = 2.5;
 
 /// Машина. Создаёт её сервер, клиентам она приходит по сети вместе с видом.
 #[derive(Component, Default, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[require(VehicleState, PreviousVehicle)]
+#[require(VehicleState, PreviousVehicle, LoadsWorld)]
 pub struct Vehicle {
     pub kind: VehicleKind,
 }
@@ -100,7 +101,8 @@ impl Vehicle {
 
 /// Машина стоит на своём месте в мире, её ещё никто не трогал. Такую ставит
 /// и убирает сервер (рядом с игроками), мир вокруг себя она не грузит
-/// (см. [`crate::physics::stream_points`]). Тронули: метка снимается.
+/// (снимает с неё [`LoadsWorld`]): их много, а стоят они там, где игроки и
+/// так рядом. Тронули: метка снимается, машина снова грузит мир.
 #[derive(Component, Default, Debug, Clone, Copy, PartialEq)]
 pub struct Untouched;
 
@@ -216,11 +218,16 @@ pub struct VehiclePlugin;
 impl Plugin for VehiclePlugin {
     fn build(&self, app: &mut App) {
         app.add_observer(add_body)
+            .add_observer(untouched_added)
+            .add_observer(untouched_removed)
             .configure_sets(
                 FixedUpdate,
                 (
                     VehicleSystems::Seats.in_set(crate::tick::Tick::Input),
-                    VehicleSystems::Drive.in_set(crate::tick::Tick::Move),
+                    // Машины едут раньше, чем идут персонажи (сидящие едут с машиной).
+                    VehicleSystems::Drive
+                        .in_set(crate::tick::Tick::Move)
+                        .before(crate::movement::MoveSet::Prepare),
                 )
                     .chain(),
             )
@@ -249,11 +256,22 @@ fn add_body(
     commands.entity(trigger.entity).insert((
         RigidBody::Kinematic,
         Collider::cuboid(body.x, body.y, body.z),
-        crate::physics::world_layers(),
+        crate::layers::world_layers(),
         Position(state.position),
         Rotation(state.rotation),
         Transform::from_translation(state.position).with_rotation(state.rotation),
     ));
+}
+
+/// Нетронутая машина мир вокруг себя не грузит.
+fn untouched_added(trigger: On<Add<Untouched>>, mut commands: Commands) {
+    commands.entity(trigger.entity).remove::<LoadsWorld>();
+}
+
+/// Машину тронули: снова грузит мир вокруг себя.
+fn untouched_removed(trigger: On<Remove<Untouched>>, mut commands: Commands) {
+    // Машину могут и убрать совсем, тогда ставить некуда.
+    commands.entity(trigger.entity).try_insert(LoadsWorld);
 }
 
 /// Тело машины в физике стоит там же, где машина в симуляции.

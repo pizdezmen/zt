@@ -20,13 +20,12 @@ use avian3d::parry::utils::Array2;
 use avian3d::prelude::*;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
-use lightyear::prelude::Interpolated;
 
-use crate::movement::{Character, SimPosition};
+pub use crate::layers::{GameLayer, dynamic_layers, world_layers};
+use crate::stream::{StreamCharacters, StreamLoaders, stream_points};
 use crate::terrain::{BuiltFor, Plan, SURFACE_STEP, Terrain, TerrainData};
 use worldgen::bridge::bridge_blocks;
 use worldgen::trees::{Tree, trees_in};
-use crate::vehicle::{Untouched, Vehicle, VehicleState};
 
 /// Сторона куска земли в физике, м.
 pub const CHUNK_SIZE: f32 = 32.0;
@@ -38,39 +37,6 @@ const LOAD_RADIUS: f32 = 64.0;
 /// Больше, чем `LOAD_RADIUS`, чтобы кусок не грузился и не убирался
 /// туда-сюда, когда персонаж ходит у границы.
 const UNLOAD_RADIUS: f32 = 112.0;
-
-/// Слои столкновений.
-#[derive(PhysicsLayer, Clone, Copy, Debug, Default)]
-pub enum GameLayer {
-    /// Мир, в который упираются тела: земля, машины, дома, позже постройки, руды.
-    #[default]
-    World,
-    /// Тела персонажей.
-    Body,
-    /// Тела, которые двигает сама физика Avian (падают, катятся, толкаются):
-    /// только с ними мир ищет столкновения (см. [`world_layers`]).
-    Dynamic,
-}
-
-/// Слои для всего неподвижного и твёрдого в мире: земля, деревья, мосты,
-/// дома, машины.
-///
-/// Такое тело есть в мире для наших запросов (лучи колёс, MoveAndSlide
-/// персонажей, пули), а сами запросы смотрят только на то, в каком оно слое.
-/// Столкновения Avian ищет для него только с телами, которые двигает сама
-/// физика ([`dynamic_layers`]). Между собой (машина и земля, машина и дом)
-/// не ищет: мы их нигде не читаем, а иначе каждая машина рядом с игроком
-/// каждый тик считала бы касания с землёй и домами.
-pub fn world_layers() -> CollisionLayers {
-    CollisionLayers::new(GameLayer::World, GameLayer::Dynamic)
-}
-
-/// Слои для тела, которое двигает сама физика Avian (`RigidBody::Dynamic`):
-/// оно стоит на земле и упирается в дома и машины, а персонажи и наши
-/// запросы видят его как часть мира.
-pub fn dynamic_layers() -> CollisionLayers {
-    CollisionLayers::new([GameLayer::World, GameLayer::Dynamic], LayerMask::ALL)
-}
 
 pub struct WorldPhysicsPlugin;
 
@@ -113,35 +79,6 @@ struct TerrainChunks {
     loaded: HashMap<IVec2, (Entity, Option<Entity>)>,
     /// Мир, из которого построены куски. Сменился мир = всё заново.
     built: BuiltFor,
-}
-
-/// Вокруг чего грузить мир в физику: персонажи и машины, которых считает
-/// этот процесс (у клиента свой персонаж и своя машина, у сервера все).
-pub type StreamCharacters<'w, 's> =
-    Query<'w, 's, &'static SimPosition, (With<Character>, Without<Interpolated>)>;
-///
-/// Нетронутые машины, расставленные по миру ([`Untouched`]), мир вокруг себя
-/// не грузят: их много, а стоят они там, где игроки и так рядом.
-pub type StreamVehicles<'w, 's> = Query<
-    'w,
-    's,
-    &'static VehicleState,
-    (With<Vehicle>, Without<Interpolated>, Without<Untouched>),
->;
-
-/// Точки, вокруг которых грузить землю и дома.
-///
-/// Толпа стоит плотно: от каждых 0,5 м берём одну точку, иначе на тысячах
-/// зомби одни и те же куски проверялись бы тысячи раз. Грузится с запасом,
-/// полметра на это не влияют.
-pub fn stream_points(characters: &StreamCharacters, vehicles: &StreamVehicles) -> Vec<Vec3> {
-    let mut seen = bevy::platform::collections::HashSet::new();
-    characters
-        .iter()
-        .map(|p| p.0)
-        .chain(vehicles.iter().map(|v| v.position))
-        .filter(|p| seen.insert(((p.x * 2.0).floor() as i32, (p.z * 2.0).floor() as i32)))
-        .collect()
 }
 
 /// Номер куска, в котором лежит точка (X, Z).
@@ -269,7 +206,7 @@ fn stream_terrain_chunks(
     terrain: Option<Res<Terrain>>,
     plan: Option<Res<Plan>>,
     characters: StreamCharacters,
-    vehicles: StreamVehicles,
+    vehicles: StreamLoaders,
     mut chunks: ResMut<TerrainChunks>,
     mut commands: Commands,
 ) {
