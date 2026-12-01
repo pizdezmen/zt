@@ -3,17 +3,19 @@
 //! Каждый тик, до движения ([`shared::simulate_characters`]), мозг пишет
 //! каждому зомби его «кнопки» ([`BotInput`]), как игрок жмёт свои:
 //! - нет цели: ничего не жмёт, зомби стоит и засыпает ([`shared::Rest`]);
-//! - заметил игрока ближе [`SIGHT`]: бежит к нему;
-//! - дошёл до [`REACH`]: останавливается, смотрит на игрока и бьёт. Удар
-//!   длится [`SWING_SECS`], попадает на [`HIT_AT`] от начала, если игрок ещё
-//!   рядом (успел отскочить = промах), отнимает [`DAMAGE`] здоровья. Между
-//!   ударами [`COOLDOWN_SECS`];
-//! - игрок ушёл дальше [`LOSE`], умер или сел в машину: цель потеряна.
+//! - заметил игрока ближе `sight`: бежит к нему;
+//! - дошёл до `reach`: останавливается, смотрит на игрока и бьёт. Удар
+//!   длится `swing_secs`, попадает на `hit_at` от начала, если игрок ещё
+//!   рядом (успел отскочить = промах), отнимает `damage` здоровья. Между
+//!   ударами `cooldown_secs`;
+//! - игрок ушёл дальше `lose`, умер или сел в машину: цель потеряна.
+//!
+//! Числа лежат в `assets/zombies.ron` ([`shared::zombie::ZombieStats`]).
 //!
 //! Видит зомби во все стороны, но не сквозь стены (см. [`crate::zombie_nav`]).
 //! Бежит к игроку по прямой, если она свободна, иначе в обход стен и мебели
 //! по полю пути (через двери). Игрок скрылся за стеной: зомби идёт за ним,
-//! а если не увидел его снова за [`MEMORY_SECS`], бросает. Бьёт только того,
+//! а если не увидел его снова за `memory_secs`, бросает. Бьёт только того,
 //! кого видит (не сквозь стену; сквозь окно можно).
 //!
 //! Дёшево при тысячах зомби: игроков (до 100) раз в тик снимаем в список и
@@ -30,33 +32,15 @@ use shared::tick::Tick;
 use bevy::utils::Parallel;
 use shared::player_health::PlayerHealth;
 use shared::seat::Seated;
-use shared::zombie::ZombieBody;
+use shared::zombie::{ZombieBody, stats};
 use crate::player_damage::{DamageCause, DamagePlayer};
 use crate::zombie_nav;
 use shared::{Player, PlayerInput, SimPosition, BotInput};
 
-/// Дальше этого зомби игрока не замечает, м.
-pub const SIGHT: f32 = 20.0;
-/// Дальше этого зомби теряет игрока, за которым шёл, м.
-pub const LOSE: f32 = 35.0;
-/// С такого расстояния (между центрами тел) зомби начинает удар, м.
-pub const REACH: f32 = 1.2;
-/// Удар попадает, если к моменту удара игрок не дальше этого, м.
-const HIT_REACH: f32 = 1.6;
-/// Ближе этого зомби к игроку не подходит, только поворачивается, м.
+/// Ближе этого к игроку зомби не подходит, только поворачивается, м.
 const STOP: f32 = 0.8;
 /// Разница высот, при которой ещё можно ударить, м.
 const MAX_HEIGHT_GAP: f32 = 1.5;
-/// Длительность удара (клип удара, 31 кадр при 30 кадрах/с), с.
-pub const SWING_SECS: f32 = 1.0;
-/// Когда в ударе рука доходит до игрока, с от начала.
-pub const HIT_AT: f32 = 0.45;
-/// Пауза между ударами, с.
-pub const COOLDOWN_SECS: f32 = 0.5;
-/// Сколько здоровья отнимает удар.
-pub const DAMAGE: f32 = 10.0;
-/// Сколько секунд зомби идёт за игроком, которого не видит.
-pub const MEMORY_SECS: f32 = 8.0;
 /// Раз в сколько тиков зомби без цели ищет игрока.
 const LOOK_EVERY: u32 = 6;
 
@@ -116,10 +100,10 @@ struct Target {
     feet: Vec3,
 }
 
-/// Клетка сетки поиска: сторона = [`SIGHT`], так что все игроки, которых
+/// Клетка сетки поиска: сторона = `sight`, так что все игроки, которых
 /// зомби может заметить, лежат в его клетке или соседних.
 fn cell_of(p: Vec3) -> IVec2 {
-    IVec2::new((p.x / SIGHT).floor() as i32, (p.z / SIGHT).floor() as i32)
+    IVec2::new((p.x / stats().sight).floor() as i32, (p.z / stats().sight).floor() as i32)
 }
 
 /// Что зомби жмёт на этом тике и не ударил ли он кого.
@@ -145,7 +129,7 @@ fn decide(
         mind.unseen = 0.0;
     } else {
         mind.unseen += dt;
-        if mind.unseen > MEMORY_SECS {
+        if mind.unseen > stats().memory_secs {
             *mind = ZombieMind::default();
             return (PlayerInput::default(), None);
         }
@@ -163,21 +147,21 @@ fn decide(
     if let Some(t) = mind.swing {
         let t = t + dt;
         let mut hit = None;
-        if !mind.struck && t >= HIT_AT {
+        if !mind.struck && t >= stats().hit_at {
             mind.struck = true;
-            if distance <= HIT_REACH && level && sees {
+            if distance <= stats().hit_reach && level && sees {
                 hit = Some(target.entity);
             }
         }
-        if t >= SWING_SECS {
+        if t >= stats().swing_secs {
             mind.swing = None;
-            mind.cooldown = COOLDOWN_SECS;
+            mind.cooldown = stats().cooldown_secs;
         } else {
             mind.swing = Some(t);
         }
         return (stand, hit);
     }
-    if distance <= REACH && level && sees {
+    if distance <= stats().reach && level && sees {
         // Рядом: стоит и бьёт, как только пройдёт пауза.
         if mind.cooldown <= 0.0 {
             mind.swing = Some(0.0);
@@ -213,6 +197,7 @@ fn think(
     mut zombies: Query<(&ZombieBody, &SimPosition, &mut BotInput, &mut ZombieMind), Without<Player>>,
 ) {
     let dt = time.delta_secs();
+    let (lose, sight) = (stats().lose, stats().sight);
     *tick = tick.wrapping_add(1);
     let tick = *tick;
 
@@ -239,19 +224,19 @@ fn think(
         || (hits.borrow_local_mut(), chasing.borrow_local_mut()),
         |(hits, chasing), (body, position, mut input, mut mind)| {
             let me = position.0;
-            // Цель есть: держим, пока она жива и не дальше LOSE.
+            // Цель есть: держим, пока она жива и не дальше `lose`.
             let mut target = mind
                 .target
                 .and_then(|e| by_entity.get(&e))
                 .map(|&i| targets[i])
-                .filter(|t| t.feet.xz().distance_squared(me.xz()) <= LOSE * LOSE);
+                .filter(|t| t.feet.xz().distance_squared(me.xz()) <= lose * lose);
             // Нет цели: ищем, по очереди раз в LOOK_EVERY тиков.
             if target.is_none() && body.id.0.wrapping_add(tick) % LOOK_EVERY == 0 {
                 target = grid.get(&cell_of(me)).and_then(|near| {
                     near.iter()
                         .map(|&i| targets[i])
                         .map(|t| (t, t.feet.xz().distance_squared(me.xz())))
-                        .filter(|(_, d)| *d <= SIGHT * SIGHT)
+                        .filter(|(_, d)| *d <= sight * sight)
                         // Сквозь стены не замечает.
                         .filter(|(t, _)| field_of(t.entity).is_none_or(|f| f.sees(me.xz(), t.feet.xz())))
                         .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -291,7 +276,7 @@ fn think(
 
     // Удар дошёл: урон считает `player_damage`, травмы `injuries`.
     for player in hits.drain() {
-        damage.write(DamagePlayer { player, amount: DAMAGE, cause: DamageCause::ZombieHit });
+        damage.write(DamagePlayer { player, amount: stats().damage, cause: DamageCause::ZombieHit });
     }
 }
 
@@ -366,7 +351,7 @@ mod tests {
         assert!(hit.is_none() && !mind.attacking(), "бьёт сквозь стену");
         // Долго не видит: бросает (встаёт).
         let mut gave_up = false;
-        for _ in 0..((MEMORY_SECS / dt) as usize + 2) {
+        for _ in 0..((stats().memory_secs / dt) as usize + 2) {
             let (input, _) = decide(&mut mind, Vec3::ZERO, target(1.0, 0.0), false, Some(Vec2::Y), dt);
             if input == PlayerInput::default() {
                 gave_up = true;

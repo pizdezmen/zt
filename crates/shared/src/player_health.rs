@@ -17,8 +17,14 @@ pub fn register(app: &mut App) {
     app.component::<PlayerHealth>().replicate();
 }
 
-/// Здоровье игрока целиком.
-pub const PLAYER_HEALTH: f32 = 100.0;
+/// Числа игрока (`assets/player.ron`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct PlayerStats {
+    /// Здоровье игрока целиком.
+    pub health: f32,
+}
+
+crate::builtin_stats!(stats, PlayerStats, "player.ron");
 
 /// Здоровье игрока (на персонаже игрока, сервер меняет, клиентам приходит).
 #[derive(Component, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -32,8 +38,8 @@ pub struct PlayerHealth {
 impl Default for PlayerHealth {
     fn default() -> Self {
         Self {
-            current: PLAYER_HEALTH,
-            max: PLAYER_HEALTH,
+            current: stats().health,
+            max: stats().health,
             deaths: 0,
         }
     }

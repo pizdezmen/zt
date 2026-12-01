@@ -60,8 +60,32 @@ impl Zombie {
     }
 }
 
-/// Здоровье зомби целиком.
-pub const ZOMBIE_HEALTH: f32 = 100.0;
+/// Числа зомби (`assets/zombies.ron`): здоровье и мозг (мозг на сервере).
+#[derive(Debug, Clone, Deserialize)]
+pub struct ZombieStats {
+    /// Здоровье зомби целиком.
+    pub health: f32,
+    /// Дальше этого зомби игрока не замечает, м.
+    pub sight: f32,
+    /// Дальше этого зомби теряет игрока, за которым шёл, м.
+    pub lose: f32,
+    /// С такого расстояния (между центрами тел) зомби начинает удар, м.
+    pub reach: f32,
+    /// Удар попадает, если к моменту удара игрок не дальше этого, м.
+    pub hit_reach: f32,
+    /// Длительность удара, с.
+    pub swing_secs: f32,
+    /// Когда в ударе рука доходит до игрока, с от начала.
+    pub hit_at: f32,
+    /// Пауза между ударами, с.
+    pub cooldown_secs: f32,
+    /// Сколько здоровья игрока отнимает удар.
+    pub damage: f32,
+    /// Сколько секунд зомби идёт за игроком, которого не видит.
+    pub memory_secs: f32,
+}
+
+crate::builtin_stats!(stats, ZombieStats, "zombies.ron");
 
 /// Здоровье (только на сервере). На нуле зомби умирает.
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
@@ -69,7 +93,7 @@ pub struct Health(pub f32);
 
 impl Default for Health {
     fn default() -> Self {
-        Self(ZOMBIE_HEALTH)
+        Self(stats().health)
     }
 }
 

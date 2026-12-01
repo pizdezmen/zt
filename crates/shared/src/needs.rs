@@ -57,21 +57,32 @@ fn stamina_use(time: Res<Time>, mut players: Query<(&mut Stamina, &MoveUsed)>) {
     }
 }
 
-/// Полная выносливость.
+/// Полная выносливость (шкала полосы, не баланс).
 pub const STAMINA_MAX: f32 = 100.0;
-/// Сколько тратит бег в секунду (полной хватает на 10 с).
-pub const STAMINA_SPRINT_COST: f32 = 10.0;
-/// Сколько восстанавливается в секунду без бега (с нуля до полной за 12,5 с).
-pub const STAMINA_REGEN: f32 = 8.0;
-/// Выдохся до нуля: бежать снова можно, только когда наберётся столько.
-pub const STAMINA_RECOVER: f32 = 25.0;
+
+/// Скорости выносливости, голода и жажды (`assets/needs.ron`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct NeedsStats {
+    /// Сколько выносливости тратит бег в секунду.
+    pub sprint_cost: f32,
+    /// Сколько восстанавливается в секунду без бега.
+    pub stamina_regen: f32,
+    /// Выдохся до нуля: бежать снова можно, только когда наберётся столько.
+    pub stamina_recover: f32,
+    /// За сколько минут сытость уходит с полной до нуля.
+    pub food_minutes: f32,
+    /// За сколько минут вода уходит с полной до нуля.
+    pub water_minutes: f32,
+}
+
+crate::builtin_stats!(stats, NeedsStats, "needs.ron");
 
 /// Выносливость персонажа игрока. У зомби её нет, они бегают без устали.
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Reflect)]
 #[require(MoveLimits, MoveUsed)]
 pub struct Stamina {
     pub value: f32,
-    /// Выдохся: бег запрещён, пока не наберётся [`STAMINA_RECOVER`].
+    /// Выдохся: бег запрещён, пока не наберётся `stamina_recover`.
     pub winded: bool,
 }
 
@@ -93,14 +104,14 @@ impl Stamina {
     /// Один тик: бежит (`sprinting`) или нет.
     pub fn tick(&mut self, sprinting: bool, dt: f32) {
         if sprinting {
-            self.value -= STAMINA_SPRINT_COST * dt;
+            self.value -= stats().sprint_cost * dt;
             if self.value <= 0.0 {
                 self.value = 0.0;
                 self.winded = true;
             }
         } else {
-            self.value = (self.value + STAMINA_REGEN * dt).min(STAMINA_MAX);
-            if self.winded && self.value >= STAMINA_RECOVER {
+            self.value = (self.value + stats().stamina_regen * dt).min(STAMINA_MAX);
+            if self.winded && self.value >= stats().stamina_recover {
                 self.winded = false;
             }
         }
@@ -109,12 +120,8 @@ impl Stamina {
 
 // ------------------------------------------------------------ голод и жажда
 
-/// Полная сытость и полная вода.
+/// Полная сытость и полная вода (шкала полосы, не баланс).
 pub const NEEDS_MAX: f32 = 100.0;
-/// Сытость с полной до нуля за 60 минут.
-pub const FOOD_PER_SEC: f32 = NEEDS_MAX / (60.0 * 60.0);
-/// Вода с полной до нуля за 40 минут.
-pub const WATER_PER_SEC: f32 = NEEDS_MAX / (40.0 * 60.0);
 
 /// Сытость и вода персонажа игрока, 0..[`NEEDS_MAX`]. Только на сервере.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
@@ -135,8 +142,9 @@ impl Default for Needs {
 impl Needs {
     /// Убывание за `dt` секунд.
     pub fn tick(&mut self, dt: f32) {
-        self.food = (self.food - FOOD_PER_SEC * dt).max(0.0);
-        self.water = (self.water - WATER_PER_SEC * dt).max(0.0);
+        let (food, water) = (stats().food_minutes * 60.0, stats().water_minutes * 60.0);
+        self.food = (self.food - NEEDS_MAX / food * dt).max(0.0);
+        self.water = (self.water - NEEDS_MAX / water * dt).max(0.0);
     }
 
     /// Сытость или вода кончились. Пока ни на что не влияет: урон от голода

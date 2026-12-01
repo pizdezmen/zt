@@ -16,7 +16,7 @@ use shared::movement::{
     BODY_RADIUS, MotionState, Rest, STANDING_HEIGHT, SimPosition, Velocity, body_filter, body_shape,
 };
 use shared::seat::Seated;
-use shared::vehicle::wear::{self, JERRYCAN_KEY, JERRYCAN_LITERS, REPAIR_KIT_KEY, REPAIR_KIT_SHARE};
+use shared::vehicle::wear::{self, JERRYCAN_KEY, REPAIR_KIT_KEY};
 use shared::vehicle::{
     ENTER_DISTANCE, HandledUse, Vehicle, VehicleState, VehicleSystems, VehicleWear, distance_to_body,
 };
@@ -154,7 +154,7 @@ pub fn ram_zombies(
             if rest.asleep {
                 rest.asleep = false;
             }
-            if speed >= wear::RAM_MIN_SPEED {
+            if speed >= wear::stats().ram_min_speed {
                 // Умрёт ли, решит `zombie_damage` в этом же тике.
                 damage.write(DamageZombie {
                     id: body.id,
@@ -162,7 +162,7 @@ pub fn ram_zombies(
                 });
                 wear.damage(wear::ram_wear(speed));
                 // Отдача: машина теряет скорость в сторону зомби.
-                let loss = (wear::ZOMBIE_MASS * speed / spec.mass).min(speed);
+                let loss = (wear::stats().zombie_mass * speed / spec.mass).min(speed);
                 state.linear -= out * loss;
                 velocity.0 = out * speed;
             }
@@ -218,10 +218,10 @@ pub fn service_vehicles(
             .min_by(|a, b| a.1.total_cmp(&b.1));
         let Some((spec, _, mut wear)) = nearest else { continue };
         let used = if is_can && wear.fuel < spec.fuel_tank - 0.1 {
-            wear.fuel = (wear.fuel + JERRYCAN_LITERS).min(spec.fuel_tank);
+            wear.fuel = (wear.fuel + wear::stats().jerrycan_liters).min(spec.fuel_tank);
             true
         } else if is_kit && wear.condition < spec.durability - 0.5 {
-            wear.condition = (wear.condition + spec.durability * REPAIR_KIT_SHARE).min(spec.durability);
+            wear.condition = (wear.condition + spec.durability * wear::stats().repair_kit_share).min(spec.durability);
             true
         } else {
             false
@@ -333,7 +333,7 @@ mod tests {
         run(&mut app, 60);
         let z = zombies[0];
         assert!(app.world().get_entity(z).is_ok(), "медленная машина убила");
-        assert_eq!(app.world().get::<Health>(z).unwrap().0, shared::zombie::ZOMBIE_HEALTH);
+        assert_eq!(app.world().get::<Health>(z).unwrap().0, shared::zombie::stats().health);
         // Зомби не внутри кузова.
         let s = *app.world().get::<VehicleState>(car).unwrap();
         let feet = app.world().get::<SimPosition>(z).unwrap().0;
@@ -406,7 +406,7 @@ mod tests {
             .presses
             .press_use_vehicle();
         run(&mut app, 2);
-        assert_eq!(app.world().get::<VehicleWear>(car).unwrap().fuel, 3.0 + JERRYCAN_LITERS);
+        assert_eq!(app.world().get::<VehicleWear>(car).unwrap().fuel, 3.0 + wear::stats().jerrycan_liters);
         assert!(app.world().get::<Inventory>(player).unwrap().hotbar[0].is_none(), "канистра не потрачена");
         assert!(app.world().get::<Seated>(player).is_none(), "сел вместо заправки");
         // Второй раз (канистры нет): садится.

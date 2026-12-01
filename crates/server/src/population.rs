@@ -31,7 +31,7 @@ use bevy::prelude::*;
 use shared::seat::Seated;
 use shared::terrain::{Plan, Terrain, WorldPlan};
 use shared::vehicle::{Vehicle, VehicleState, occupant_place};
-use shared::zombie::{self, Health, ZOMBIE_HEALTH, ZombieBody, ZombieId};
+use shared::zombie::{self, Health, ZombieBody, ZombieId};
 use shared::zombie_net::ZombieState;
 use shared::{Facing, MotionState, Player, Rest, SimPosition};
 use worldgen::population::populate;
@@ -222,7 +222,7 @@ fn build_population(
     let started = std::time::Instant::now();
     let pop = Population::new(terrain.settings.seed, &terrain, plan.0.clone(), &mut changes);
     forget_health(&mut bodiless);
-    bodiless.0.extend(pop.ids().map(|id| (id, ZOMBIE_HEALTH)));
+    bodiless.0.extend(pop.ids().map(|id| (id, zombie::stats().health)));
     info!(
         "Зомби мира: {} (убито раньше {}, всего было {}), расстановка {:.0} мс",
         pop.generated - pop.killed,
@@ -318,7 +318,7 @@ fn wake_and_sleep(
     for r in woken {
         population.cell_of.remove(&r.id);
         population.awake.insert(r.id, r.home);
-        let health = bodiless.0.remove(&r.id).unwrap_or(ZOMBIE_HEALTH);
+        let health = bodiless.0.remove(&r.id).unwrap_or(zombie::stats().health);
         commands.spawn((
             zombie::zombie_body(r.id, r.variant, r.feet, zombie::facing_of(r.yaw)),
             Resident { home: r.home },

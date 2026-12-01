@@ -1,0 +1,5 @@
+// Игрок (shared::player_health::PlayerStats).
+(
+    // Здоровье игрока целиком.
+    health: 100.0,
+)

@@ -1,7 +1,7 @@
 //! Травмы игрока: кровотечение и перелом ноги, и урон от голода и жажды.
 //!
-//! - Удар зомби иногда ранит: с шансом [`BLEED_CHANCE`] начинается
-//!   кровотечение, с шансом [`FRACTURE_CHANCE`] ломается нога.
+//! - Удар зомби иногда ранит: с шансом `bleed_chance` начинается
+//!   кровотечение, с шансом `fracture_chance` ломается нога.
 //! - Кровотечение отнимает здоровье, пока его не остановят бинтом или
 //!   аптечкой. Со сломанной ногой нельзя бегать, лечит аптечка.
 //! - Сытость или вода на нуле тоже понемногу отнимают здоровье.
@@ -10,7 +10,7 @@
 //! персонаже (у своего он предсказывается, потому что перелом мешает бегу).
 //! Чем лечить, написано в `items.ron` (`heal`, `cures`).
 //!
-//! Все числа подобраны на глаз.
+//! Числа лежат в `assets/injuries.ron` ([`InjuryStats`]), подобраны на глаз.
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -28,16 +28,22 @@ fn injury_limits(mut players: Query<(&Injuries, &mut MoveLimits)>) {
     }
 }
 
-/// Шанс кровотечения от удара зомби.
-pub const BLEED_CHANCE: f32 = 0.3;
-/// Шанс перелома ноги от удара зомби.
-pub const FRACTURE_CHANCE: f32 = 0.05;
-/// Кровотечение: здоровья в секунду (полное уходит за 200 с).
-pub const BLEED_PER_SEC: f32 = 0.5;
-/// Сытость на нуле: здоровья в секунду (полное уходит за 1000 с).
-pub const STARVING_PER_SEC: f32 = 0.1;
-/// Вода на нуле: здоровья в секунду (полное уходит за 500 с).
-pub const THIRST_PER_SEC: f32 = 0.2;
+/// Числа травм и урона от голода (`assets/injuries.ron`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct InjuryStats {
+    /// Шанс кровотечения от удара зомби (0..1).
+    pub bleed_chance: f32,
+    /// Шанс перелома ноги от удара зомби (0..1).
+    pub fracture_chance: f32,
+    /// Кровотечение: здоровья в секунду.
+    pub bleed_per_sec: f32,
+    /// Сытость на нуле: здоровья в секунду.
+    pub starving_per_sec: f32,
+    /// Вода на нуле: здоровья в секунду.
+    pub thirst_per_sec: f32,
+}
+
+crate::builtin_stats!(stats, InjuryStats, "injuries.ron");
 
 /// Вид травмы.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Reflect)]
@@ -90,10 +96,10 @@ impl Injuries {
 
     /// Удар зомби. `roll_bleed` и `roll_fracture`: случайные числа 0..1.
     pub fn zombie_hit(&mut self, roll_bleed: f32, roll_fracture: f32) {
-        if roll_bleed < BLEED_CHANCE {
+        if roll_bleed < stats().bleed_chance {
             self.bleeding = true;
         }
-        if roll_fracture < FRACTURE_CHANCE {
+        if roll_fracture < stats().fracture_chance {
             self.fracture = true;
         }
     }
@@ -105,7 +111,7 @@ impl Injuries {
 
     /// Сколько здоровья в секунду отнимает кровотечение.
     pub fn bleed_rate(&self) -> f32 {
-        if self.bleeding { BLEED_PER_SEC } else { 0.0 }
+        if self.bleeding { stats().bleed_per_sec } else { 0.0 }
     }
 }
 
@@ -113,10 +119,10 @@ impl Injuries {
 pub fn hunger_rate(food: f32, water: f32) -> f32 {
     let mut rate = 0.0;
     if food <= 0.0 {
-        rate += STARVING_PER_SEC;
+        rate += stats().starving_per_sec;
     }
     if water <= 0.0 {
-        rate += THIRST_PER_SEC;
+        rate += stats().thirst_per_sec;
     }
     rate
 }
@@ -168,13 +174,13 @@ mod tests {
             fracture: true,
         };
         assert!(!i.can_sprint());
-        assert_eq!(i.bleed_rate(), BLEED_PER_SEC);
+        assert_eq!(i.bleed_rate(), stats().bleed_per_sec);
         assert!(i.cure(Injury::Bleeding));
         assert!(!i.cure(Injury::Bleeding));
         assert_eq!(i.bleed_rate(), 0.0);
         assert!(i.cure(Injury::Fracture));
         assert!(i.can_sprint());
         assert_eq!(hunger_rate(10.0, 10.0), 0.0);
-        assert_eq!(hunger_rate(0.0, 0.0), STARVING_PER_SEC + THIRST_PER_SEC);
+        assert_eq!(hunger_rate(0.0, 0.0), stats().starving_per_sec + stats().thirst_per_sec);
     }
 }
