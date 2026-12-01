@@ -10,6 +10,8 @@
 /assets/furniture/*.glb
 # Исходные FBX с Mixamo и собранный из них glb лежат локально.
 /mixamo/
+# Все анимации Mixamo и ключ доступа к Mixamo (assets/Mixamo/mixamo_token.txt).
+/assets/Mixamo/
 /converted/
 # Миры (создаются при запуске игры).
 /saves/

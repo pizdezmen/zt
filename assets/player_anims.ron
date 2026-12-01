@@ -1,0 +1,139 @@
+// Анимации игрока: какие клипы Mixamo собирать в assets/characters/player.glb.
+// Читает только tools/convert_mixamo.py, игра этот файл не грузит.
+//
+// name    — имя клипа в игре (его ищет crates/client/src/animation.rs);
+// file    — FBX с Mixamo (манекен Y Bot, им сейчас играем). Ищется в папках, которые получил
+//           сборщик, по порядку: сначала assets/Mixamo/YBot, потом mixamo/;
+// in_place — убрать сдвиг тела вперёд, если Mixamo не сделал клип «на месте».
+//
+// Сами FBX в репозиторий не кладём (см. README, «Модель и анимации»).
+(
+    // Модель (меш и скелет), из этого же файла клип breathing_idle.
+    base: "YBot_Breathing Idle (with skin).fbx",
+
+    clips: [
+        // ---- Уже в игре: стойка, шаг, бег, присед, ползком ----
+        (name: "walking", file: "Walking - Walking With A Swagger.fbx"),
+        (name: "walking_backwards", file: "Walking Backwards.fbx"),
+        (name: "left_strafe_walking", file: "Left Strafe Walking - Strafe Walking To The Left.fbx"),
+        (name: "right_strafe_walking", file: "Right Strafe Walking - Strafe Walking To The Right.fbx"),
+        (name: "running", file: "Running - Running Leaning Back Or Forth.fbx"),
+        (name: "running_backward", file: "Running Backward - Backwards Running.fbx"),
+        (name: "left_strafe", file: "Left Strafe - Running Strafe To The Left [c9c96c6d].fbx"),
+        (name: "right_strafe", file: "Right Strafe - Running Strafe To The Right [c9c96f9e].fbx"),
+        (name: "fast_run", file: "Running - Running With Intention.fbx"),
+        (name: "crouching_idle", file: "Crouching Idle - Low Crouching Idle.fbx"),
+        // Нет в новой папке (не докачалось), берётся из старой mixamo/.
+        (name: "crouched_walking", file: "Crouched Walking.fbx", in_place: true),
+        (name: "crouched_sneaking_left", file: "Crouched Sneaking Left - Crouched Cover Sneaking Left.fbx"),
+        (name: "crouched_sneaking_right", file: "Crouched Sneaking Right - Crouched Cover Sneaking Right [c9c99bc3].fbx"),
+        // Нет в новой папке, из старой mixamo/.
+        (name: "prone_idle", file: "Prone Idle.fbx"),
+        (name: "crawling", file: "Crawling - Crawling Forward On Hands And Knees.fbx", in_place: true),
+
+        // ---- Уже в игре: прыжки, падение, кувырок ----
+        (name: "jumping", file: "Jumping - Jumping From Action Idle.fbx"),
+        (name: "running_jump", file: "Running Jump - Jumping From A Sprint.fbx", in_place: true),
+        (name: "falling_idle", file: "Falling Idle - Mid-Air Falling Idle.fbx"),
+        (name: "sprinting_forward_roll", file: "Sprinting Forward Roll - Sprint To Forward Roll To Sprinting.fbx"),
+        (name: "running_slide", file: "Running Slide - Running To Slide And Back To Running.fbx", in_place: true),
+
+        // ---- Уже в игре: действия и жесты ----
+        (name: "punching", file: "Punching - Hook Punch With The Rear Hand.fbx"),
+        (name: "kicking", file: "Kicking - Male Thrust Kick With The Lead Foot.fbx"),
+        (name: "throw", file: "Throw - Throwing An Object From A Standard Pose.fbx"),
+        (name: "drinking", file: "Drinking - Male Drinking.fbx"),
+        (name: "waving", file: "Waving - Emotional Waving Forward.fbx"),
+        (name: "standing_thumbs_up", file: "Standing Thumbs Up - Giving Thumbs Up While Standing.fbx"),
+        (name: "pointing", file: "Pointing - Pointing With Arm Bent.fbx"),
+        (name: "driving", file: "Driving - Male Driving A Car.fbx"),
+
+        // ---- Были в player.glb, в игре пока не используются ----
+        (name: "big_side_hit", file: "Big Side Hit - Receiving A Big Hit In The Side.fbx"),
+        (name: "climbing", file: "Climbing - Ladder Climb One Step At A Time.fbx"),
+        (name: "climbing_down_wall", file: "Climbing Down Wall - Climbing Down A Wall.fbx"),
+        (name: "climbing_ladder", file: "Climbing Ladder - Climbing Up A Ladder.fbx"),
+        (name: "dodging_right", file: "Dodging Right - Dodging To The Right In Place.fbx"),
+        (name: "dying", file: "Dying - Dying With Front Impact To The Head And Fall On One Knee.fbx"),
+        (name: "dying_backwards", file: "Dying Backwards - Shot To The Chest Falling Backwards.fbx"),
+        (name: "entering_car", file: "Entering Car - Entering Into The Driverside Of A Car.fbx"),
+        (name: "exiting_car", file: "Exiting Car - Exiting Out Of The Driverside Of A Car.fbx"),
+        (name: "falling_back_death", file: "Falling Back Death - Dying Falling Backward [c9cdb40b].fbx"),
+        (name: "falling_to_landing", file: "Falling To Landing - Landing From Falling Idle.fbx"),
+        (name: "getting_up", file: "Getting Up - Getting Up From Being Knocked Down On The Ground.fbx"),
+        (name: "hard_landing", file: "Hard Landing - Mid-Air Falling To A Hard Landing Game Blend.fbx"),
+        (name: "head_hit", file: "Head Hit - Receiving A Big Hit To The Head From A Straight Punch.fbx"),
+        (name: "hit_reaction", file: "Hit Reaction - Receive Punch To The Body.fbx"),
+        // Нет в новой папке, из старой mixamo/.
+        (name: "injured_idle", file: "Injured Idle.fbx"),
+        (name: "injured_run", file: "Injured Run - Injured Running.fbx"),
+        (name: "injured_walk", file: "Injured Walk - Injured Walking.fbx"),
+        (name: "jump_over", file: "Jump Over - Flying Jump Rolling To Run.fbx", in_place: true),
+        (name: "kneel", file: "Kneel - Kneeling Warming Hands Over Campfire.fbx"),
+        (name: "knocked_down", file: "Knocked Down - Knocked Down To Stomach.fbx"),
+        (name: "laying_sleeping", file: "Laying Sleeping - Laying Asleep On A Bed.fbx"),
+        (name: "left_turn", file: "Left Turn - Standing Left Turn [c9c9794e].fbx"),
+        (name: "right_turn", file: "Right Turn - Standing Right Turn [c9c97a12].fbx"),
+        (name: "looking_around", file: "Looking Around - Idle Stand Looking Around.fbx"),
+        (name: "opening", file: "Opening - Opening And Closing Cabinet Door.fbx"),
+        // Нет в новой папке, из старой mixamo/.
+        (name: "sneak_walk", file: "Sneak Walk.fbx"),
+        (name: "standing_dodge_left", file: "Standing Dodge Left.fbx", in_place: true),
+        (name: "stumble_backwards", file: "Stumble Backwards.fbx"),
+        (name: "swimming", file: "Swimming - Swimming Underwater.fbx"),
+        (name: "treading_water", file: "Treading Water - Floating.fbx"),
+        (name: "wheelbarrow_dump", file: "Wheelbarrow Dump - Dumping A Wheelbarrow.fbx"),
+
+        // ---- Новое: пистолет ----
+        (name: "pistol_idle", file: "Pistol Idle - Ready Alert Two Hand Pistol Grip.fbx"),
+        (name: "pistol_aim", file: "Pistol Idle - Idle With Aimed Pistol.fbx"),
+        (name: "pistol_walk", file: "Pistol Walk - Walking With An Aimed Pistol.fbx"),
+        (name: "pistol_run", file: "Pistol Run - Running With A Pistol.fbx"),
+        (name: "pistol_shoot", file: "Shooting Gun - Shooting Handgun.fbx"),
+        (name: "pistol_reload", file: "Reloading - Gun Reload While Walking.fbx"),
+
+        // ---- Новое: винтовка ----
+        (name: "rifle_idle", file: "Rifle Idle - Two Hand Rifle Idle.fbx"),
+        (name: "rifle_aim", file: "Rifle Aiming Idle - Rifle Standing Aiming Idle.fbx"),
+        (name: "rifle_walk", file: "Rifle Walk - Walking With Rifle Down.fbx"),
+        (name: "rifle_aim_walk", file: "Walking - Walking While Aiming Rifle.fbx"),
+        (name: "rifle_run", file: "Rifle Run - Running With Rifle Down.fbx"),
+        (name: "rifle_fire", file: "Firing Rifle - Firing A Rifle While Standing.fbx"),
+        (name: "rifle_reload", file: "Reloading - Reloading Rifle While Standing.fbx"),
+
+        // ---- Новое: топор ----
+        (name: "axe_idle", file: "Standing Idle - Standing Idle With Axe.fbx"),
+        (name: "axe_chop_down", file: "Standing Melee Attack Downward - Downward Attack With Axe.fbx"),
+        (name: "axe_chop_side", file: "Standing Melee Attack Horizontal - Right To Left Attack With Axe.fbx"),
+        (name: "axe_chop_back", file: "Standing Melee Attack Backhand - Backhanded Upward Attack With Axe.fbx"),
+        (name: "axe_block", file: "Standing Block Idle - Blocking An Attack With Axe.fbx"),
+
+        // ---- Новое: нож ----
+        (name: "knife_idle", file: "Knife Idle - Knife On The Rear Hand, Reverse Grip.fbx"),
+        (name: "knife_stab", file: "Stabbing - Male Knife Stab With The Rear Hand And Fore Grip.fbx"),
+        (name: "knife_stab_reverse", file: "Stabbing - Male Knife Stab With The Rear Hand And Reverse Grip.fbx"),
+
+        // ---- Новое: бита ----
+        (name: "bat_idle", file: "Baseball Idle - Baseball Batter At Bat Idle.fbx"),
+        (name: "bat_swing", file: "Baseball Hit - Baseball Base Hit - Single.fbx"),
+        (name: "club_combo", file: "One Hand Club Combo - One Handed Club Combo Attack.fbx"),
+
+        // ---- Новое: травмы, удары по игроку, смерть ----
+        (name: "injured_hurting_idle", file: "Injured Hurting Idle - Injured Holding Hurt Leg Idle.fbx"),
+        (name: "injured_walk_backwards", file: "Injured Walk Backwards - Injured Walking Backwards.fbx"),
+        (name: "injured_run_backwards", file: "Injured Run Backwards - Injured Running Backwards.fbx"),
+        (name: "hit_front", file: "Standing React Small From Front - Small Hit Reaction From The Front.fbx"),
+        (name: "hit_back", file: "Standing React Small From Back - Small Hit Reaction From The Back.fbx"),
+        (name: "hit_left", file: "Standing React Small From Left - Small Hit Reaction From The Left.fbx"),
+        (name: "hit_right", file: "Standing React Small From Right - Small Hit Reaction From The Right.fbx"),
+        (name: "hit_big_front", file: "Standing React Large From Front - Large Hit Reaction From The Front.fbx"),
+        (name: "hit_big_back", file: "Standing React Large From Back - Large Hit Reaction From The Back.fbx"),
+        (name: "death_forward", file: "Falling Forward Death - Dying Falling Forward.fbx"),
+        (name: "death_standing", file: "Death - Death From Standing Idle.fbx"),
+
+        // ---- Новое: подбор вещей, плавание ----
+        (name: "picking_up", file: "Picking Up - Picking Up An Object.fbx"),
+        (name: "pick_up_running", file: "Pick Up Item - Right Item Pick Up Into Pack When Running.fbx"),
+        (name: "swimming_surface", file: "Swimming To Edge - Swimming Breastroke To Edge Of Pool.fbx"),
+    ],
+)
