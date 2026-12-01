@@ -1,15 +1,17 @@
 //! Виды машин: все ездящие машины из набора Synty POLYGON Apocalypse.
 //!
-//! Размеры кузова, колёс и руля сняты с моделей: tools/convert_synty_vehicles.py
-//! печатает их при сборке `assets/vehicles/<вид>.glb`. Поменял модель:
-//! перенеси числа сюда, иначе колёса и люди окажутся не на своих местах.
-//! Масса, разгон, скорость и места подобраны на глаз под каждую машину.
+//! Числа каждого вида лежат в `assets/vehicles.ron` (правило 9 в
+//! `docs/architecture.md`). Размеры кузова, колёс и руля сняты с моделей:
+//! tools/convert_synty_vehicles.py печатает их при сборке
+//! `assets/vehicles/<вид>.glb`. Поменял модель: перенеси числа в файл, иначе
+//! колёса и люди окажутся не на своих местах. Масса, разгон, скорость и
+//! места подобраны на глаз под каждую машину.
 //! Пружины, амортизаторы, тормоза считаются из массы (см. методы
 //! [`VehicleSpec`]): у всех машин подвеска садится одинаково и держит так же,
 //! как у первой легковой.
 //!
-//! Новый вид: строчка в [`VehicleKind`] и [`VehicleKind::ALL`], его
-//! [`VehicleSpec`] в `SPECS`, и та же строчка в KINDS скрипта. Меню
+//! Новый вид: строчка в [`VehicleKind`] и [`VehicleKind::ALL`], его числа в
+//! `assets/vehicles.ron`, и та же строчка в KINDS скрипта. Меню
 //! разработчика (F1) покажет его само.
 
 use bevy::prelude::*;
@@ -68,34 +70,51 @@ impl VehicleKind {
     }
 }
 
+/// Виды машин из `assets/vehicles.ron`, по порядку [`VehicleKind`]. Файл
+/// вшит в игру и сервер, поэтому у всех одни и те же числа.
+static SPECS: std::sync::LazyLock<Vec<VehicleSpec>> = std::sync::LazyLock::new(|| {
+    load_specs(include_str!("../../../../assets/vehicles.ron")).unwrap_or_else(|e| panic!("assets/vehicles.ron: {e}"))
+});
+
+/// Прочитать виды машин из текста RON (вид → числа). Каждый вид должен быть.
+pub fn load_specs(text: &str) -> Result<Vec<VehicleSpec>, String> {
+    let mut map: std::collections::HashMap<VehicleKind, VehicleSpec> = ron::from_str(text).map_err(|e| e.to_string())?;
+    let mut kinds = VehicleKind::ALL;
+    kinds.sort_by_key(|k| *k as usize);
+    kinds
+        .iter()
+        .map(|kind| {
+            let spec = map.remove(kind).ok_or_else(|| format!("нет вида {kind:?}"))?;
+            let n = spec.wheels.len();
+            if !(n == 2 || n == 4 || n == MAX_WHEELS) {
+                return Err(format!("{kind:?}: колёс {n}, а можно 2, 4 или {MAX_WHEELS}"));
+            }
+            Ok(spec)
+        })
+        .collect()
+}
+
 /// Колесо: центр в координатах кузова (когда машина стоит, подвеска
 /// под весом) и радиус, м.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Deserialize)]
 pub struct WheelSpec {
     pub center: Vec3,
     pub radius: f32,
 }
 
-const fn w(x: f32, y: f32, z: f32, radius: f32) -> WheelSpec {
-    WheelSpec {
-        center: Vec3::new(x, y, z),
-        radius,
-    }
-}
-
-/// Всё про один вид машины.
-#[derive(Debug)]
+/// Всё про один вид машины (одна запись в `assets/vehicles.ron`).
+#[derive(Debug, Deserialize)]
 pub struct VehicleSpec {
     /// Имя файла модели: `vehicles/<id>.glb`.
-    pub id: &'static str,
+    pub id: String,
     /// Как называется в игре.
-    pub name: &'static str,
+    pub name: String,
     /// Коробка кузова: ширина, высота, длина, м. Центр коробки это начало
     /// координат машины. Вперёд у машины -Z, влево -X.
     pub body: Vec3,
     /// Колёса по осям спереди назад, на оси сначала левое: 0 переднее левое,
     /// 1 переднее правое, дальше задние. Передняя ось рулит, задние везут.
-    pub wheels: &'static [WheelSpec],
+    pub wheels: Vec<WheelSpec>,
     /// Ширина колеса (только для картинки без модели), м.
     pub wheel_width: f32,
     /// Центр руля в координатах кузова. По нему ставится водитель. У мопеда
@@ -105,7 +124,7 @@ pub struct VehicleSpec {
     /// Ряды сидений: насколько ряд дальше назад от водителя, м. В каждом ряду
     /// два места, слева и справа. Первый ряд (0.0) водитель и пассажир.
     /// У двухколёсных в ряду одно место, ездоки друг за другом.
-    pub rows: &'static [f32],
+    pub rows: Vec<f32>,
     /// Масса, кг.
     pub mass: f32,
     /// Разгон с места, м/с² (сила мотора = масса × это).
@@ -271,340 +290,21 @@ impl VehicleSpec {
     }
 }
 
-const _: () = {
-    let mut i = 0;
-    while i < SPECS.len() {
-        let n = SPECS[i].wheels.len();
-        assert!(n == 2 || n == 4 || n == MAX_WHEELS);
-        i += 1;
-    }
-};
-
-/// По порядку [`VehicleKind`].
-static SPECS: [VehicleSpec; 16] = [
-    VehicleSpec {
-        id: "car_medium",
-        name: "Легковая",
-        body: Vec3::new(2.005, 1.639, 4.968),
-        wheels: &[
-            w(-0.872, -0.711, -1.458, 0.465),
-            w(0.872, -0.711, -1.458, 0.465),
-            w(-0.872, -0.711, 1.484, 0.465),
-            w(0.872, -0.711, 1.484, 0.465),
-        ],
-        wheel_width: 0.308,
-        steering: Vec3::new(-0.431, 0.111, -0.540),
-        rows: &[0.0, 1.05],
-        mass: 1200.0,
-        accel: 5.4,
-        max_speed: 30.0,
-        fuel_tank: 40.0,
-        fuel_per_km: 1.0,
-        durability: 300.0,
-    },
-    VehicleSpec {
-        id: "ambulance",
-        name: "Скорая",
-        body: Vec3::new(2.602, 2.511, 6.451),
-        wheels: &[
-            w(-0.940, -1.115, -2.479, 0.408),
-            w(0.940, -1.115, -2.479, 0.408),
-            w(-0.916, -1.115, 1.522, 0.408),
-            w(0.916, -1.115, 1.522, 0.408),
-        ],
-        wheel_width: 0.65,
-        steering: Vec3::new(-0.431, -0.165, -1.734),
-        rows: &[0.0, 2.2],
-        mass: 3500.0,
-        accel: 4.0,
-        max_speed: 30.0,
-        fuel_tank: 70.0,
-        fuel_per_km: 1.6,
-        durability: 500.0,
-    },
-    VehicleSpec {
-        id: "army_truck",
-        name: "Армейский грузовик",
-        body: Vec3::new(2.446, 2.657, 7.926),
-        wheels: &[
-            w(-0.995, -1.090, -3.013, 0.615),
-            w(0.995, -1.090, -3.013, 0.615),
-            w(-0.991, -1.090, 1.446, 0.600),
-            w(0.991, -1.090, 1.446, 0.600),
-            w(-0.991, -1.090, 2.972, 0.600),
-            w(0.991, -1.090, 2.972, 0.600),
-        ],
-        wheel_width: 0.562,
-        steering: Vec3::new(-0.431, 0.135, -2.114),
-        rows: &[0.0],
-        mass: 7000.0,
-        accel: 3.0,
-        max_speed: 22.0,
-        fuel_tank: 120.0,
-        fuel_per_km: 2.5,
-        durability: 900.0,
-    },
-    VehicleSpec {
-        id: "big_rig",
-        name: "Тягач",
-        body: Vec3::new(2.817, 4.166, 9.394),
-        wheels: &[
-            w(-1.115, -1.635, -3.857, 0.556),
-            w(1.115, -1.635, -3.857, 0.556),
-            w(-0.900, -1.647, 2.471, 0.556),
-            w(0.900, -1.647, 2.471, 0.556),
-            w(-0.900, -1.647, 3.955, 0.556),
-            w(0.900, -1.647, 3.955, 0.556),
-        ],
-        wheel_width: 0.741,
-        steering: Vec3::new(-0.449, 0.083, -2.291),
-        rows: &[0.0],
-        mass: 8000.0,
-        accel: 3.0,
-        max_speed: 25.0,
-        fuel_tank: 150.0,
-        fuel_per_km: 3.0,
-        durability: 1000.0,
-    },
-    VehicleSpec {
-        id: "buggy",
-        name: "Багги",
-        body: Vec3::new(2.162, 1.726, 4.206),
-        wheels: &[
-            w(-0.879, -0.700, -1.405, 0.516),
-            w(0.878, -0.700, -1.405, 0.516),
-            w(-0.879, -0.700, 1.198, 0.516),
-            w(0.878, -0.700, 1.198, 0.516),
-        ],
-        wheel_width: 0.410,
-        steering: Vec3::new(-0.323, 0.269, -0.580),
-        rows: &[0.0],
-        mass: 800.0,
-        accel: 6.5,
-        max_speed: 30.0,
-        fuel_tank: 25.0,
-        fuel_per_km: 0.8,
-        durability: 200.0,
-    },
-    VehicleSpec {
-        id: "camper",
-        name: "Автодом",
-        body: Vec3::new(2.385, 2.825, 7.065),
-        wheels: &[
-            w(-0.918, -1.259, -2.777, 0.398),
-            w(0.918, -1.259, -2.777, 0.398),
-            w(-0.918, -1.259, 1.149, 0.398),
-            w(0.918, -1.259, 1.149, 0.398),
-        ],
-        wheel_width: 0.298,
-        steering: Vec3::new(-0.431, -0.373, -2.401),
-        rows: &[0.0, 1.3],
-        mass: 3500.0,
-        accel: 3.5,
-        max_speed: 24.0,
-        fuel_tank: 80.0,
-        fuel_per_km: 2.0,
-        durability: 600.0,
-    },
-    VehicleSpec {
-        id: "golf_cart",
-        name: "Гольф-кар",
-        body: Vec3::new(1.306, 1.837, 2.944),
-        wheels: &[
-            w(-0.521, -0.836, -1.151, 0.313),
-            w(0.521, -0.836, -1.151, 0.313),
-            w(-0.521, -0.836, 0.940, 0.313),
-            w(0.521, -0.836, 0.940, 0.313),
-        ],
-        wheel_width: 0.234,
-        steering: Vec3::new(-0.363, 0.090, -0.209),
-        rows: &[0.0],
-        mass: 400.0,
-        accel: 2.5,
-        max_speed: 7.0,
-        fuel_tank: 10.0,
-        fuel_per_km: 0.3,
-        durability: 120.0,
-    },
-    VehicleSpec {
-        id: "hot_rod",
-        name: "Хот-род",
-        body: Vec3::new(2.367, 1.690, 4.533),
-        wheels: &[
-            w(-0.956, -0.580, -1.964, 0.485),
-            w(0.956, -0.580, -1.964, 0.485),
-            w(-1.231, -0.513, 1.418, 0.582),
-            w(1.231, -0.513, 1.418, 0.582),
-        ],
-        wheel_width: 0.469,
-        steering: Vec3::new(-0.323, 0.215, -0.406),
-        rows: &[0.0],
-        mass: 1100.0,
-        accel: 7.0,
-        max_speed: 36.0,
-        fuel_tank: 40.0,
-        fuel_per_km: 1.4,
-        durability: 280.0,
-    },
-    VehicleSpec {
-        id: "ice_cream",
-        name: "Фургон мороженого",
-        body: Vec3::new(2.230, 2.488, 4.734),
-        wheels: &[
-            w(-0.906, -1.086, -1.437, 0.408),
-            w(0.906, -1.086, -1.437, 0.408),
-            w(-0.906, -1.086, 1.277, 0.408),
-            w(0.906, -1.086, 1.277, 0.408),
-        ],
-        wheel_width: 0.306,
-        steering: Vec3::new(-0.534, -0.034, -1.095),
-        rows: &[0.0],
-        mass: 2500.0,
-        accel: 3.5,
-        max_speed: 22.0,
-        fuel_tank: 60.0,
-        fuel_per_km: 1.5,
-        durability: 450.0,
-    },
-    VehicleSpec {
-        id: "muscle",
-        name: "Маслкар",
-        body: Vec3::new(2.102, 1.734, 5.645),
-        wheels: &[
-            w(-1.037, -1.116, -1.793, 0.551),
-            w(1.037, -1.116, -1.793, 0.551),
-            w(-1.037, -1.116, 1.514, 0.551),
-            w(1.037, -1.116, 1.514, 0.551),
-        ],
-        wheel_width: 0.449,
-        steering: Vec3::new(-0.462, -0.072, -0.404),
-        rows: &[0.0, 1.0],
-        mass: 1500.0,
-        accel: 7.0,
-        max_speed: 36.0,
-        fuel_tank: 60.0,
-        fuel_per_km: 1.6,
-        durability: 350.0,
-    },
-    VehicleSpec {
-        id: "news_van",
-        name: "Фургон новостей",
-        body: Vec3::new(2.228, 2.137, 5.294),
-        wheels: &[
-            w(-0.918, -0.915, -1.892, 0.398),
-            w(0.918, -0.915, -1.892, 0.398),
-            w(-0.918, -0.915, 1.420, 0.398),
-            w(0.918, -0.915, 1.420, 0.398),
-        ],
-        wheel_width: 0.298,
-        steering: Vec3::new(-0.431, -0.060, -1.154),
-        rows: &[0.0, 1.3],
-        mass: 2500.0,
-        accel: 4.0,
-        max_speed: 27.0,
-        fuel_tank: 60.0,
-        fuel_per_km: 1.4,
-        durability: 450.0,
-    },
-    VehicleSpec {
-        id: "prison_bus",
-        name: "Тюремный автобус",
-        body: Vec3::new(2.883, 2.994, 8.089),
-        wheels: &[
-            w(-1.185, -1.197, -3.125, 0.539),
-            w(1.200, -1.197, -3.125, 0.539),
-            w(-1.000, -1.199, 1.898, 0.539),
-            w(1.015, -1.199, 1.898, 0.539),
-        ],
-        wheel_width: 0.636,
-        steering: Vec3::new(-0.948, 0.291, -2.019),
-        rows: &[0.0, 1.5, 2.5, 3.5, 4.5],
-        mass: 11000.0,
-        accel: 2.5,
-        max_speed: 22.0,
-        fuel_tank: 150.0,
-        fuel_per_km: 3.0,
-        durability: 1000.0,
-    },
-    VehicleSpec {
-        id: "ute",
-        name: "Пикап",
-        body: Vec3::new(2.160, 2.011, 5.294),
-        wheels: &[
-            w(-0.939, -0.825, -1.769, 0.591),
-            w(0.939, -0.825, -1.769, 0.591),
-            w(-0.939, -0.825, 1.321, 0.591),
-            w(0.939, -0.825, 1.321, 0.591),
-        ],
-        wheel_width: 0.470,
-        steering: Vec3::new(-0.442, 0.274, -0.719),
-        rows: &[0.0],
-        mass: 1800.0,
-        accel: 5.0,
-        max_speed: 32.0,
-        fuel_tank: 60.0,
-        fuel_per_km: 1.3,
-        durability: 400.0,
-    },
-    VehicleSpec {
-        id: "moped",
-        name: "Мопед",
-        body: Vec3::new(0.461, 0.891, 1.600),
-        wheels: &[w(0.0, -0.345, -0.863, 0.261), w(0.0, -0.345, 0.630, 0.261)],
-        wheel_width: 0.190,
-        // Ступни водителя: седло на 0.29 над центром кузова.
-        steering: Vec3::new(0.0, -0.16, -0.15),
-        rows: &[0.0, 0.5],
-        mass: 90.0,
-        accel: 3.0,
-        max_speed: 13.0,
-        fuel_tank: 6.0,
-        fuel_per_km: 0.25,
-        durability: 100.0,
-    },
-    VehicleSpec {
-        id: "motorbike",
-        name: "Мотоцикл",
-        body: Vec3::new(0.631, 0.939, 1.855),
-        wheels: &[w(0.0, -0.300, -1.363, 0.375), w(0.0, -0.273, 0.598, 0.400)],
-        wheel_width: 0.203,
-        steering: Vec3::new(0.0, -0.20, -0.05),
-        rows: &[0.0, 0.5],
-        mass: 200.0,
-        accel: 6.0,
-        max_speed: 38.0,
-        fuel_tank: 15.0,
-        fuel_per_km: 0.5,
-        durability: 150.0,
-    },
-    VehicleSpec {
-        id: "motorbike_apoco",
-        name: "Мотоцикл (апокалипсис)",
-        body: Vec3::new(0.631, 0.939, 2.057),
-        wheels: &[w(0.0, -0.300, -1.464, 0.375), w(0.0, -0.273, 0.497, 0.399)],
-        wheel_width: 0.201,
-        steering: Vec3::new(0.0, -0.22, -0.05),
-        rows: &[0.0, 0.5],
-        mass: 230.0,
-        accel: 5.5,
-        max_speed: 34.0,
-        fuel_tank: 18.0,
-        fuel_per_km: 0.6,
-        durability: 180.0,
-    },
-];
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Таблица по порядку вида, и все виды есть в меню.
+    /// Файл читается, все виды в нём, и все виды есть в меню.
     #[test]
     fn table_matches_kinds() {
+        assert_eq!(SPECS.len(), VehicleKind::ALL.len());
         for (i, spec) in SPECS.iter().enumerate() {
             let kind = VehicleKind::ALL.iter().find(|k| **k as usize == i);
             assert!(kind.is_some(), "{} нет в VehicleKind::ALL", spec.id);
         }
+        assert_eq!(VehicleKind::CarMedium.spec().mass, 1200.0);
+        assert_eq!(VehicleKind::Moped.spec().wheels.len(), 2);
+        assert_eq!(VehicleKind::BigRig.spec().wheels.len(), 6);
         assert_eq!(VehicleKind::CarMedium.spec().id, "car_medium");
         assert_eq!(VehicleKind::Ute.spec().id, "ute");
         assert_eq!(VehicleKind::PrisonBus.spec().id, "prison_bus");

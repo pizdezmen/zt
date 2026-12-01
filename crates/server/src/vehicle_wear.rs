@@ -299,7 +299,7 @@ mod tests {
             .map(|i| {
                 let z = -5.0 - i as f32 * 1.5;
                 let feet = Vec3::new(0.3, height(app, 0.3, z), z);
-                app.world_mut().spawn((ZombieBody { id: i + 1, variant: 0 }, SimPosition(feet))).id()
+                app.world_mut().spawn((ZombieBody { id: shared::zombie::ZombieId(i + 1), variant: 0 }, SimPosition(feet))).id()
             })
             .collect();
         (car, zombies)

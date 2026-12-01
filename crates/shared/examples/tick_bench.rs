@@ -29,7 +29,7 @@ use bevy::tasks::available_parallelism;
 use bevy::time::TimeUpdateStrategy;
 use shared::crowd::push_bodies;
 use shared::physics::WorldPhysicsPlugin;
-use shared::vehicle::{Untouched, Vehicle, VehicleKind, VehiclePlugin, VehicleState};
+use shared::vehicle::{Vehicle, VehicleKind, VehiclePlugin, VehicleState};
 use shared::terrain::{Terrain, TerrainSettings, generate};
 use shared::zombie::{Rng, ZombieBody, crowd_radius, random_in_circle};
 use shared::{BotInput, Facing, MotionState, PlayerInput, Rest, SimPosition, Velocity, simulate_characters};
@@ -117,7 +117,7 @@ fn main() {
         let p = random_in_circle(&mut rng, Vec2::ZERO, radius);
         let y = terrain.height(p.x, p.y);
         app.world_mut().spawn((
-            ZombieBody { id, variant: 0 },
+            ZombieBody { id: shared::zombie::ZombieId(id), variant: 0 },
             SimPosition(Vec3::new(p.x, y, p.y)),
             Facing(Vec2::NEG_Y),
         ));
@@ -129,11 +129,10 @@ fn main() {
         let y = terrain.height(p.x, p.y);
         let kind = VehicleKind::ALL[i as usize % VehicleKind::ALL.len()];
         let rotation = Quat::from_rotation_y(i as f32 * 1.3);
-        app.world_mut().spawn((
-            Vehicle::new(kind),
-            VehicleState::parked(Vec3::new(p.x, y + 1.0, p.y), rotation),
-            Untouched,
-        ));
+        // Нетронутая машина мира: мир вокруг себя не грузит.
+        app.world_mut()
+            .spawn((Vehicle::new(kind), VehicleState::parked(Vec3::new(p.x, y + 1.0, p.y), rotation)))
+            .remove::<shared::stream::LoadsWorld>();
     }
 
     let mut dump = dump_path.map(|p| std::io::BufWriter::new(std::fs::File::create(p).unwrap()));
@@ -177,7 +176,7 @@ fn steer(mode: Res<Mode>, mut tick: ResMut<Tick>, mut zombies: Query<(&ZombieBod
     for (zombie, position, mut input) in &mut zombies {
         let move_dir = match *mode {
             Mode::March => Vec2::X,
-            Mode::Mixed if zombie.id % 2 == 0 => Vec2::ZERO,
+            Mode::Mixed if zombie.id.0 % 2 == 0 => Vec2::ZERO,
             Mode::Horde | Mode::Mixed => (target - position.0.xz()).normalize_or_zero(),
         };
         input.0 = PlayerInput {
@@ -240,7 +239,7 @@ fn write_state(world: &mut World, out: &mut impl std::io::Write) {
     let mut s = String::new();
     for (z, p, v, f, m, r) in rows {
         // `{:?}` у f32 печатает число точно (кратчайшая запись без потерь).
-        let _ = writeln!(s, "{} {:?} {:?} {:?} {:?} {:?}", z.id, p.0, v.0, f.0, m, r);
+        let _ = writeln!(s, "{} {:?} {:?} {:?} {:?} {:?}", z.id.0, p.0, v.0, f.0, m, r);
     }
     out.write_all(s.as_bytes()).unwrap();
 }

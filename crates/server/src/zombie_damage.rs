@@ -11,24 +11,24 @@
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use shared::tick::Tick;
-use shared::zombie::{Health, ZombieBody};
+use shared::zombie::{Health, ZombieBody, ZombieId};
 
 /// Урон зомби с номером `id` ([`ZombieBody::id`]).
 #[derive(Message, Clone, Copy, Debug, PartialEq)]
 pub struct DamageZombie {
-    pub id: u32,
+    pub id: ZombieId,
     pub amount: f32,
 }
 
 /// Зомби с номером `id` убит (тело уже убирается).
 #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ZombieKilled {
-    pub id: u32,
+    pub id: ZombieId,
 }
 
 /// Тело зомби по номеру.
 #[derive(Resource, Default)]
-pub struct ZombieIndex(pub HashMap<u32, Entity>);
+pub struct ZombieIndex(pub HashMap<ZombieId, Entity>);
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<ZombieIndex>()
@@ -105,7 +105,7 @@ mod tests {
     }
 
     #[derive(Resource, Default)]
-    struct Killed(Vec<u32>);
+    struct Killed(Vec<ZombieId>);
 
     fn tick(app: &mut App) {
         app.world_mut().run_schedule(FixedUpdate);
@@ -114,18 +114,18 @@ mod tests {
     #[test]
     fn damage_kills_once() {
         let mut app = app();
-        let zombie = app.world_mut().spawn((ZombieBody { id: 7, variant: 0 }, shared::SimPosition(Vec3::ZERO))).id();
-        app.world_mut().write_message(DamageZombie { id: 7, amount: 40.0 });
+        let zombie = app.world_mut().spawn((ZombieBody { id: ZombieId(7), variant: 0 }, shared::SimPosition(Vec3::ZERO))).id();
+        app.world_mut().write_message(DamageZombie { id: ZombieId(7), amount: 40.0 });
         tick(&mut app);
         assert_eq!(app.world().get::<Health>(zombie).unwrap().0, 60.0);
         assert!(app.world().resource::<Killed>().0.is_empty());
 
         // Три смертельных удара за один тик: умирает один раз.
         for _ in 0..3 {
-            app.world_mut().write_message(DamageZombie { id: 7, amount: 100.0 });
+            app.world_mut().write_message(DamageZombie { id: ZombieId(7), amount: 100.0 });
         }
         tick(&mut app);
-        assert_eq!(app.world().resource::<Killed>().0, vec![7]);
+        assert_eq!(app.world().resource::<Killed>().0, vec![ZombieId(7)]);
         assert!(app.world().get_entity(zombie).is_err(), "тело убрано");
         assert!(app.world().resource::<ZombieIndex>().0.is_empty());
     }
@@ -133,7 +133,7 @@ mod tests {
     #[test]
     fn unknown_zombie_is_ignored() {
         let mut app = app();
-        app.world_mut().write_message(DamageZombie { id: 99, amount: 1000.0 });
+        app.world_mut().write_message(DamageZombie { id: ZombieId(99), amount: 1000.0 });
         tick(&mut app);
         assert!(app.world().resource::<Killed>().0.is_empty());
     }

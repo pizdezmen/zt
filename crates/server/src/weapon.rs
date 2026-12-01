@@ -93,7 +93,7 @@ struct Shot {
     /// Скольких уже пробила.
     pierced: u8,
     /// В кого уже попала (второй раз в того же не засчитываем).
-    hit: Vec<u32>,
+    hit: Vec<shared::zombie::ZombieId>,
 }
 
 /// Стрельба одного игрока на сервере.
@@ -493,7 +493,7 @@ mod tests {
         let point = point_on_path(&g, 19.7);
         let claim = HitClaim {
             shot: 1,
-            zombie: 7,
+            zombie: shared::zombie::ZombieId(7),
             point,
             zone: HitZone::Body,
         };
@@ -504,7 +504,7 @@ mod tests {
             Err(Refused::AlreadyHit)
         );
         // В другого: пистолет пробивает одно тело, пуля уже потрачена.
-        let other = HitClaim { zombie: 8, ..claim };
+        let other = HitClaim { zombie: shared::zombie::ZombieId(8), ..claim };
         assert_eq!(check(&mut g, other, ZOMBIE, CLEAR), Err(Refused::Spent));
     }
 
@@ -514,7 +514,7 @@ mod tests {
         // Точка в стороне от пути пули.
         let claim = HitClaim {
             shot: 1,
-            zombie: 7,
+            zombie: shared::zombie::ZombieId(7),
             point: Vec3::new(3.0, 1.4, -19.7),
             zone: HitZone::Body,
         };
@@ -523,7 +523,7 @@ mod tests {
         let point = point_on_path(&g, 60.0);
         let claim = HitClaim {
             shot: 1,
-            zombie: 7,
+            zombie: shared::zombie::ZombieId(7),
             point,
             zone: HitZone::Body,
         };
@@ -535,7 +535,7 @@ mod tests {
         let point = point_on_path(&g, 19.7);
         let claim = HitClaim {
             shot: 1,
-            zombie: 7,
+            zombie: shared::zombie::ZombieId(7),
             point,
             zone: HitZone::Body,
         };
@@ -555,7 +555,7 @@ mod tests {
         let point = point_on_path(&g, 19.7);
         let claim = HitClaim {
             shot: 1,
-            zombie: 7,
+            zombie: shared::zombie::ZombieId(7),
             point,
             zone: HitZone::Head,
         };

@@ -147,7 +147,7 @@ pub(super) fn fly_bullets(
                 for mut sender in &mut senders {
                     sender.send::<WeaponChannel>(HitClaim {
                         shot,
-                        zombie: id,
+                        zombie: ZombieId(id),
                         point,
                         zone,
                     });

@@ -19,7 +19,8 @@
 
 use bevy::prelude::*;
 
-use crate::movement::{BotInput, Character, Gait, Rest};
+use crate::movement::{BotInput, Character, Facing, Gait, Rest, SimPosition};
+use serde::{Deserialize, Serialize};
 
 /// Сколько всего зомби можно заказать клавишами F6–F9 (меню разработчика).
 pub const SPAWN_COUNTS: [u32; 4] = [1_000, 5_000, 10_000, 50_000];
@@ -72,8 +73,10 @@ impl Default for Health {
     }
 }
 
-/// Номер зомби у клиента (тот же, что [`ZombieBody::id`] на сервере).
-#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+/// Номер зомби: по сети, в сохранениях и между механиками (урон, смерть)
+/// зомби называется им, а не `Entity`. На сервере он в [`ZombieBody::id`], у
+/// клиента висит на нарисованном зомби.
+#[derive(Component, Debug, Default, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ZombieId(pub u32);
 
 /// Зомби на сервере: персонаж, которого двигает сервер.
@@ -81,9 +84,21 @@ pub struct ZombieId(pub u32);
 #[require(Character, BotInput, Rest, Health)]
 pub struct ZombieBody {
     /// Номер зомби: по нему клиент узнаёт, какой это зомби.
-    pub id: u32,
+    pub id: ZombieId,
     /// Модель (номер в `zombies.glb`).
     pub variant: u8,
+}
+
+/// Тело зомби на сервере. Тела зомби создаются только этой функцией;
+/// остальное (мозг, здоровье, сон) ставят обязательные компоненты и
+/// механики.
+pub fn zombie_body(id: ZombieId, variant: u8, feet: Vec3, facing: Vec2) -> impl Bundle {
+    (
+        Name::new("Zombie"),
+        ZombieBody { id, variant },
+        SimPosition(feet),
+        Facing(facing),
+    )
 }
 
 /// Куда смотрит зомби (угол поворота модели) по взгляду персонажа.

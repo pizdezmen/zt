@@ -452,7 +452,7 @@ fn zombies_reach_client() {
         .world_mut()
         .query::<(&ZombieBody, &SimPosition)>()
         .iter(server.world())
-        .map(|(b, p)| (b.id, p.0))
+        .map(|(b, p)| (b.id.0, p.0))
         .collect();
     assert_eq!(bodies.len(), 300);
     let got = client.world().resource::<GotZombies>();
@@ -1029,7 +1029,7 @@ fn world_zombies_wake_near_player() {
             .world_mut()
             .query_filtered::<(&ZombieBody, &SimPosition), With<Resident>>()
             .iter(server.world())
-            .map(|(b, p)| (b.id, p.0))
+            .map(|(b, p)| (b.id.0, p.0))
             .collect()
     };
     let awake = bodies(&mut server);
@@ -1053,16 +1053,16 @@ fn world_zombies_wake_near_player() {
         .world_mut()
         .query::<(Entity, &ZombieBody, &Resident)>()
         .iter(server.world())
-        .find(|(_, b, _)| b.id == victim)
+        .find(|(_, b, _)| b.id.0 == victim)
         .map(|(e, _, r)| (e, r.home))
         .unwrap();
     server.world_mut().write_message(DamageZombie {
-        id: victim,
+        id: shared::zombie::ZombieId(victim),
         amount: 1000.0,
     });
     run_both(&mut server, &mut client, Duration::from_millis(500));
     assert!(server.world().get_entity(entity).is_err(), "тело не убрано");
-    assert!(server.world().resource::<Population>().record(victim).is_none());
+    assert!(server.world().resource::<Population>().record(shared::zombie::ZombieId(victim)).is_none());
     assert_eq!(server.world().resource::<Population>().killed, 1);
     let saved = server
         .world_mut()
@@ -1079,9 +1079,9 @@ fn world_zombies_wake_near_player() {
     assert!(now.iter().all(|(_, p)| p.xz().distance(far.xz()) <= SLEEP_RADIUS + 5.0));
     assert!(now.iter().all(|(id, _)| awake.iter().all(|(old, _)| old != id)), "старые тела не уснули");
     let pop = server.world().resource::<Population>();
-    assert!(pop.record(victim).is_none(), "убитый вернулся");
+    assert!(pop.record(shared::zombie::ZombieId(victim)).is_none(), "убитый вернулся");
     for (id, _) in awake.iter().skip(1) {
-        assert!(pop.record(*id).is_some(), "{id} пропал");
+        assert!(pop.record(shared::zombie::ZombieId(*id)).is_some(), "{id} пропал");
     }
 }
 
@@ -1181,7 +1181,7 @@ fn zombie_traffic() {
             let p = terrain.clamp_to_map(p);
             id += 1;
             server.world_mut().spawn((
-                ZombieBody { id, variant: 0 },
+                ZombieBody { id: shared::zombie::ZombieId(id), variant: 0 },
                 SimPosition(Vec3::new(p.x, terrain.height(p.x, p.y), p.y)),
                 Facing(zombie::facing_of(angle)),
             ));

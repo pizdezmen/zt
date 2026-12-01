@@ -178,7 +178,7 @@ impl Fire {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HitClaim {
     pub shot: u16,
-    pub zombie: u32,
+    pub zombie: crate::zombie::ZombieId,
     pub point: Vec3,
     pub zone: HitZone,
 }

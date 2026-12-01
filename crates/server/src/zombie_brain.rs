@@ -65,7 +65,9 @@ pub struct ZombieBrainPlugin;
 
 impl Plugin for ZombieBrainPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<zombie_nav::HouseFootprints>()
+        // У каждого тела зомби на сервере есть мозг.
+        app.register_required_components::<ZombieBody, ZombieMind>()
+            .init_resource::<zombie_nav::HouseFootprints>()
             .init_resource::<zombie_nav::NavFields>()
             .init_resource::<zombie_nav::Chased>()
             .add_systems(
@@ -244,7 +246,7 @@ fn think(
                 .map(|&i| targets[i])
                 .filter(|t| t.feet.xz().distance_squared(me.xz()) <= LOSE * LOSE);
             // Нет цели: ищем, по очереди раз в LOOK_EVERY тиков.
-            if target.is_none() && body.id.wrapping_add(tick) % LOOK_EVERY == 0 {
+            if target.is_none() && body.id.0.wrapping_add(tick) % LOOK_EVERY == 0 {
                 target = grid.get(&cell_of(me)).and_then(|near| {
                     near.iter()
                         .map(|&i| targets[i])

@@ -2,10 +2,7 @@
 
 use bevy::prelude::*;
 use shared::terrain::Terrain;
-use shared::zombie::{self, ZombieBody};
-use shared::{Facing, SimPosition};
-
-use crate::zombie_brain;
+use shared::zombie;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<NextZombieId>();
@@ -41,15 +38,7 @@ pub fn place_zombies(
         let position = Vec3::new(p.x, y, p.y);
         let yaw = rng.unit() * core::f32::consts::TAU;
         next_id.0 = next_id.0.wrapping_add(1);
-        commands.spawn((
-            Name::new("Zombie"),
-            ZombieBody {
-                id: next_id.0,
-                variant: variant.unwrap_or((rng.next_u64() % 256) as u8),
-            },
-            SimPosition(position),
-            Facing(zombie::facing_of(yaw)),
-            zombie_brain::ZombieMind::default(),
-        ));
+        let variant = variant.unwrap_or((rng.next_u64() % 256) as u8);
+        commands.spawn(zombie::zombie_body(zombie::ZombieId(next_id.0), variant, position, zombie::facing_of(yaw)));
     }
 }
