@@ -26,22 +26,18 @@ use shared::{Facing, Player, PlayerInput};
 use crate::zombie_damage::DamageZombie;
 use shared::tick::Tick;
 
-pub struct VehicleWearPlugin;
-
-impl Plugin for VehicleWearPlugin {
-    fn build(&self, app: &mut App) {
-        app.add_observer(add_wear).add_systems(
-            FixedUpdate,
-            (
-                service_vehicles.in_set(Tick::Input).before(VehicleSystems::Seats),
-                (wear_vehicles, ram_zombies)
-                    .chain()
-                    .in_set(Tick::Move)
-                    .after(VehicleSystems::Drive)
-                    .before(shared::MoveSet::Prepare),
-            ),
-        );
-    }
+pub(crate) fn plugin(app: &mut App) {
+    app.add_observer(add_wear).add_systems(
+        FixedUpdate,
+        (
+            service_vehicles.in_set(Tick::Input).before(VehicleSystems::Seats),
+            (wear_vehicles, ram_zombies)
+                .chain()
+                .in_set(Tick::Move)
+                .after(VehicleSystems::Drive)
+                .before(shared::MoveSet::Prepare),
+        ),
+    );
 }
 
 /// Новая машина: полный бак и целая, если тот, кто её поставил, не решил иначе.

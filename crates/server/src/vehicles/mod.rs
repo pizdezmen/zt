@@ -1,5 +1,8 @@
 //! Машины на сервере: сесть и выйти, первая машина у места появления, как
-//! поставить машину.
+//! поставить машину. Топливо, поломки и наезд на зомби в [`wear`] (часть той
+//! же механики, поэтому порядок с `VehicleSystems` задаётся там прямо).
+
+pub mod wear;
 
 use bevy::prelude::*;
 use lightyear::connection::client::Connected;
@@ -11,7 +14,7 @@ use shared::tick::Tick;
 use shared::vehicle::{self, Vehicle, VehicleKind, VehicleState};
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(
+    app.add_plugins(wear::plugin).add_systems(
         FixedUpdate,
         (
             vehicle::seat_requests.in_set(vehicle::VehicleSystems::Seats),

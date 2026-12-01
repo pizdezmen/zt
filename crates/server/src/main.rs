@@ -6,42 +6,24 @@
 //! `--dev`: меню разработчика работает у всех игроков (см. [`shared::dev`]).
 
 use bevy::{app::ScheduleRunnerPlugin, log::LogPlugin, prelude::*, state::app::StatesPlugin};
-use lightyear::prelude::server::ServerPlugins;
-use server::{GameServerPlugin, insert_terrain, log_perf, spawn_network_server, start_server, world};
-use shared::{DEFAULT_PORT, SharedPlugin, TICK_DURATION};
+use server::{DedicatedServerPlugin, world};
+use shared::{DEFAULT_PORT, TICK_DURATION};
 
 fn main() {
-    let port = parse_port().unwrap_or(DEFAULT_PORT);
-
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins
-            .set(ScheduleRunnerPlugin::run_loop(TICK_DURATION))
-            .set(shared::server_task_pools()),
-        LogPlugin::default(),
-        StatesPlugin,
-    ))
-    .add_plugins(ServerPlugins {
-        tick_duration: TICK_DURATION,
-    })
-    .add_plugins((SharedPlugin, GameServerPlugin))
-    .add_systems(Startup, start_server)
-    .add_systems(
-        Update,
-        log_perf.run_if(resource_changed::<shared::perf::PerfReport>),
-    );
-
-    let args = world::WorldArgs::from_env();
-    let (terrain, plan) = world::load_or_create(&args);
-    insert_terrain(app.world_mut(), terrain, plan);
-    server::saves::insert_saves(app.world_mut(), &args.name);
-    if std::env::args().any(|a| a == "--dev") {
-        app.insert_resource(shared::dev::DevMode);
-        warn!("Режим разработчика (--dev): меню разработчика работает у всех игроков");
-    }
-    spawn_network_server(app.world_mut(), port);
-    info!("Сервер слушает UDP-порт {port}");
-    app.run();
+    App::new()
+        .add_plugins((
+            MinimalPlugins
+                .set(ScheduleRunnerPlugin::run_loop(TICK_DURATION))
+                .set(shared::server_task_pools()),
+            LogPlugin::default(),
+            StatesPlugin,
+        ))
+        .add_plugins(DedicatedServerPlugin {
+            port: parse_port().unwrap_or(DEFAULT_PORT),
+            world: world::WorldArgs::from_env(),
+            dev: std::env::args().any(|a| a == "--dev"),
+        })
+        .run();
 }
 
 fn parse_port() -> Option<u16> {

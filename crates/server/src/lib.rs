@@ -21,7 +21,6 @@ pub mod population;
 pub mod ron_file;
 pub mod saves;
 pub mod terrain_upload;
-pub mod vehicle_wear;
 pub mod vehicles;
 pub mod weapon;
 pub mod world;
@@ -69,7 +68,40 @@ impl Plugin for GameServerPlugin {
             population::PopulationPlugin,
             world_cars::WorldCarsPlugin,
             vehicles::plugin,
-            vehicle_wear::VehicleWearPlugin,
         ));
+    }
+}
+
+/// Сборка выделенного сервера (без окна): общая логика, механики сервера,
+/// мир с диска, сеть на порту и замеры в журнал. `main` только создаёт
+/// `App`, добавляет её и запускает.
+pub struct DedicatedServerPlugin {
+    /// UDP-порт.
+    pub port: u16,
+    /// Какой мир загрузить или создать.
+    pub world: world::WorldArgs,
+    /// Меню разработчика работает у всех игроков (`--dev`).
+    pub dev: bool,
+}
+
+impl Plugin for DedicatedServerPlugin {
+    fn build(&self, app: &mut App) {
+        use lightyear::prelude::server::ServerPlugins;
+        app.add_plugins(ServerPlugins {
+            tick_duration: shared::TICK_DURATION,
+        })
+        .add_plugins((shared::SharedPlugin, GameServerPlugin))
+        .add_systems(Startup, start_server)
+        .add_systems(Update, log_perf.run_if(resource_changed::<shared::perf::PerfReport>));
+
+        let (terrain, plan) = world::load_or_create(&self.world);
+        insert_terrain(app.world_mut(), terrain, plan);
+        saves::insert_saves(app.world_mut(), &self.world.name);
+        if self.dev {
+            app.insert_resource(shared::dev::DevMode);
+            warn!("Режим разработчика (--dev): меню разработчика работает у всех игроков");
+        }
+        spawn_network_server(app.world_mut(), self.port);
+        info!("Сервер слушает UDP-порт {}", self.port);
     }
 }

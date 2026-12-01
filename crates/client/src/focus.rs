@@ -14,7 +14,23 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use crate::net::GameState;
-use crate::ui::Screen;
+
+/// Открытый экран меню (`ui` рисует его и переключает). `None` = идёт
+/// игра без меню.
+#[derive(Resource, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Screen {
+    #[default]
+    Main,
+    /// Одиночная игра: список миров.
+    Worlds,
+    NewWorld,
+    Multiplayer,
+    Pause,
+    /// Пауза: пригласить друга из Steam.
+    Invite,
+    Settings,
+    None,
+}
 
 /// Окно поверх игры. Открыто не больше одного: открыл другое, прошлое закрылось.
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +61,7 @@ pub struct FocusPlugin;
 impl Plugin for FocusPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Panel>()
+            .init_resource::<Screen>()
             .add_systems(PreUpdate, close_panel_outside_game);
     }
 }

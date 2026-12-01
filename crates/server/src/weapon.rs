@@ -73,9 +73,7 @@ impl Plugin for WeaponPlugin {
                 (handle_fire, handle_reload).chain().in_set(Tick::Input),
                 handle_hits.in_set(Tick::Hits),
                 finish_reload.in_set(Tick::Effects),
-                // Сначала инвентарь (там патроны), потом состояние оружия:
-                // оба идут хозяину по одному каналу, по порядку.
-                send_status.in_set(Tick::Send).after(crate::inventory::SendInventory),
+                send_status.in_set(Tick::Send),
             ),
         );
     }

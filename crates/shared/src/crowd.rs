@@ -33,7 +33,7 @@ use crate::seat::Seated;
 pub fn plugin(app: &mut App) {
     app.add_systems(
         FixedUpdate,
-        push_bodies.in_set(MoveSet::Step).after(crate::movement::simulate_characters),
+        push_bodies.in_set(MoveSet::Push),
     );
 }
 

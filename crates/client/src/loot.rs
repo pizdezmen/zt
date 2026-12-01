@@ -24,6 +24,13 @@ const TARGET_DISTANCE: f32 = OPEN_DISTANCE - 0.2;
 
 pub struct LootPlugin;
 
+/// Игра остановлена: открытого хранилища прошлого мира больше нет.
+fn forget_container(mut ended: MessageReader<crate::net::SessionEnded>, mut mine: ResMut<MyContainer>) {
+    if ended.read().count() > 0 {
+        *mine = MyContainer::default();
+    }
+}
+
 impl Plugin for LootPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ContainerTarget>()
@@ -33,7 +40,7 @@ impl Plugin for LootPlugin {
                 PreUpdate,
                 (
                     find_target,
-                    receive.after(lightyear::prelude::MessageSystems::Receive),
+                    (forget_container, receive).chain().after(lightyear::prelude::MessageSystems::Receive),
                 ),
             )
             .add_systems(Update, (open_on_use, close_with_screen, show_hint).chain());

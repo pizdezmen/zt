@@ -5,7 +5,6 @@ use lightyear::connection::client::Connected;
 use lightyear::connection::host::HostClient;
 use lightyear::prelude::server::*;
 use lightyear::prelude::*;
-use shared::inventory_net::Outfit;
 use shared::needs::Stamina;
 use shared::terrain::{Plan, Terrain};
 use shared::vehicle::HandledUse;
@@ -20,6 +19,22 @@ pub fn plugin(app: &mut App) {
 /// перебирать всех игроков.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlayerEntity(pub Entity);
+
+/// Персонаж игрока на сервере. Собирается только здесь. `state`: с чем
+/// игрок пришёл (инвентарь, здоровье, сытость, травмы; см.
+/// [`crate::saves::PlayerSave::state`]). Сеть (кому слать, кто управляет)
+/// добавляет [`on_connected`].
+pub fn player_body(position: Vec3, facing: Facing, state: impl Bundle) -> impl Bundle {
+    (
+        Name::new("Player"),
+        Player,
+        SimPosition(position),
+        facing,
+        HandledUse::default(),
+        Stamina::default(),
+        state,
+    )
+}
 
 /// Клиент подключился: создаём ему персонажа (рельеф и зомби ему шлют
 /// `terrain_upload` и `zombie_net`).
@@ -40,9 +55,6 @@ fn on_connected(
     let client_id = client_id.0;
     let save_key = crate::saves::SaveKey::of(client_id, is_host);
     let saved = crate::saves::starting_player(saves.as_deref(), &save_key);
-    let inv = saved.inventory;
-    // Здоровье, сытость, вода и травмы: как ушёл. Нет в файле: всё полное.
-    let vitals = saved.vitals.unwrap_or_default();
     let (position, facing) = match saved.place {
         // Был здесь раньше: туда же, где ушёл (не ниже земли и не за краем).
         Some(place) => {
@@ -72,14 +84,7 @@ fn on_connected(
     let interpolate = NetworkTarget::AllExcept(skip.into_iter().collect());
     let entity = commands
         .spawn((
-            Name::new("Player"),
-            Player,
-            SimPosition(position),
-            facing,
-            HandledUse::default(),
-            (Stamina::default(), vitals.needs(), vitals.health(), vitals.injuries),
-            Outfit::of(&inv),
-            inv,
+            player_body(position, facing, saved.state()),
             save_key,
             Replicate::to_clients(NetworkTarget::All),
             PredictionTarget::to_clients(NetworkTarget::Single(client_id)),

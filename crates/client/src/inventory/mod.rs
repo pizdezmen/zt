@@ -58,10 +58,17 @@ fn receive_inventory(
     }
 }
 
+/// Игра остановлена: инвентаря прошлого мира больше нет.
+fn forget_inventory(mut ended: MessageReader<crate::net::SessionEnded>, mut mine: ResMut<MyInventory>) {
+    if ended.read().count() > 0 {
+        *mine = MyInventory::default();
+    }
+}
+
 impl Plugin for InventoryUiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MyInventory>()
-            .add_systems(PreUpdate, receive_inventory.after(MessageSystems::Receive))
+            .add_systems(PreUpdate, (forget_inventory, receive_inventory).chain().after(MessageSystems::Receive))
             .init_resource::<Drag>()
             .add_systems(Startup, screen::spawn_hover_name)
             .add_systems(

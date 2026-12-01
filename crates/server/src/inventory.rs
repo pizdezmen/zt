@@ -26,10 +26,6 @@ use shared::tick::Tick;
 
 pub struct InventoryPlugin;
 
-/// Отправка инвентаря хозяину (после всех изменений за тик).
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub struct SendInventory;
-
 /// У игрока открыто это хранилище.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Looking(pub ContainerKey);
@@ -47,7 +43,7 @@ impl Plugin for InventoryPlugin {
                 (
                     handle_requests.in_set(Tick::Input),
                     close_when_far.in_set(Tick::Effects),
-                    (send_containers, (send_to_owner, update_outfit).in_set(SendInventory))
+                    (send_containers, (send_to_owner, update_outfit))
                         .chain()
                         .in_set(Tick::Send),
                 ),

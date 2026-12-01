@@ -142,7 +142,21 @@ impl Plugin for NetPlugin {
         ))
         .init_state::<GameState>()
         .init_resource::<SessionError>()
-        .add_systems(Update, watch_connection.run_if(in_state(GameState::InGame)));
+        .add_message::<steam::InviteAccepted>()
+        .add_message::<SessionEnded>()
+        .add_systems(Update, (join_invited, watch_connection.run_if(in_state(GameState::InGame))));
+    }
+}
+
+/// Игра остановлена (вышли в меню или переключились на другую): механики
+/// забывают своё про прошлый мир.
+#[derive(Message, Clone, Copy, Debug)]
+pub struct SessionEnded;
+
+/// Принял приглашение друга в Steam: подключаюсь к нему.
+fn join_invited(mut accepted: MessageReader<steam::InviteAccepted>, mut commands: Commands) {
+    if let Some(invite) = accepted.read().last() {
+        commands.queue(StartGame(Mode::Steam(invite.host)));
     }
 }
 
@@ -360,8 +374,7 @@ fn leave(world: &mut World) {
     world.remove_resource::<TerrainFile>();
     world.remove_resource::<PredictionManager>();
     world.insert_resource(TerrainDownload::default());
-    world.insert_resource(crate::inventory::MyInventory::default());
-    world.insert_resource(crate::loot::MyContainer::default());
+    world.write_message(SessionEnded);
     world
         .resource_mut::<NextState<GameState>>()
         .set(GameState::Menu);

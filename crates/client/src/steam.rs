@@ -20,7 +20,6 @@ use lightyear::prelude::steamworks::{
     self, FriendFlags, FriendState, GameRichPresenceJoinRequested, SteamId,
 };
 
-use crate::net::{Mode, StartGame};
 
 /// Номер игры в Steam. 480 = тестовый номер Valve для разработки.
 /// Когда будет свой номер, поменять здесь.
@@ -81,7 +80,8 @@ pub fn init(app: &mut App) {
     // Приглашения слушаем всё время, пока игра открыта.
     std::mem::forget(handle);
     info!("Steam открыт, мой Steam ID {my_id}");
-    app.insert_resource(SteamworksSockets::Client(client))
+    app.add_message::<InviteAccepted>()
+        .insert_resource(SteamworksSockets::Client(client))
         .insert_resource(Steam {
             my_id,
             invites: Mutex::new(receiver),
@@ -94,14 +94,21 @@ fn run_callbacks(sockets: Res<SteamworksSockets>) {
     sockets.run_callbacks();
 }
 
-/// Друг пригласил, и я принял приглашение в Steam: подключаюсь к нему.
-fn accept_invites(steam: Res<Steam>, mut commands: Commands) {
+/// Я принял в Steam приглашение друга с этим Steam ID. Подключается к
+/// нему сеть (`net`).
+#[derive(Message, Clone, Copy, Debug)]
+pub struct InviteAccepted {
+    pub host: u64,
+}
+
+/// Друг пригласил, и я принял приглашение в Steam.
+fn accept_invites(steam: Res<Steam>, mut accepted: MessageWriter<InviteAccepted>) {
     let Ok(invites) = steam.invites.lock() else {
         return;
     };
     if let Some(host) = invites.try_iter().last() {
         info!("Принято приглашение Steam, подключаюсь к {host}");
-        commands.queue(StartGame(Mode::Steam(host)));
+        accepted.write(InviteAccepted { host });
     }
 }
 
