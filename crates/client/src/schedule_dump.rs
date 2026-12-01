@@ -42,8 +42,14 @@ pub fn write(app: &mut App, dir: &Path) {
     app.cleanup();
     std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("Не создать папку {}: {e}", dir.display()));
 
-    let mut labels: Vec<InternedScheduleLabel> =
-        app.world().resource::<Schedules>().iter().map(|(label, _)| label).collect();
+    // Пустые расписания (служебные метки физики и т. п.) пропускаем.
+    let mut labels: Vec<InternedScheduleLabel> = app
+        .world()
+        .resource::<Schedules>()
+        .iter()
+        .filter(|(_, schedule)| schedule.systems_len() > 0)
+        .map(|(_, schedule)| schedule.label())
+        .collect();
     labels.sort_by_key(|label| format!("{label:?}"));
 
     let has_graphviz = Command::new("dot").arg("-V").output().is_ok();
