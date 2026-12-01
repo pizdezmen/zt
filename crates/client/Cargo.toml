@@ -7,6 +7,10 @@ version.workspace = true
 name = "game"
 path = "src/main.rs"
 
+[features]
+# Замеры для профайлера Tracy: `--features tracy` (см. docs/profiling.md).
+tracy = ["bevy/trace_tracy"]
+
 [dependencies]
 shared = { path = "../shared" }
 worldgen = { path = "../worldgen" }
@@ -17,3 +21,5 @@ lightyear = { workspace = true, features = ["std", "client", "server", "netcode"
 serde = { workspace = true }
 avian3d = { workspace = true }
 ron = "0.12"
+# Схема порядка систем: `--dump-schedules` (см. src/schedule_dump.rs).
+bevy_mod_debugdump = { version = "0.17", default-features = false }
