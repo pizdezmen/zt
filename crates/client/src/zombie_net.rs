@@ -57,7 +57,7 @@ struct Known {
     entity: Option<Entity>,
     /// Номер последней применённой рассылки.
     seq: u32,
-    /// Когда зомби последний раз приходил, с.
+    /// Когда зомби последний раз приходил, с игрового времени.
     heard: f64,
 }
 
@@ -153,26 +153,28 @@ fn apply(zombie: &mut Zombie, state: &ZombieState) {
 
 fn receive_zombies(
     time: Res<Time<Real>>,
+    game: Res<Time>,
     mut receivers: Query<&mut MessageReceiver<ZombieUpdate>, With<Client>>,
     mut known: ResMut<KnownZombies>,
     mut zombies: Query<(&mut Zombie, &mut ZombieSamples)>,
     mut commands: Commands,
 ) {
     let now = time.elapsed_secs_f64();
+    let heard = game.elapsed_secs_f64();
     for mut receiver in &mut receivers {
         for update in receiver.receive() {
             for (id, state) in read_entries(update.origin, &update.entries) {
                 let entry = known.0.entry(id).or_insert(Known {
                     entity: None,
                     seq: update.seq,
-                    heard: now,
+                    heard,
                 });
                 // Пришло старое (пакеты могут меняться местами): пропускаем.
                 if update.seq.wrapping_sub(entry.seq) > u32::MAX / 2 {
                     continue;
                 }
                 entry.seq = update.seq;
-                entry.heard = now;
+                entry.heard = heard;
                 match entry.entity.and_then(|e| zombies.get_mut(e).ok()) {
                     Some((mut zombie, mut samples)) => {
                         if zombie.position != state.position()
@@ -228,7 +230,12 @@ fn receive_zombies(
 
 /// Зомби, который давно не приходил (потерялось сообщение, что он ушёл),
 /// убираем.
-fn forget_silent(time: Res<Time<Real>>, mut known: ResMut<KnownZombies>, mut commands: Commands) {
+///
+/// Время игровое, не настоящее: сервер повторяет зомби по своему игровому
+/// времени, а при кадре дольше 0,25 с игровое время отстаёт от настоящего.
+/// По настоящему времени клиент на 3 кадрах в секунду забывал и заново
+/// создавал сотни зомби каждый кадр, и кадр от этого становился ещё дольше.
+fn forget_silent(time: Res<Time>, mut known: ResMut<KnownZombies>, mut commands: Commands) {
     let now = time.elapsed_secs_f64();
     known.0.retain(|_, entry| {
         let silent = now - entry.heard > FORGET_SECS as f64;
