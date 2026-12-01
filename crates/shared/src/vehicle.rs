@@ -218,7 +218,11 @@ impl Plugin for VehiclePlugin {
         app.add_observer(add_body)
             .configure_sets(
                 FixedUpdate,
-                (VehicleSystems::Seats, VehicleSystems::Drive).chain(),
+                (
+                    VehicleSystems::Seats.in_set(crate::tick::Tick::Input),
+                    VehicleSystems::Drive.in_set(crate::tick::Tick::Move),
+                )
+                    .chain(),
             )
             .add_systems(
                 FixedUpdate,

@@ -984,7 +984,7 @@ fn swing_without_bat_does_nothing() {
 fn world_zombies_wake_near_player() {
     use ::server::changes::{Change, Thing, WorldChanges};
     use ::server::population::{Population, RESIDENT_ID_BASE, Resident, SLEEP_RADIUS, WAKE_RADIUS};
-    use ::server::zombie_net::ZombieKills;
+    use ::server::zombie_damage::DamageZombie;
 
     let (terrain, plan) = worldgen::plan::build_world(42, 2048);
     let plan = shared::terrain::Plan::new(plan, &terrain);
@@ -1039,9 +1039,12 @@ fn world_zombies_wake_near_player() {
         .find(|(_, b, _)| b.id == victim)
         .map(|(e, _, r)| (e, r.home))
         .unwrap();
-    server.world_mut().despawn(entity);
-    server.world_mut().resource_mut::<ZombieKills>().0.push(victim);
+    server.world_mut().write_message(DamageZombie {
+        id: victim,
+        amount: 1000.0,
+    });
     run_both(&mut server, &mut client, Duration::from_millis(500));
+    assert!(server.world().get_entity(entity).is_err(), "тело не убрано");
     assert!(server.world().resource::<Population>().record(victim).is_none());
     assert_eq!(server.world().resource::<Population>().killed, 1);
     let saved = server
