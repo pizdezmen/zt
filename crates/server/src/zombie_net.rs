@@ -13,6 +13,8 @@ use lightyear::prelude::*;
 use shared::zombie::ZombieBody;
 
 use crate::population::{self, Population};
+use crate::zombie_damage::ZombieKilled;
+use shared::tick::Tick;
 use crate::zombie_brain::ZombieMind;
 use shared::zombie_net::{
     ENTRIES_PER_MESSAGE, ENTRY_BYTES, FAR_EVERY, MID_EVERY, LEFT_PER_MESSAGE, REFRESH_SECS, REPEATS,
@@ -49,10 +51,26 @@ pub struct ZombieSync {
     dying: Vec<(u32, u8)>,
 }
 
-/// Зомби, убитые с прошлой рассылки (номера). Пишет `weapon`, рассылка
-/// сообщает о них игрокам и очищает список.
+/// Зомби, убитые с прошлой рассылки (номера): копятся из [`ZombieKilled`]
+/// каждый тик, рассылка сообщает о них игрокам и очищает список.
 #[derive(Resource, Default)]
-pub struct ZombieKills(pub Vec<u32>);
+struct PendingKills(Vec<u32>);
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<ZombieSendClock>()
+        .init_resource::<PendingKills>()
+        .add_systems(
+            FixedUpdate,
+            (
+                remember_kills.in_set(Tick::Effects),
+                send_zombies.in_set(Tick::Send),
+            ),
+        );
+}
+
+fn remember_kills(mut killed: MessageReader<ZombieKilled>, mut pending: ResMut<PendingKills>) {
+    pending.0.extend(killed.read().map(|k| k.id));
+}
 
 /// Номер рассылки и время до следующей.
 #[derive(Resource)]
@@ -74,7 +92,7 @@ fn cell_of(p: Vec3) -> IVec2 {
     IVec2::new((p.x / CELL).floor() as i32, (p.z / CELL).floor() as i32)
 }
 
-pub fn send_zombies(
+fn send_zombies(
     time: Res<Time>,
     mut clock: ResMut<ZombieSendClock>,
     bodies: Query<(&ZombieBody, &SimPosition, &Facing, &MotionState, Option<&ZombieMind>)>,
@@ -84,11 +102,12 @@ pub fn send_zombies(
         (&mut ZombieSync, &mut MessageSender<ZombieUpdate>, Option<&crate::PlayerEntity>),
         With<ClientOf>,
     >,
-    mut kills: ResMut<ZombieKills>,
+    mut kills: ResMut<PendingKills>,
     population: Option<Res<Population>>,
 ) {
-    // Медленный кадр (меньше 20 в секунду) пропускает рассылки: номер
-    // рассылки сдвигаем на все прошедшие, иначе очередь повторов (каждый
+    // Рассылка по таймеру внутри тиков: если тиков меньше 20 в секунду
+    // (сервер не успевает), рассылки пропускаются; номер рассылки сдвигаем на
+    // все прошедшие, иначе очередь повторов (каждый
     // зомби раз в REFRESH_SECS) замедляется, клиент забывает стоящих зомби
     // и создаёт их модели заново, отчего кадр ещё медленнее.
     let rounds = clock.timer.tick(time.delta()).times_finished_this_tick();

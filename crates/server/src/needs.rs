@@ -5,6 +5,8 @@
 //! считается в движении (`shared`), травмы от ударов в `zombie_brain`.
 
 use bevy::prelude::*;
+
+use crate::inbox::Inbox;
 use lightyear::prelude::server::ClientOf;
 use lightyear::prelude::*;
 use shared::inventory::{Inventory, ItemCatalog};
@@ -12,19 +14,22 @@ use shared::inventory_net::InventoryChannel;
 use shared::injuries::{Injuries, hunger_rate};
 use shared::needs::{Consume, Needs, NeedsStatus, consumable, use_item, worth_using};
 use shared::player_health::{self, PlayerHealth};
+use shared::tick::Tick;
 
 pub struct NeedsPlugin;
 
 impl Plugin for NeedsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(FixedUpdate, (drain, hurt).chain())
-            .add_systems(
-                Update,
-                // Съеденная вещь уходит из инвентаря: после этого инвентарь
-                // отправляется хозяину (`SendInventory`).
-                consume.before(crate::inventory::SendInventory),
-            )
-            .add_systems(Update, send_to_owner.after(consume));
+        app.add_plugins(crate::inbox::plugin::<Consume>).add_systems(
+            FixedUpdate,
+            (
+                // Съеденная вещь уходит из инвентаря; инвентарь уйдёт хозяину
+                // в фазе рассылки.
+                consume.in_set(Tick::Input),
+                (drain, hurt).chain().in_set(Tick::Effects),
+                send_to_owner.in_set(Tick::Send),
+            ),
+        );
     }
 }
 
@@ -51,12 +56,12 @@ fn hurt(time: Res<Time>, mut players: Query<(&Needs, &Injuries, &mut PlayerHealt
 }
 
 fn consume(
-    mut receivers: Query<(&mut MessageReceiver<Consume>, Option<&crate::PlayerEntity>), With<ClientOf>>,
+    mut receivers: Query<(&mut Inbox<Consume>, Option<&crate::PlayerEntity>), With<ClientOf>>,
     mut players: Query<(&mut Inventory, &mut Needs, Option<&mut PlayerHealth>, Option<&mut Injuries>)>,
     catalog: Res<ItemCatalog>,
 ) {
     for (mut receiver, me) in &mut receivers {
-        let count = receiver.receive().count();
+        let count = receiver.drain().count();
         let Some((mut inv, mut needs, mut health, mut injuries)) = me.and_then(|me| players.get_mut(me.0).ok()) else {
             continue;
         };
