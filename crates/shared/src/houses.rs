@@ -21,7 +21,7 @@ use worldgen::building::{
 use worldgen::furniture::{Furniture, FurnitureCatalog};
 use worldgen::plan::{PlanHouse, WorldPlan};
 
-use crate::physics::{StreamCharacters, StreamVehicles, stream_points};
+use crate::stream::{StreamCharacters, StreamLoaders, stream_points};
 use crate::terrain::{BuiltFor, Plan, Terrain, TerrainData};
 
 /// Дома ближе этого расстояния до персонажа загружаются в физику, м.
@@ -347,7 +347,7 @@ fn stream_house_bodies(
     terrain: Option<Res<Terrain>>,
     plan: Option<Res<Plan>>,
     characters: StreamCharacters,
-    vehicles: StreamVehicles,
+    vehicles: StreamLoaders,
     mut bodies: ResMut<HouseBodies>,
     mut commands: Commands,
 ) {
@@ -414,7 +414,7 @@ fn stream_house_bodies(
                 HouseBody(i),
                 RigidBody::Static,
                 collider,
-                crate::physics::world_layers(),
+                crate::layers::world_layers(),
                 house_transform(house),
             ))
             .id();

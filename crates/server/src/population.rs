@@ -36,7 +36,7 @@ use worldgen::population::populate;
 
 use crate::changes::{Change, Thing, WorldChanges};
 use crate::zombie_brain::ZombieMind;
-use crate::zombie_damage::ZombieKilled;
+use crate::zombie_damage::{DamageZombie, ZombieKilled};
 use shared::tick::Tick;
 
 /// Ближе этого к игроку запись становится телом, м.
@@ -57,9 +57,12 @@ impl Plugin for PopulationPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             FixedUpdate,
-            (build_population, record_kills, wake_and_sleep)
-                .chain()
-                .in_set(Tick::Effects),
+            (
+                wound_records.in_set(Tick::Damage),
+                (build_population, record_kills, wake_and_sleep)
+                    .chain()
+                    .in_set(Tick::Effects),
+            ),
         );
     }
 }
@@ -175,8 +178,8 @@ impl Population {
         (self.cell_of.len(), self.awake.len())
     }
 
-    /// Урон зомби, который сейчас записью. `true`: убит (`zombie_damage`
-    /// сообщит [`ZombieKilled`], запись уберёт [`record_kills`]).
+    /// Урон зомби, который сейчас записью. `true`: убит (запись уберёт
+    /// [`record_kills`]).
     pub fn wound(&mut self, id: u32, damage: f32) -> bool {
         let Some(cell) = self.cell_of.get(&id) else { return false };
         let Some(record) = self.cells.get_mut(cell).and_then(|rs| rs.iter_mut().find(|r| r.id == id)) else {
@@ -233,6 +236,27 @@ fn build_population(
         started.elapsed().as_secs_f32() * 1000.0
     );
     commands.insert_resource(pop);
+}
+
+/// Урон зомби мира, который сейчас записью (тела нет, урон телам снимает
+/// `zombie_damage`). Убит: [`ZombieKilled`], как и для тела. Убитый на этом
+/// тике второй раз не умирает.
+fn wound_records(
+    mut damage: MessageReader<DamageZombie>,
+    mut killed: MessageWriter<ZombieKilled>,
+    population: Option<ResMut<Population>>,
+) {
+    let Some(mut population) = population else {
+        damage.clear();
+        return;
+    };
+    let mut dead = bevy::platform::collections::HashSet::new();
+    for hit in damage.read() {
+        if !dead.contains(&hit.id) && population.wound(hit.id, hit.amount) {
+            dead.insert(hit.id);
+            killed.write(ZombieKilled { id: hit.id });
+        }
+    }
 }
 
 /// Убитые зомби мира пропадают насовсем (кто умер, решает `zombie_damage`).

@@ -38,7 +38,7 @@ impl Plugin for VehicleWearPlugin {
                     .chain()
                     .in_set(Tick::Move)
                     .after(VehicleSystems::Drive)
-                    .before(shared::simulate_characters),
+                    .before(shared::MoveSet::Prepare),
             ),
         );
     }

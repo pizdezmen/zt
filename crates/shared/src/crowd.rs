@@ -25,13 +25,21 @@ use lightyear::prelude::Interpolated;
 
 use crate::movement::{
     BODY_RADIUS, CROUCHING_HEIGHT, Character, Facing, MotionState, Rest, STANDING_HEIGHT,
-    SimPosition, Stance, Velocity, body_filter, body_shape,
+    SimPosition, Stance, Velocity, body_filter, body_shape, BotInput, MoveSet,
 };
 use crate::seat::Seated;
-use crate::zombie::{Zombie, ZombieBody};
 
-/// Нарисованное у клиента тело, в которое свой персонаж упирается (зомби с
-/// сервера, пробный зомби). Место = `Transform`, высота как у стоящего.
+/// Толкание сразу после шага движения.
+pub fn plugin(app: &mut App) {
+    app.add_systems(
+        FixedUpdate,
+        push_bodies.in_set(MoveSet::Step).after(crate::movement::simulate_characters),
+    );
+}
+
+/// Нарисованное у клиента тело, в которое свой персонаж упирается: копия
+/// тела, которым правит сервер (зомби). Место = `Transform`, высота как у
+/// стоящего.
 #[derive(Component, Default, Debug, Clone, Copy)]
 pub struct Obstacle;
 
@@ -79,8 +87,8 @@ pub fn push_bodies(
         (&SimPosition, &MotionState),
         (With<Character>, With<Interpolated>, Without<Seated>),
     >,
-    obstacles: Query<(&Transform, Has<Zombie>), (With<Obstacle>, Without<Character>)>,
-    zombie_bodies: Query<(), With<ZombieBody>>,
+    obstacles: Query<&Transform, (With<Obstacle>, Without<Character>)>,
+    bots: Query<(), (With<Character>, With<BotInput>, Without<Interpolated>)>,
 ) {
     let dt = time.delta_secs();
     if dt <= 0.0 {
@@ -112,14 +120,15 @@ pub fn push_bodies(
         movable: false,
         asleep: false,
     }));
-    // Нарисованные тела. Зомби с сервера берём, только если настоящих тел
-    // зомби в этом процессе нет (у клиента сетевой игры).
-    let real_zombies = !zombie_bodies.is_empty();
+    // Нарисованные тела. Берём, только если настоящих тел, которыми правит
+    // сервер, в этом процессе нет (у клиента сетевой игры). У хозяина своей
+    // игры они есть, и нарисованные копии лишние.
+    let real_bots = !bots.is_empty();
     bodies.extend(
         obstacles
             .iter()
-            .filter(|(_, from_server)| !(real_zombies && *from_server))
-            .map(|(t, _)| Body {
+            .filter(|_| !real_bots)
+            .map(|t| Body {
                 feet: t.translation,
                 height: STANDING_HEIGHT,
                 movable: false,
@@ -249,6 +258,7 @@ pub fn push_bodies(
 mod tests {
     use super::*;
     use crate::input::PlayerInput;
+    use crate::zombie::{Zombie, ZombieBody};
     use crate::movement::{Player, simulate_characters};
     use crate::physics::WorldPhysicsPlugin;
     use crate::terrain::{Terrain, TerrainSettings, generate};

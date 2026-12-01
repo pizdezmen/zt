@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::weapon::GunDef;
+use crate::item_defs::GunDef;
 
 /// Номер предмета в каталоге. По сети и в сохранениях идёт только он.
 pub type ItemId = u16;

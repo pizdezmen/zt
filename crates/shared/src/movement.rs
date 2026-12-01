@@ -18,9 +18,7 @@ use lightyear::prelude::input::native::ActionState;
 use serde::{Deserialize, Serialize};
 
 use crate::input::{HandledPresses, NewPresses, PlayerInput};
-use crate::injuries::Injuries;
-use crate::needs::Stamina;
-use crate::physics::GameLayer;
+use crate::layers::GameLayer;
 use crate::terrain::{Plan, Terrain};
 use crate::seat::Seated;
 use crate::water::{
@@ -86,109 +84,13 @@ pub enum MoveDir {
     Right,
 }
 
-/// Разовые действия: прыжок, кувырок, удары, жесты.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Reflect, Serialize, Deserialize)]
-pub enum Action {
-    Jump,
-    RunningJump,
-    Roll,
-    Slide,
-    Punch,
-    Kick,
-    Throw,
-    Wave,
-    ThumbsUp,
-    Point,
-    Drink,
-    /// Удар холодным оружием наотмашь (бита), см. [`crate::melee`].
-    Swing,
-    /// Удар сверху вниз (топор).
-    Chop,
-    /// Тычок (нож).
-    Stab,
-}
+pub use crate::action::Action;
 
-impl Action {
-    /// Длительность в секундах (по длине клипа с Mixamo, 30 кадров/с).
-    pub fn duration(self) -> f32 {
-        let frames = match self {
-            Action::Jump => 58.0,
-            Action::RunningJump => 28.0,
-            Action::Roll => 36.0,
-            Action::Slide => 47.0,
-            Action::Punch => 31.0,
-            Action::Kick => 66.0,
-            Action::Throw => 67.0,
-            Action::Wave => 143.0,
-            Action::ThumbsUp => 126.0,
-            Action::Point => 84.0,
-            Action::Drink => 267.0,
-            // Удары оружием без клипов (рука ведётся кодом у клиента), по
-            // ощущению: бита 0,8 с, топор 1 с, нож 0,5 с.
-            Action::Swing => 24.0,
-            Action::Chop => 30.0,
-            Action::Stab => 15.0,
-        };
-        frames / 30.0
-    }
-
-    /// Скорость вперёд во время действия, м/с. 0 = стоит на месте.
-    pub fn forward_speed(self) -> f32 {
-        match self {
-            Action::RunningJump => 4.5,
-            Action::Roll => 4.0,
-            Action::Slide => 4.5,
-            _ => 0.0,
-        }
-    }
-
-    /// Когда тело отрывается от земли (с начала действия, с) и с какой
-    /// скоростью вверх (м/с). Подобрано по клипам Mixamo: бёдра в анимации
-    /// поднимаются на ту же высоту и в то же время, что и тело в физике.
-    pub fn takeoff(self) -> Option<(f32, f32)> {
-        match self {
-            // Подъём бёдер 0,59 м, вершина на 0,83 с.
-            Action::Jump => Some((0.49, 3.4)),
-            // Подъём бёдер 0,44 м, вершина на 0,37 с.
-            Action::RunningJump => Some((0.07, 2.94)),
-            _ => None,
-        }
-    }
-
-    /// Высота объёма тела во время действия, если она не такая, как у позы.
-    fn body_height(self) -> Option<f32> {
-        match self {
-            Action::Roll | Action::Slide => Some(CROUCHING_HEIGHT),
-            _ => None,
-        }
-    }
-
-    /// Удар оружием: когда он доходит до цели, с от начала действия.
-    pub fn melee_hit_at(self) -> Option<f32> {
-        match self {
-            Action::Swing => Some(0.35),
-            Action::Chop => Some(0.5),
-            Action::Stab => Some(0.2),
-            _ => None,
-        }
-    }
-
-    /// Сколько выносливости стоит действие. Не хватает: не начинается.
-    pub fn stamina_cost(self) -> f32 {
-        match self {
-            Action::Swing => 12.0,
-            Action::Chop => 18.0,
-            Action::Stab => 6.0,
-            _ => 0.0,
-        }
-    }
-
-    /// Жесты прерываются, если игрок пошёл.
-    pub fn cancel_on_move(self) -> bool {
-        matches!(
-            self,
-            Action::Wave | Action::ThumbsUp | Action::Point | Action::Drink
-        )
+/// Высота объёма тела во время действия, если она не такая, как у позы.
+fn action_body_height(action: Action) -> Option<f32> {
+    match action {
+        Action::Roll | Action::Slide => Some(CROUCHING_HEIGHT),
+        _ => None,
     }
 }
 
@@ -262,7 +164,7 @@ pub struct Character;
 /// Персонаж игрока. Создаёт его сервер, клиентам он приходит по сети.
 /// Ввод приходит от игрока по сети (`ActionState<PlayerInput>`).
 #[derive(Component, Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[require(Character, crate::weapon::AimPose)]
+#[require(Character)]
 pub struct Player;
 
 /// Ввод персонажа, которым управляет не человек, а сервер (зомби).
@@ -351,7 +253,7 @@ pub fn body_shape(
     facing: Vec2,
     ground_up: Vec3,
 ) -> (Collider, Vec3, Quat) {
-    let height = action.and_then(Action::body_height).unwrap_or(match stance {
+    let height = action.and_then(action_body_height).unwrap_or(match stance {
         Stance::Standing => STANDING_HEIGHT,
         Stance::Crouching => CROUCHING_HEIGHT,
         Stance::Prone => 0.0,
@@ -408,6 +310,81 @@ fn find_ground(
 /// Тик одного персонажа идёт по шагам, каждый шаг своя функция ниже:
 /// сон, стоим ли на земле, позы и действия, куда хочет идти, вверх и вниз,
 /// протащить тело по миру, не провалиться под рельеф, итог тика, уснуть.
+/// Что механики разрешают персонажу на этом тике. Механики (выносливость,
+/// травмы...) заполняют его в [`MoveSet::Limits`], шаг движения только
+/// читает; в [`MoveSet::Prepare`] он снова становится «можно всё, сил нет».
+/// Нет компонента: то же, что по умолчанию (так у зомби).
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct MoveLimits {
+    /// Можно бежать.
+    pub can_sprint: bool,
+    /// Сколько сил есть на действие ([`Action::effort_cost`]). Действие
+    /// дороже не начинается.
+    pub effort: f32,
+}
+
+impl Default for MoveLimits {
+    fn default() -> Self {
+        Self {
+            can_sprint: true,
+            effort: 0.0,
+        }
+    }
+}
+
+/// Что персонаж сделал за этот тик (заполняет шаг движения): механики
+/// читают в [`MoveSet::Apply`], например выносливость тратит силы.
+/// В [`MoveSet::Prepare`] сбрасывается.
+#[derive(Component, Debug, Default, Clone, Copy, PartialEq)]
+pub struct MoveUsed {
+    /// Шаг движения на этом тике был (не спит, не сидит в машине).
+    pub stepped: bool,
+    /// Бежал.
+    pub sprinted: bool,
+    /// Сколько сил ушло на начатое действие.
+    pub effort: f32,
+}
+
+/// Части шага движения персонажей внутри фазы [`crate::tick::Tick::Move`].
+/// Механики встают в `Limits` (до шага) и `Apply` (после).
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MoveSet {
+    /// Ядро: ограничения снова по умолчанию.
+    Prepare,
+    /// Механики: заполняют [`MoveLimits`].
+    Limits,
+    /// Ядро: шаг движения ([`simulate_characters`]).
+    Step,
+    /// Механики: читают [`MoveUsed`].
+    Apply,
+}
+
+/// Шаг движения персонажей: части по порядку, сброс ограничений, сам шаг.
+pub fn plugin(app: &mut App) {
+    app.configure_sets(
+        FixedUpdate,
+        (MoveSet::Prepare, MoveSet::Limits, MoveSet::Step, MoveSet::Apply)
+            .chain()
+            .in_set(crate::tick::Tick::Move),
+    )
+    .add_systems(
+        FixedUpdate,
+        (
+            reset_limits.in_set(MoveSet::Prepare),
+            simulate_characters.in_set(MoveSet::Step),
+        ),
+    );
+}
+
+fn reset_limits(mut limits: Query<&mut MoveLimits>, mut used: Query<&mut MoveUsed>) {
+    for mut l in &mut limits {
+        *l = MoveLimits::default();
+    }
+    for mut u in &mut used {
+        *u = MoveUsed::default();
+    }
+}
+
 pub fn simulate_characters(
     time: Res<Time>,
     terrain: Option<Res<Terrain>>,
@@ -424,8 +401,8 @@ pub fn simulate_characters(
             &mut SimPosition,
             &mut PreviousSim,
             &mut HandledPresses,
-            Option<&mut Stamina>,
-            Option<&Injuries>,
+            Option<&MoveLimits>,
+            Option<&mut MoveUsed>,
         ),
         // Сидящий в машине не ходит (см. `seat`).
         (With<Character>, Without<Interpolated>, Without<Seated>),
@@ -447,7 +424,7 @@ pub fn simulate_characters(
     // пишет только своё. Поэтому персонажи идут по всем ядрам сразу, а
     // результат тот же, что по одному.
     characters.par_iter_mut().for_each(|item| {
-        let (player_input, bot_input, rest, state, facing, velocity, position, previous, handled, stamina, injuries) = item;
+        let (player_input, bot_input, rest, state, facing, velocity, position, previous, handled, limits, used) = item;
         // Ввод игрока или ввод от сервера. Нет ни того, ни другого: не считаем.
         let input = match (player_input, bot_input) {
             (Some(input), _) => &input.0,
@@ -471,8 +448,8 @@ pub fn simulate_characters(
             position,
             previous,
             handled,
-            stamina,
-            injuries,
+            limits.copied().unwrap_or_default(),
+            used,
         );
     });
 }
@@ -495,8 +472,8 @@ fn step_character(
     mut position: Mut<SimPosition>,
     mut previous: Mut<PreviousSim>,
     mut handled: Mut<HandledPresses>,
-    mut stamina: Option<Mut<Stamina>>,
-    injuries: Option<&Injuries>,
+    limits: MoveLimits,
+    mut used: Option<Mut<MoveUsed>>,
 ) {
     if stays_asleep(rest.as_mut(), idle, &mut previous, position.0, facing.0) {
         return;
@@ -558,18 +535,21 @@ fn step_character(
         && state.stance == Stance::Standing
         && state.action.is_none()
         && on_ground
-        // Выдохся: бежать не может, идёт обычным шагом.
-        && stamina.as_ref().is_none_or(|s| s.can_sprint())
-        // Со сломанной ногой не бегает.
-        && injuries.is_none_or(Injuries::can_sprint);
-    if let Some(stamina) = &mut stamina {
-        stamina.tick(sprinting, dt);
-    }
+        // Механики могут запретить бег (выдохся, сломана нога).
+        && limits.can_sprint;
+    let mut spent = 0.0;
 
     // --- Позы и разовые действия ---
     if on_ground {
         change_stance(&world, state, facing, &fresh, sprinting, move_dir, position.0);
-        start_requested_action(state, facing, &fresh, move_dir, stamina.as_deref_mut());
+        spent = start_requested_action(state, facing, &fresh, move_dir, limits.effort);
+    }
+    if let Some(used) = &mut used {
+        **used = MoveUsed {
+            stepped: true,
+            sprinted: sprinting,
+            effort: spent,
+        };
     }
     let takeoff = advance_action(state, dt, has_move);
 
@@ -893,20 +873,17 @@ fn start_requested_action(
     facing: &mut Facing,
     fresh: &NewPresses,
     move_dir: Vec2,
-    stamina: Option<&mut Stamina>,
-) {
-    let Some(action) = fresh.action else { return };
+    effort: f32,
+) -> f32 {
+    let Some(action) = fresh.action else { return 0.0 };
     let can_start = state.action.is_none_or(|a| a.action.cancel_on_move());
     if !can_start {
-        return;
+        return 0.0;
     }
     // Удар стоит сил: не хватает, не бьёт.
-    let cost = action.stamina_cost();
-    if cost > 0.0 {
-        let Some(stamina) = stamina else { return };
-        if state.stance != Stance::Standing || !stamina.spend(cost) {
-            return;
-        }
+    let cost = action.effort_cost();
+    if cost > 0.0 && (state.stance != Stance::Standing || effort < cost) {
+        return 0.0;
     }
     let action = match action {
         Action::Jump if state.speed > 2.0 => Action::RunningJump,
@@ -921,8 +898,9 @@ fn start_requested_action(
         _ if state.stance == Stance::Standing => {
             start_action(state, facing, action, move_dir);
         }
-        _ => {}
+        _ => return 0.0,
     }
+    cost
 }
 
 /// Время идёт для текущего действия: кончилось ли оно, не прервал ли его
@@ -1396,9 +1374,9 @@ mod tests {
     fn world_body(app: &App, x: f32, z: f32, lift: f32, collider: Collider, body: RigidBody) -> impl Bundle {
         let y = app.world().resource::<Terrain>().height(x, z) + lift;
         let layers = if body == RigidBody::Dynamic {
-            crate::physics::dynamic_layers()
+            crate::layers::dynamic_layers()
         } else {
-            crate::physics::world_layers()
+            crate::layers::world_layers()
         };
         (body, collider, layers, Transform::from_xyz(x, y, z))
     }

@@ -96,10 +96,6 @@ pub fn facing_of(yaw: f32) -> Vec2 {
     Vec2::new(yaw.sin(), yaw.cos())
 }
 
-pub fn register(app: &mut App) {
-    crate::zombie_net::register(app);
-}
-
 /// Радиус круга, в котором стоят `count` зомби.
 pub fn crowd_radius(count: u32) -> f32 {
     (count as f32 / (core::f32::consts::PI * ZOMBIES_PER_SQUARE_METER)).sqrt()
