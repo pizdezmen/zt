@@ -56,12 +56,22 @@ pub struct ZombiePlugin;
 impl Plugin for ZombiePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ZombieAnimLod>()
+            .init_resource::<crate::zombie_far::FarMeshes>()
             .add_systems(Startup, load_gltf)
             .add_systems(
                 Update,
                 (
                     prepare_assets.run_if(not(resource_exists::<ZombieAssets>)),
-                    (spawn_test_zombie.run_if(resource_exists::<Terrain>).run_if(resource_exists::<Plan>), add_models)
+                    (
+                        spawn_test_zombie.run_if(resource_exists::<Terrain>).run_if(resource_exists::<Plan>),
+                        (
+                            crate::zombie_far::start_bakers,
+                            crate::zombie_far::bake,
+                            crate::zombie_far::switch_models,
+                            add_models,
+                        )
+                            .chain(),
+                    )
                         .run_if(resource_exists::<ZombieAssets>),
                     attach_animations.run_if(resource_exists::<ZombieAssets>),
                     cycle_test_clips.run_if(resource_exists::<ZombieAssets>),
@@ -84,11 +94,11 @@ pub(crate) struct ZombieAssets {
     /// По имени, по порядку имён: номер модели зомби = место в этом списке
     /// (по модулю длины).
     pub(crate) scenes: Vec<(String, Handle<WorldAsset>)>,
-    graph: Handle<AnimationGraph>,
+    pub(crate) graph: Handle<AnimationGraph>,
     /// Пустой граф: с ним Bevy не считает кости зомби (кадр пропущен).
     frozen: Handle<AnimationGraph>,
     /// Узлы графа, какие нашлись, в порядке [`CLIPS`].
-    clips: Vec<AnimationNodeIndex>,
+    pub(crate) clips: Vec<AnimationNodeIndex>,
     /// Узел каждого клипа из [`CLIPS`] по его номеру (`None` = клипа нет).
     by_clip: [Option<AnimationNodeIndex>; CLIPS.len()],
 }
@@ -100,7 +110,7 @@ const RUN: usize = 2;
 const ATTACK: usize = 3;
 
 /// Имя дочерней сущности с моделью зомби.
-const MODEL_NAME: &str = "ZombieModel";
+pub(crate) const MODEL_NAME: &str = "ZombieModel";
 
 /// Висит на `AnimationPlayer` модели зомби с сервера.
 #[derive(Component)]
@@ -121,11 +131,13 @@ struct ZombieAnimator {
 #[derive(Resource, Debug)]
 pub struct ZombieAnimLod {
     pub enabled: bool,
+    /// Дальние зомби простой моделью без скелета (см. `zombie_far.rs`).
+    pub far_models: bool,
 }
 
 impl Default for ZombieAnimLod {
     fn default() -> Self {
-        Self { enabled: true }
+        Self { enabled: true, far_models: true }
     }
 }
 
@@ -177,7 +189,7 @@ struct TestZombie {
 
 /// Модель уже добавлена.
 #[derive(Component)]
-struct HasModel;
+pub(crate) struct HasModel;
 
 /// Висит на `AnimationPlayer` внутри модели пробного зомби.
 #[derive(Component)]
@@ -267,7 +279,10 @@ fn spawn_test_zombie(
 fn add_models(
     mut commands: Commands,
     assets: Res<ZombieAssets>,
-    zombies: Query<(Entity, Option<&Zombie>), (Or<(With<Zombie>, With<TestZombie>)>, Without<HasModel>)>,
+    zombies: Query<
+        (Entity, Option<&Zombie>),
+        (Or<(With<Zombie>, With<TestZombie>)>, Without<HasModel>, Without<crate::zombie_far::FarModel>),
+    >,
 ) {
     if assets.scenes.is_empty() {
         return;
@@ -312,7 +327,7 @@ fn add_models(
 }
 
 /// Где и как повёрнут зомби (модель смотрит в +Z).
-fn view_transform(z: &Zombie) -> Transform {
+pub(crate) fn view_transform(z: &Zombie) -> Transform {
     Transform::from_translation(z.position).with_rotation(Quat::from_rotation_y(z.yaw))
 }
 
@@ -669,6 +684,59 @@ mod bench {
             app.update();
         }
         start.elapsed().as_secs_f64() * 1000.0 / frames as f64
+    }
+
+    /// Толпа как в городе: `count` зомби по кругу радиусом 1 км вокруг
+    /// камеры (плотнее не нужно, дальность видимости 1 км), каждый десятый
+    /// идёт. Замер кадра без отрисовки: все полными моделями и дальние
+    /// простыми (`zombie_far.rs`).
+    #[test]
+    #[ignore]
+    fn zombie_far_bench() {
+        if !model_exists() {
+            eprintln!("нет zombies.glb, замер пропущен");
+            return;
+        }
+        for count in [1000usize, 4000] {
+            let mut app = app();
+            for n in 0..count {
+                // Равномерно по площади круга (золотой угол).
+                let r = 1000.0 * ((n as f32 + 0.5) / count as f32).sqrt();
+                let a = n as f32 * 2.399_963;
+                let p = Vec3::new(r * a.cos(), 0.0, r * a.sin());
+                let mut zombie = Zombie::standing(p, a, n as u8);
+                if n % 10 == 0 {
+                    zombie.gait = Some(Gait::Walk);
+                    zombie.speed = 1.4;
+                }
+                app.world_mut().spawn((Name::new("Zombie"), zombie));
+            }
+            let entities = |app: &mut App| app.world().entities().count_spawned();
+            let settle = |app: &mut App, far: bool| {
+                app.world_mut().resource_mut::<ZombieAnimLod>().far_models = far;
+                for _ in 0..3000 {
+                    app.update();
+                    let world = app.world_mut();
+                    let ready = world.get_resource::<crate::zombie_far::FarMeshes>().is_some_and(|f| f.ready());
+                    let near = world.query_filtered::<(), With<FootIk>>().iter(world).count();
+                    let far_n = world.query_filtered::<(), With<crate::zombie_far::FarModel>>().iter(world).count();
+                    if ready && near + far_n >= count && (far || far_n == 0) {
+                        return (near, far_n);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                panic!("модели зомби не загрузились");
+            };
+            let (near, far_n) = settle(&mut app, true);
+            let with_far = measure(&mut app, 120);
+            let ents_far = entities(&mut app);
+            settle(&mut app, false);
+            let all_full = measure(&mut app, 120);
+            let ents_full = entities(&mut app);
+            println!(
+                "зомби {count:>5}: все полными {all_full:6.1} мс ({ents_full} сущностей), дальние простыми {with_far:6.1} мс ({ents_far} сущностей, полных {near}, простых {far_n})"
+            );
+        }
     }
 
     #[test]

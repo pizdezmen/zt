@@ -27,6 +27,13 @@ use shared::{Facing, MotionState, Player, SimPosition};
 const CELL: f32 = 64.0;
 /// Сколько рассылок между обязательными повторами одного зомби.
 const REFRESH_SENDS: u32 = (REFRESH_SECS / (ZOMBIE_SEND_INTERVAL.as_millis() as f32 / 1000.0)) as u32;
+/// Пришла ли очередь зомби `id` (раз в `every` рассылок) в одной из
+/// рассылок после `prev` по `seq` включительно.
+fn due_between(id: u32, prev: u32, seq: u32, every: u32) -> bool {
+    let rounds = seq.wrapping_sub(prev);
+    rounds >= every || (1..=rounds).any(|k| id.wrapping_add(prev.wrapping_add(k)) % every == 0)
+}
+
 // Обязательный повтор попадает в рассылку, когда дальнего зомби можно слать.
 const _: () = assert!(REFRESH_SENDS % FAR_EVERY == 0 && REFRESH_SENDS % MID_EVERY == 0);
 
@@ -80,11 +87,17 @@ pub fn send_zombies(
     mut kills: ResMut<ZombieKills>,
     population: Option<Res<Population>>,
 ) {
-    if !clock.timer.tick(time.delta()).just_finished() {
+    // Медленный кадр (меньше 20 в секунду) пропускает рассылки: номер
+    // рассылки сдвигаем на все прошедшие, иначе очередь повторов (каждый
+    // зомби раз в REFRESH_SECS) замедляется, клиент забывает стоящих зомби
+    // и создаёт их модели заново, отчего кадр ещё медленнее.
+    let rounds = clock.timer.tick(time.delta()).times_finished_this_tick();
+    if rounds == 0 {
         return;
     }
     let killed: HashSet<u32> = kills.0.drain(..).collect();
-    clock.seq = clock.seq.wrapping_add(1);
+    let prev = clock.seq;
+    clock.seq = clock.seq.wrapping_add(rounds);
     let seq = clock.seq;
 
     // Все зомби: номер, состояние, место; и сетка клеток.
@@ -122,7 +135,7 @@ pub fn send_zombies(
             visible.insert(id);
             // Дальних шлём реже (см. `sends_every`): между пакетами клиент
             // ведёт их сам. Смену темпа, удара или прыжка шлём сразу.
-            let due = id.wrapping_add(seq) % sends_every(distance) == 0;
+            let due = due_between(id, prev, seq, sends_every(distance));
             let send = match sync.sent.get_mut(&id) {
                 None => {
                     sync.sent.insert(id, (state, REPEATS));
@@ -139,7 +152,7 @@ pub fn send_zombies(
                     true
                 }
                 // Не менялся: по очереди, раз в REFRESH_SECS.
-                Some(_) => (id.wrapping_add(seq)) % REFRESH_SENDS == 0,
+                Some(_) => due_between(id, prev, seq, REFRESH_SENDS),
             };
             if send {
                 out.push((id, state));
@@ -235,6 +248,30 @@ pub fn send_zombies(
                 left: Vec::new(),
                 killed: chunk.to_vec(),
             });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Медленный кадр, пропустивший несколько рассылок, не пропускает очередь
+    /// повтора: за любые REFRESH_SENDS рассылок каждый зомби приходит.
+    #[test]
+    fn refresh_survives_slow_frames() {
+        for step in [1u32, 3, 7, 18, 40, 55] {
+            for id in 0..200u32 {
+                let (mut prev, mut seq, mut last) = (0u32, 0u32, 0u32);
+                while seq < 400 {
+                    seq += step;
+                    if due_between(id, prev, seq, REFRESH_SENDS) {
+                        assert!(seq - last <= REFRESH_SENDS + step, "id {id} шаг {step}");
+                        last = seq;
+                    }
+                    prev = seq;
+                }
+            }
         }
     }
 }
