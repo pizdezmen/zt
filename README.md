@@ -49,21 +49,20 @@ IP и настройка роутера не нужны: Steam соединяе�
 
 ## Модель и анимации
 
-Файлы Mixamo в открытый репозиторий не кладём. FBX лежат локально в папке `mixamo/` (она в .gitignore). Собрать из них `player.glb`:
+Файлы Mixamo в открытый репозиторий не кладём. FBX лежат локально в `assets/Mixamo/YBot` (скачаны скриптом `assets/Mixamo/mixamo_bots.py`) и в старой папке `mixamo/`, обе в .gitignore. Какие клипы идут в игру и под какими именами, записано в `assets/player_anims.ron`. Собрать `player.glb`:
 
 ```
 pip install bpy        # модуль Blender для Python 3.13
-python tools/convert_mixamo.py mixamo assets/characters/player.glb
+python tools/convert_mixamo.py
 ```
 
 или через установленный Blender:
 
 ```
-blender --background --python tools/convert_mixamo.py -- mixamo assets/characters/player.glb
+blender --background --python tools/convert_mixamo.py
 ```
 
-Модель берётся из `Breathing Idle.fbx` (в нём есть меш), анимации из всех FBX в папке.
-Имя анимации = имя файла: `Crouched Walking.fbx` → `crouched_walking`.
+Модель (Y Bot) берётся из `base`, анимации из `clips`. Файл ищется сначала в `assets/Mixamo/YBot`, потом в `mixamo/`; если какого-то нет, сборщик перечислит недостающие и ничего не запишет. Добавить клип: строка в `assets/player_anims.ron` и пересобрать.
 
 Высоту прыжка даёт физика, поэтому из клипов `jumping` и `running_jump` подъём тела убран (это делает `tools/jumps_in_place.py`, `convert_mixamo.py` вызывает его сам). Если `player.glb` собран раньше, достаточно один раз: `python tools/jumps_in_place.py assets/characters/player.glb`.
 
