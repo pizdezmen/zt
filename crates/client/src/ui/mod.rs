@@ -32,21 +32,8 @@ use crate::settings::{
     Binding, Control, FPS_LIMITS, MAX_SENSITIVITY, MIN_SENSITIVITY, Quality, RESOLUTIONS, Settings,
 };
 
-/// Открытый экран меню. `None` = идёт игра без меню.
-#[derive(Resource, Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum Screen {
-    #[default]
-    Main,
-    /// Одиночная игра: список миров.
-    Worlds,
-    NewWorld,
-    Multiplayer,
-    Pause,
-    /// Пауза: пригласить друга из Steam.
-    Invite,
-    Settings,
-    None,
-}
+/// Открытый экран меню (лежит в `focus`: от него зависит, кому мышь).
+pub use crate::focus::Screen;
 
 /// Игра идёт, и меню закрыто: можно управлять персонажем и камерой.
 pub fn playing(screen: Res<Screen>, state: Res<State<GameState>>) -> bool {

@@ -3,7 +3,9 @@
 //! Где стоят зомби, когда мир только создан, считает
 //! [`worldgen::population::populate`] по зерну и плану (в городах гуще, в
 //! домах, вне поселений редкими ордами). Сервер держит их записями
-//! ([`Record`]: место, поворот, модель, здоровье) в клетках по [`CELL`] м.
+//! ([`Record`]: место, поворот, модель) в клетках по [`CELL`] м. Здоровье
+//! записи лежит в [`BodilessHealth`]: урон и смерть любого зомби считает
+//! только `zombie_damage`.
 //!
 //! - Игрок подошёл ближе [`WAKE_RADIUS`]: запись становится телом (обычный
 //!   [`ZombieBody`] с мозгом, его двигает, бьёт и убивает тот же код, что и
@@ -13,7 +15,7 @@
 //!   там, где стоит сейчас, с тем же здоровьем.
 //! - Записи дальше [`WAKE_RADIUS`], но в пределах дальности видимости,
 //!   игроки тоже видят: рассылка ([`crate::zombie_net`]) шлёт их как стоящих
-//!   зомби. Пуля попадает и в запись ([`Population::wound`]).
+//!   зомби. Пуля попадает и в запись.
 //! - Убитый (тело или запись) пропадает насовсем: в изменения мира
 //!   ([`WorldChanges`]) пишется `Thing::Zombie(номер) = Gone` по месту, где
 //!   он стоял при создании мира, и при следующей загрузке его уже нет.
@@ -29,13 +31,13 @@ use bevy::prelude::*;
 use shared::seat::Seated;
 use shared::terrain::{Plan, Terrain, WorldPlan};
 use shared::vehicle::{Vehicle, VehicleState, occupant_place};
-use shared::zombie::{self, Health, ZOMBIE_HEALTH, ZombieBody, ZombieId};
+use shared::zombie::{self, Health, ZombieBody, ZombieId};
 use shared::zombie_net::ZombieState;
 use shared::{Facing, MotionState, Player, Rest, SimPosition};
 use worldgen::population::populate;
 
 use crate::changes::{Change, Thing, WorldChanges};
-use crate::zombie_damage::{DamageZombie, ZombieKilled};
+use crate::zombie_damage::{BodilessHealth, ZombieKilled};
 use shared::tick::Tick;
 
 /// Ближе этого к игроку запись становится телом, м.
@@ -54,15 +56,14 @@ pub struct PopulationPlugin;
 
 impl Plugin for PopulationPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            FixedUpdate,
-            (
-                wound_records.in_set(Tick::Damage),
+        app.init_resource::<BodilessHealth>()
+            .add_message::<ZombieKilled>()
+            .add_systems(
+                FixedUpdate,
                 (build_population, record_kills, wake_and_sleep)
                     .chain()
                     .in_set(Tick::Effects),
-            ),
-        );
+            );
     }
 }
 
@@ -76,13 +77,12 @@ pub struct Record {
     pub feet: Vec3,
     pub yaw: f32,
     pub variant: u8,
-    pub health: f32,
     /// Как его видят игроки (стоит), посчитано заранее для рассылки.
     pub state: ZombieState,
 }
 
 impl Record {
-    fn new(id: ZombieId, home: Vec2, feet: Vec3, yaw: f32, variant: u8, health: f32) -> Self {
+    fn new(id: ZombieId, home: Vec2, feet: Vec3, yaw: f32, variant: u8) -> Self {
         let state = ZombieState::from_body(feet, zombie::facing_of(yaw), &MotionState::default(), variant);
         Self {
             id,
@@ -90,7 +90,6 @@ impl Record {
             feet,
             yaw,
             variant,
-            health,
             state,
         }
     }
@@ -139,7 +138,7 @@ impl Population {
                 pop.killed += 1;
                 continue;
             }
-            pop.insert(Record::new(id, home, Vec3::new(r.x, r.y, r.z), r.yaw, r.variant, ZOMBIE_HEALTH));
+            pop.insert(Record::new(id, home, Vec3::new(r.x, r.y, r.z), r.yaw, r.variant));
         }
         pop
     }
@@ -177,15 +176,9 @@ impl Population {
         (self.cell_of.len(), self.awake.len())
     }
 
-    /// Урон зомби, который сейчас записью. `true`: убит (запись уберёт
-    /// [`record_kills`]).
-    pub fn wound(&mut self, id: ZombieId, damage: f32) -> bool {
-        let Some(cell) = self.cell_of.get(&id) else { return false };
-        let Some(record) = self.cells.get_mut(cell).and_then(|rs| rs.iter_mut().find(|r| r.id == id)) else {
-            return false;
-        };
-        record.health -= damage;
-        record.health <= 0.0
+    /// Номера всех записей.
+    pub fn ids(&self) -> impl Iterator<Item = ZombieId> + '_ {
+        self.cell_of.keys().copied()
     }
 
     /// Зомби убит: убрать насовсем и записать в изменения мира.
@@ -214,6 +207,7 @@ fn build_population(
     changes: Option<ResMut<WorldChanges>>,
     population: Option<Res<Population>>,
     residents: Query<Entity, With<Resident>>,
+    mut bodiless: ResMut<BodilessHealth>,
     mut commands: Commands,
 ) {
     let (Some(terrain), Some(plan), Some(mut changes)) = (terrain, plan, changes) else {
@@ -227,6 +221,8 @@ fn build_population(
     }
     let started = std::time::Instant::now();
     let pop = Population::new(terrain.settings.seed, &terrain, plan.0.clone(), &mut changes);
+    forget_health(&mut bodiless);
+    bodiless.0.extend(pop.ids().map(|id| (id, zombie::stats().health)));
     info!(
         "Зомби мира: {} (убито раньше {}, всего было {}), расстановка {:.0} мс",
         pop.generated - pop.killed,
@@ -235,27 +231,6 @@ fn build_population(
         started.elapsed().as_secs_f32() * 1000.0
     );
     commands.insert_resource(pop);
-}
-
-/// Урон зомби мира, который сейчас записью (тела нет, урон телам снимает
-/// `zombie_damage`). Убит: [`ZombieKilled`], как и для тела. Убитый на этом
-/// тике второй раз не умирает.
-fn wound_records(
-    mut damage: MessageReader<DamageZombie>,
-    mut killed: MessageWriter<ZombieKilled>,
-    population: Option<ResMut<Population>>,
-) {
-    let Some(mut population) = population else {
-        damage.clear();
-        return;
-    };
-    let mut dead = bevy::platform::collections::HashSet::new();
-    for hit in damage.read() {
-        if !dead.contains(&hit.id) && population.wound(hit.id, hit.amount) {
-            dead.insert(hit.id);
-            killed.write(ZombieKilled { id: hit.id });
-        }
-    }
 }
 
 /// Убитые зомби мира пропадают насовсем (кто умер, решает `zombie_damage`).
@@ -281,6 +256,7 @@ fn wake_and_sleep(
     players: Query<(&SimPosition, Option<&Seated>), With<Player>>,
     vehicles: Query<(&Vehicle, &VehicleState)>,
     residents: Query<(Entity, &ZombieBody, &SimPosition, &Facing, &Health, &Resident)>,
+    mut bodiless: ResMut<BodilessHealth>,
     mut commands: Commands,
 ) {
     let Some(mut population) = population else { return };
@@ -306,13 +282,13 @@ fn wake_and_sleep(
         }
         commands.entity(entity).despawn();
         population.awake.remove(&body.id);
+        bodiless.0.insert(body.id, health.0);
         population.insert(Record::new(
             body.id,
             resident.home,
             feet.0,
             zombie::yaw_of(facing.0),
             body.variant,
-            health.0,
         ));
     }
 
@@ -342,10 +318,11 @@ fn wake_and_sleep(
     for r in woken {
         population.cell_of.remove(&r.id);
         population.awake.insert(r.id, r.home);
+        let health = bodiless.0.remove(&r.id).unwrap_or(zombie::stats().health);
         commands.spawn((
             zombie::zombie_body(r.id, r.variant, r.feet, zombie::facing_of(r.yaw)),
             Resident { home: r.home },
-            Health(r.health),
+            Health(health),
             Rest {
                 asleep: true,
                 fresh: false,
@@ -357,6 +334,9 @@ fn wake_and_sleep(
 /// Своя игра вышла в меню: забыть зомби мира (записи и тела).
 pub fn forget(world: &mut World) {
     world.remove_resource::<Population>();
+    if let Some(mut bodiless) = world.get_resource_mut::<BodilessHealth>() {
+        forget_health(&mut bodiless);
+    }
     let residents: Vec<Entity> = world
         .query_filtered::<Entity, With<Resident>>()
         .iter(world)
@@ -364,6 +344,11 @@ pub fn forget(world: &mut World) {
     for entity in residents {
         world.despawn(entity);
     }
+}
+
+/// Забыть здоровье зомби мира без тела (зомби из меню разработчика не трогаем).
+fn forget_health(bodiless: &mut BodilessHealth) {
+    bodiless.0.retain(|id, _| id.0 < RESIDENT_ID_BASE);
 }
 
 #[cfg(test)]
@@ -383,8 +368,6 @@ mod tests {
         let total = pop.counts().0;
         assert!(total > 100, "мало зомби: {total}");
         let victim = pop.cells.values().next().unwrap()[0].id;
-        assert!(!pop.wound(victim, 40.0));
-        assert!(pop.wound(victim, 70.0));
         pop.kill(victim, &mut changes);
         assert!(pop.record(victim).is_none());
         assert_eq!(pop.counts().0, total - 1);
@@ -393,5 +376,47 @@ mod tests {
         assert_eq!(again.counts().0, total - 1);
         assert_eq!(again.killed, 1);
         assert!(again.record(victim).is_none());
+    }
+
+    /// Зомби мира отдельно, на `MinimalPlugins`: подошёл игрок = записи рядом
+    /// стали телами со здоровьем из `BodilessHealth`, ушёл = снова записи.
+    #[test]
+    fn wake_near_player_and_sleep_when_gone() {
+        let (terrain, plan) = world();
+        let terrain = Terrain::new(terrain);
+        let plan = Plan::new(Arc::try_unwrap(plan).unwrap(), &terrain.0);
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, shared::tick::plugin, PopulationPlugin))
+            .insert_resource(WorldChanges::in_memory())
+            .insert_resource(terrain)
+            .insert_resource(plan);
+        let tick = |app: &mut App| {
+            app.world_mut().resource_mut::<Time>().advance_by(CHECK_EVERY);
+            app.world_mut().run_schedule(FixedUpdate);
+        };
+        tick(&mut app);
+        let (records, _) = app.world().resource::<Population>().counts();
+        assert!(records > 100);
+        // Ставим игрока прямо у какой-нибудь записи, раненой заранее.
+        let (victim, feet) = {
+            let pop = app.world().resource::<Population>();
+            let r = pop.cells.values().next().unwrap()[0];
+            (r.id, r.feet)
+        };
+        app.world_mut().resource_mut::<BodilessHealth>().0.insert(victim, 30.0);
+        let player = app.world_mut().spawn((Player, SimPosition(feet))).id();
+        tick(&mut app);
+        let bodies: Vec<(ZombieId, f32)> = app
+            .world_mut()
+            .query::<(&ZombieBody, &Health)>()
+            .iter(app.world())
+            .map(|(b, h)| (b.id, h.0))
+            .collect();
+        assert!(bodies.contains(&(victim, 30.0)), "запись рядом не стала телом с тем же здоровьем");
+        // Игрок ушёл: тела снова записи, здоровье помнится.
+        app.world_mut().despawn(player);
+        tick(&mut app);
+        assert_eq!(app.world_mut().query::<&ZombieBody>().iter(app.world()).count(), 0);
+        assert_eq!(app.world().resource::<BodilessHealth>().0.get(&victim), Some(&30.0));
     }
 }

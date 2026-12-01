@@ -586,7 +586,7 @@ mod tests {
         let terrain = Terrain::new(terrain);
         let y = terrain.height(outside.x, outside.y);
         let mut app = App::new();
-        app.add_plugins((MinimalPlugins, shared::tick::plugin, WorldPhysicsPlugin, crate::zombie_brain::ZombieBrainPlugin))
+        app.add_plugins((MinimalPlugins, shared::tick::plugin, WorldPhysicsPlugin, crate::zombie_brain::ZombieBrainPlugin, crate::player_damage::plugin))
             .insert_resource(Time::<Fixed>::from_hz(shared::TICK_HZ))
             .insert_resource(TimeUpdateStrategy::ManualDuration(shared::TICK_DURATION))
             .insert_resource(Plan::new(plan, &terrain.0))

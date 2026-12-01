@@ -355,6 +355,8 @@ pub enum MoveSet {
     Limits,
     /// Ядро: шаг движения ([`simulate_characters`]).
     Step,
+    /// Ядро: толкание тел после шага ([`crate::crowd`]).
+    Push,
     /// Механики: читают [`MoveUsed`].
     Apply,
 }
@@ -363,7 +365,7 @@ pub enum MoveSet {
 pub fn plugin(app: &mut App) {
     app.configure_sets(
         FixedUpdate,
-        (MoveSet::Prepare, MoveSet::Limits, MoveSet::Step, MoveSet::Apply)
+        (MoveSet::Prepare, MoveSet::Limits, MoveSet::Step, MoveSet::Push, MoveSet::Apply)
             .chain()
             .in_set(crate::tick::Tick::Move),
     )

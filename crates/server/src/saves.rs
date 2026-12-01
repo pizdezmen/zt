@@ -171,6 +171,22 @@ pub struct PlayerSave {
     pub vitals: Option<SavedVitals>,
 }
 
+impl PlayerSave {
+    /// С чем игрок входит в игру: инвентарь, здоровье, сытость, вода и
+    /// травмы как ушёл (нет в файле: всё полное). Место отдельно, его
+    /// ставит `players`.
+    pub fn state(self) -> impl Bundle {
+        let vitals = self.vitals.unwrap_or_default();
+        (
+            vitals.needs(),
+            vitals.health(),
+            vitals.injuries,
+            shared::inventory_net::Outfit::of(&self.inventory),
+            self.inventory,
+        )
+    }
+}
+
 /// Здоровье, сытость, вода и травмы в файле игрока. Выносливость не
 /// сохраняется: она восстанавливается за секунды.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]

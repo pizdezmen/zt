@@ -2,8 +2,8 @@
 //!
 //! Где стоят машины, считается из плана мира ([`car_spots`]): у части домов
 //! машина во дворе перед фасадом, вдоль дорог и улиц машины брошены у края.
-//! Вид машины выбирается по таблице места ([`HOUSE_CARS`], [`STREET_CARS`],
-//! [`ROAD_CARS`], [`TRACK_CARS`]). Всё считается одинаково каждый раз из
+//! Вид машины выбирается по таблице места (`assets/world_cars.ron`,
+//! [`WorldCarsStats`]). Всё считается одинаково каждый раз из
 //! плана, номер места ([`CarSpot::id`]) от зерна дома или от точки на дороге.
 //!
 //! Живых машин мало: машина места появляется, когда игрок подходит ближе
@@ -33,78 +33,54 @@ use crate::changes::{Change, Thing, WorldChanges};
 
 // ------------------------------------------------------------ сколько и где
 
-/// Доля домов, у которых во дворе стоит машина.
-pub const HOUSE_CAR_CHANCE: f32 = 0.4;
+/// Где и какие машины стоят (`assets/world_cars.ron`).
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct WorldCarsStats {
+    /// Доля домов, у которых во дворе стоит машина.
+    pub house_chance: f32,
+    pub highway: RoadSpots,
+    pub road: RoadSpots,
+    pub track: RoadSpots,
+    pub main_street: RoadSpots,
+    pub street: RoadSpots,
+    /// Какие машины где стоят: вид и вес (чем больше, тем чаще).
+    pub house_cars: Vec<(VehicleKind, u32)>,
+    pub street_cars: Vec<(VehicleKind, u32)>,
+    pub road_cars: Vec<(VehicleKind, u32)>,
+    pub track_cars: Vec<(VehicleKind, u32)>,
+}
+
+/// Места под машины вдоль дороги одного вида.
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+pub struct RoadSpots {
+    /// Через сколько метров место под машину.
+    pub step: f32,
+    /// С какой вероятностью там машина.
+    pub chance: f32,
+}
+
+shared::builtin_stats!(stats, WorldCarsStats, "world_cars.ron");
 
 /// Вдоль дороги вида: через сколько метров место под машину и с какой
 /// вероятностью там машина.
 pub fn road_density(kind: RoadKind) -> (f32, f32) {
-    match kind {
-        RoadKind::Highway => (120.0, 0.25),
-        RoadKind::Road => (150.0, 0.2),
-        RoadKind::Track => (250.0, 0.1),
-        RoadKind::MainStreet => (30.0, 0.3),
-        RoadKind::Street => (30.0, 0.2),
-    }
+    let s = stats();
+    let spots = match kind {
+        RoadKind::Highway => s.highway,
+        RoadKind::Road => s.road,
+        RoadKind::Track => s.track,
+        RoadKind::MainStreet => s.main_street,
+        RoadKind::Street => s.street,
+    };
+    (spots.step, spots.chance)
 }
 
-/// Какие машины где стоят: вид и вес (чем больше, тем чаще).
-/// Во дворах легковые и пикапы; длинные (автодом, грузовики) во двор не влезают.
-pub const HOUSE_CARS: &[(VehicleKind, u32)] = &[
-    (VehicleKind::CarMedium, 45),
-    (VehicleKind::Ute, 25),
-    (VehicleKind::Muscle, 8),
-    (VehicleKind::HotRod, 4),
-    (VehicleKind::Buggy, 3),
-    (VehicleKind::GolfCart, 4),
-    (VehicleKind::NewsVan, 3),
-    (VehicleKind::IceCream, 3),
-];
-
-/// На улицах поселений: легковые, фургоны, иногда скорая и автобус.
-pub const STREET_CARS: &[(VehicleKind, u32)] = &[
-    (VehicleKind::CarMedium, 40),
-    (VehicleKind::Ute, 18),
-    (VehicleKind::Muscle, 8),
-    (VehicleKind::HotRod, 4),
-    (VehicleKind::NewsVan, 6),
-    (VehicleKind::IceCream, 5),
-    (VehicleKind::Ambulance, 6),
-    (VehicleKind::Camper, 4),
-    (VehicleKind::PrisonBus, 2),
-    (VehicleKind::ArmyTruck, 3),
-    (VehicleKind::BigRig, 2),
-];
-
-/// На трассах и дорогах между поселениями: больше грузовиков, автодомов,
-/// армейские машины и автобусы.
-pub const ROAD_CARS: &[(VehicleKind, u32)] = &[
-    (VehicleKind::CarMedium, 35),
-    (VehicleKind::Ute, 18),
-    (VehicleKind::Muscle, 5),
-    (VehicleKind::HotRod, 3),
-    (VehicleKind::Camper, 8),
-    (VehicleKind::BigRig, 12),
-    (VehicleKind::ArmyTruck, 6),
-    (VehicleKind::Ambulance, 4),
-    (VehicleKind::PrisonBus, 3),
-    (VehicleKind::NewsVan, 4),
-    (VehicleKind::IceCream, 2),
-];
-
-/// На грунтовках: пикапы, багги, армейские грузовики.
-pub const TRACK_CARS: &[(VehicleKind, u32)] = &[
-    (VehicleKind::Ute, 50),
-    (VehicleKind::CarMedium, 25),
-    (VehicleKind::Buggy, 15),
-    (VehicleKind::ArmyTruck, 10),
-];
-
 fn table_for(road: RoadKind) -> &'static [(VehicleKind, u32)] {
+    let s = stats();
     match road {
-        RoadKind::Highway | RoadKind::Road => ROAD_CARS,
-        RoadKind::Track => TRACK_CARS,
-        RoadKind::MainStreet | RoadKind::Street => STREET_CARS,
+        RoadKind::Highway | RoadKind::Road => &s.road_cars,
+        RoadKind::Track => &s.track_cars,
+        RoadKind::MainStreet | RoadKind::Street => &s.street_cars,
     }
 }
 
@@ -196,10 +172,10 @@ pub fn car_spots(plan: &WorldPlan, terrain: &TerrainData) -> Vec<CarSpot> {
 fn house_spot(house: &PlanHouse, checks: &Checks) -> Option<CarSpot> {
     let id = mix(1, house.seed);
     let mut rng = Rng(id);
-    if rng.unit() >= HOUSE_CAR_CHANCE {
+    if rng.unit() >= stats().house_chance {
         return None;
     }
-    let kind = pick(HOUSE_CARS, &mut rng);
+    let kind = pick(&stats().house_cars, &mut rng);
     let length = kind.spec().body.z;
     let plan = house.building().floors.swap_remove(0);
     let door = (0..plan.width)
@@ -701,7 +677,7 @@ mod tests {
         assert!(!a.is_empty());
         let ids: HashSet<u64> = a.iter().map(|s| s.id).collect();
         assert_eq!(ids.len(), a.len(), "номера мест не повторяются");
-        let at_houses = a.iter().filter(|s| HOUSE_CARS.iter().any(|(k, _)| *k == s.kind)).count();
+        let at_houses = a.iter().filter(|s| stats().house_cars.iter().any(|(k, _)| *k == s.kind)).count();
         assert!(at_houses > 0);
         // Ни одна машина не в доме и не на месте появления.
         let spawn = Vec2::new(plan.spawn.0, plan.spawn.1);
@@ -721,11 +697,12 @@ mod tests {
 
     #[test]
     fn tables_have_weight() {
-        for table in [HOUSE_CARS, STREET_CARS, ROAD_CARS, TRACK_CARS] {
+        let s = stats();
+        for table in [&s.house_cars, &s.street_cars, &s.road_cars, &s.track_cars] {
             assert!(table.iter().map(|(_, w)| w).sum::<u32>() > 0);
         }
         // Во двор влезают только машины не длиннее 6 м.
-        for (kind, _) in HOUSE_CARS {
+        for (kind, _) in &stats().house_cars {
             assert!(kind.spec().body.z <= 6.0, "{kind:?} не влезет во двор");
         }
     }

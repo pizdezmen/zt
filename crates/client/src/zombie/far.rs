@@ -25,9 +25,21 @@ use bevy::world_serialization::WorldAssetRoot;
 use shared::zombie::Zombie;
 
 use crate::camera::GameCamera;
-use crate::foot_ik::{FootIk, FootIkRig};
-use crate::zombie::{HasModel, MODEL_NAME, ZombieAnimLod, ZombieAssets, ZombieLod, view_transform};
+use crate::foot_ik::{FootIk, FootIkRig, IkLod};
+use super::{HasModel, MODEL_NAME, ZombieAnimLod, ZombieAssets, view_transform};
 use crate::zombie_net::Corpse;
+
+/// Запекание простых сеток и переключение моделей, до того как зомби
+/// получат полные модели (`add_models`).
+pub(super) fn plugin(app: &mut App) {
+    app.init_resource::<FarMeshes>().add_systems(
+        Update,
+        (start_bakers, bake, switch_models)
+            .chain()
+            .before(super::add_models)
+            .run_if(resource_exists::<ZombieAssets>),
+    );
+}
 
 /// Дальше этого от камеры (м) зомби простой моделью. Совпадает с
 /// расстоянием, где кости и так считаются только раз в 4 кадра.
@@ -86,7 +98,7 @@ pub(crate) struct Baker {
 }
 
 /// Ставит модели всех видов для запекания (один раз).
-pub(crate) fn start_bakers(
+fn start_bakers(
     mut commands: Commands,
     assets: Res<ZombieAssets>,
     mut far: ResMut<FarMeshes>,
@@ -111,7 +123,7 @@ pub(crate) fn start_bakers(
 
 /// Включает `idle` у загрузившихся моделей для запекания и через
 /// [`BAKE_FRAMES`] кадров запекает их сетки.
-pub(crate) fn bake(
+fn bake(
     mut commands: Commands,
     assets: Res<ZombieAssets>,
     mut bakers: Query<(Entity, &mut Baker, &GlobalTransform)>,
@@ -244,7 +256,7 @@ fn bake_mesh(mesh: &Mesh, joints: &[Mat4]) -> Option<Mesh> {
 /// Дальние зомби становятся простыми, ближние полными. Новым зомби сразу
 /// простая модель, если далеко; полную ставит `add_models` (идёт следом).
 #[allow(clippy::type_complexity)]
-pub(crate) fn switch_models(
+fn switch_models(
     mut commands: Commands,
     lod: Res<ZombieAnimLod>,
     far: Res<FarMeshes>,
@@ -292,7 +304,7 @@ pub(crate) fn switch_models(
                         }
                     }
                     e = commands.entity(entity);
-                    e.remove::<(HasModel, ZombieLod, FootIkRig, FootIk)>();
+                    e.remove::<(HasModel, IkLod, FootIkRig, FootIk)>();
                 } else {
                     e.insert((view_transform(zombie), Visibility::default()));
                 }

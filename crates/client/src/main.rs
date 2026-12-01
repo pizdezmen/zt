@@ -49,7 +49,6 @@ mod world;
 mod world_map;
 mod world_plan;
 mod zombie;
-mod zombie_far;
 mod zombie_net;
 
 use bevy::{

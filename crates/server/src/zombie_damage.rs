@@ -1,12 +1,12 @@
 //! Урон зомби и их смерть: одно место для пули, удара и машины.
 //!
-//! Кто задел зомби (`weapon`, `melee`, `vehicle_wear`), шлёт [`DamageZombie`]
+//! Кто задел зомби (`weapon`, `melee`, `vehicles::wear`), шлёт [`DamageZombie`]
 //! в фазе `Hits` (или раньше). Здесь, в фазе `Damage`, урон снимается со
 //! здоровья тела ([`ZombieBody`]). Умер: тело убирается и уходит
 //! [`ZombieKilled`]. Его слушают зомби мира (больше не появится) и рассылка
-//! (сказать игрокам). Урон зомби мира, у которого сейчас нет тела (он
-//! записью), снимают сами зомби мира (`population`) и тоже шлют
-//! [`ZombieKilled`].
+//! (сказать игрокам). У зомби мира, который сейчас записью, тела нет: его
+//! здоровье лежит в [`BodilessHealth`] (кладут и забирают зомби мира,
+//! `population`), но урон и смерть считаются тоже только здесь.
 
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
@@ -30,8 +30,15 @@ pub struct ZombieKilled {
 #[derive(Resource, Default)]
 pub struct ZombieIndex(pub HashMap<ZombieId, Entity>);
 
+/// Здоровье зомби, у которых сейчас нет тела (зомби мира записью): номер →
+/// здоровье. Есть запись здесь = зомби жив. Кладут и забирают зомби мира,
+/// снимает урон только [`apply_damage`].
+#[derive(Resource, Default)]
+pub struct BodilessHealth(pub HashMap<ZombieId, f32>);
+
 pub fn plugin(app: &mut App) {
     app.init_resource::<ZombieIndex>()
+        .init_resource::<BodilessHealth>()
         .add_message::<DamageZombie>()
         .add_message::<ZombieKilled>()
         .add_observer(index_zombie)
@@ -57,6 +64,7 @@ fn apply_damage(
     mut damage: MessageReader<DamageZombie>,
     mut killed: MessageWriter<ZombieKilled>,
     index: Res<ZombieIndex>,
+    mut bodiless: ResMut<BodilessHealth>,
     mut bodies: Query<&mut Health, With<ZombieBody>>,
     mut commands: Commands,
 ) {
@@ -65,19 +73,31 @@ fn apply_damage(
         if dead.contains(&hit.id) {
             continue;
         }
-        // Тела нет: это не здесь (зомби мира записью или уже убран).
-        let Some(&entity) = index.0.get(&hit.id) else { continue };
-        let died = match bodies.get_mut(entity) {
-            Ok(mut health) if health.0 > 0.0 => {
-                health.0 -= hit.amount;
-                if health.0 <= 0.0 {
-                    commands.entity(entity).despawn();
-                    true
-                } else {
-                    false
+        let died = match index.0.get(&hit.id) {
+            // Тело есть: урон телу, умер = тело убрать.
+            Some(&entity) => match bodies.get_mut(entity) {
+                Ok(mut health) if health.0 > 0.0 => {
+                    health.0 -= hit.amount;
+                    let died = health.0 <= 0.0;
+                    if died {
+                        commands.entity(entity).despawn();
+                    }
+                    died
                 }
-            }
-            _ => false,
+                _ => false,
+            },
+            // Тела нет: зомби записью (или его уже нет совсем).
+            None => match bodiless.0.get_mut(&hit.id) {
+                Some(health) => {
+                    *health -= hit.amount;
+                    let died = *health <= 0.0;
+                    if died {
+                        bodiless.0.remove(&hit.id);
+                    }
+                    died
+                }
+                None => false,
+            },
         };
         if died {
             dead.insert(hit.id);
@@ -106,6 +126,19 @@ mod tests {
 
     #[derive(Resource, Default)]
     struct Killed(Vec<ZombieId>);
+
+    #[test]
+    fn bodiless_zombie_dies_here_too() {
+        let mut app = app();
+        app.world_mut().resource_mut::<BodilessHealth>().0.insert(ZombieId(9), 50.0);
+        app.world_mut().write_message(DamageZombie { id: ZombieId(9), amount: 30.0 });
+        tick(&mut app);
+        assert_eq!(app.world().resource::<BodilessHealth>().0[&ZombieId(9)], 20.0);
+        app.world_mut().write_message(DamageZombie { id: ZombieId(9), amount: 30.0 });
+        tick(&mut app);
+        assert!(!app.world().resource::<BodilessHealth>().0.contains_key(&ZombieId(9)));
+        assert_eq!(app.world().resource::<Killed>().0, vec![ZombieId(9)]);
+    }
 
     fn tick(app: &mut App) {
         app.world_mut().run_schedule(FixedUpdate);

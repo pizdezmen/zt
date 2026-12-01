@@ -69,3 +69,73 @@ fn strike(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::time::TimeUpdateStrategy;
+    use shared::inventory::ItemStack;
+    use shared::physics::WorldPhysicsPlugin;
+    use shared::terrain::{Terrain, TerrainSettings, generate};
+    use shared::zombie::ZombieId;
+    use shared::{Action, ActiveAction};
+
+    #[derive(Resource, Default)]
+    struct Hits(Vec<ZombieId>);
+
+    /// Ближний бой отдельно: физика (для стен), фазы тика и этот плагин.
+    fn app() -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, shared::tick::plugin, WorldPhysicsPlugin, MeleePlugin))
+            .add_message::<DamageZombie>()
+            .insert_resource(Time::<Fixed>::from_hz(shared::TICK_HZ))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(shared::TICK_DURATION))
+            .insert_resource(Terrain::new(generate(&TerrainSettings::new(31337, 512))))
+            .init_resource::<ItemCatalog>()
+            .init_resource::<Hits>()
+            .add_systems(
+                FixedUpdate,
+                (
+                    // Шага движения здесь нет: время удара идёт вручную.
+                    (|time: Res<Time>, mut q: Query<&mut MotionState>| {
+                        for mut s in &mut q {
+                            if let Some(a) = s.action.as_mut() {
+                                a.elapsed += time.delta_secs();
+                            }
+                        }
+                    })
+                    .in_set(Tick::Move),
+                    (|mut r: MessageReader<DamageZombie>, mut h: ResMut<Hits>| h.0.extend(r.read().map(|d| d.id)))
+                        .in_set(Tick::Damage),
+                ),
+            );
+        app.finish();
+        app.cleanup();
+        app
+    }
+
+    #[test]
+    fn bat_hits_zombie_in_front_not_behind() {
+        let mut app = app();
+        let catalog = app.world().resource::<ItemCatalog>();
+        let bat = catalog.by_key("bat_01").expect("бита в items.ron");
+        let mut inv = Inventory::default();
+        inv.hotbar[0] = Some(ItemStack::new(bat, 1));
+        let y = app.world().resource::<Terrain>().height(0.0, 0.0);
+        let feet = Vec3::new(0.0, y, 0.0);
+        let state = MotionState {
+            action: Some(ActiveAction { action: Action::Swing, elapsed: 0.0, seq: 1 }),
+            ..default()
+        };
+        app.world_mut().spawn((Player, SimPosition(feet), Facing(Vec2::Y), state, inv));
+        let front = ZombieId(1);
+        let back = ZombieId(2);
+        let at = |dz: f32| feet + Vec3::new(0.0, 0.0, dz);
+        app.world_mut().spawn((ZombieBody { id: front, variant: 0 }, SimPosition(at(1.0))));
+        app.world_mut().spawn((ZombieBody { id: back, variant: 0 }, SimPosition(at(-1.0))));
+        for _ in 0..30 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Hits>().0, vec![front]);
+    }
+}

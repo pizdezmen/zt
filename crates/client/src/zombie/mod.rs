@@ -28,6 +28,9 @@
 //! только у ближних (см. [`IK_DISTANCE`]) и только в кадр, когда кости
 //! посчитаны. Невидимые зомби замирают в последней позе.
 
+
+pub mod far;
+
 use std::time::Duration;
 
 use bevy::mesh::skinning::SkinnedMesh;
@@ -38,7 +41,7 @@ use shared::{Gait, MoveDir, Stance, move_speed};
 use shared::zombie::Zombie;
 
 use crate::camera::GameCamera;
-use crate::foot_ik::{FootIkRig, Skeleton};
+use crate::foot_ik::{FootIkRig, IkLod, Skeleton};
 use crate::net::GameState;
 use crate::zombie_net::Corpse;
 
@@ -56,7 +59,7 @@ pub struct ZombiePlugin;
 impl Plugin for ZombiePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ZombieAnimLod>()
-            .init_resource::<crate::zombie_far::FarMeshes>()
+            .add_plugins(far::plugin)
             .add_systems(Startup, load_gltf)
             .add_systems(
                 Update,
@@ -64,13 +67,7 @@ impl Plugin for ZombiePlugin {
                     prepare_assets.run_if(not(resource_exists::<ZombieAssets>)),
                     (
                         spawn_test_zombie.run_if(resource_exists::<Terrain>).run_if(resource_exists::<Plan>),
-                        (
-                            crate::zombie_far::start_bakers,
-                            crate::zombie_far::bake,
-                            crate::zombie_far::switch_models,
-                            add_models,
-                        )
-                            .chain(),
+                        add_models,
                     )
                         .run_if(resource_exists::<ZombieAssets>),
                     attach_animations.run_if(resource_exists::<ZombieAssets>),
@@ -151,21 +148,6 @@ const EVERY_4TH: f32 = 120.0;
 /// успевал плавно выключиться, пока кости ещё считаются каждый кадр.
 pub const IK_DISTANCE: f32 = 25.0;
 
-/// На корне зомби: что ему положено в этом кадре (пишет
-/// `lod_animations`, читает IK ног).
-#[derive(Component, Debug, Clone, Copy)]
-pub struct ZombieLod {
-    /// Кости посчитаны анимацией в этом кадре.
-    pub animated: bool,
-    /// Достаточно близко для IK ног.
-    pub ik: bool,
-}
-
-impl Default for ZombieLod {
-    fn default() -> Self {
-        Self { animated: true, ik: true }
-    }
-}
 
 /// Раз во сколько кадров считать кости зомби на таком расстоянии.
 fn update_period(distance: f32) -> u32 {
@@ -281,7 +263,7 @@ fn add_models(
     assets: Res<ZombieAssets>,
     zombies: Query<
         (Entity, Option<&Zombie>),
-        (Or<(With<Zombie>, With<TestZombie>)>, Without<HasModel>, Without<crate::zombie_far::FarModel>),
+        (Or<(With<Zombie>, With<TestZombie>)>, Without<HasModel>, Without<far::FarModel>),
     >,
 ) {
     if assets.scenes.is_empty() {
@@ -302,7 +284,7 @@ fn add_models(
         let mut e = commands.entity(entity);
         e.insert((
             HasModel,
-            ZombieLod::default(),
+            IkLod::default(),
             Visibility::default(),
             FootIkRig {
                 model: MODEL_NAME,
@@ -456,7 +438,7 @@ fn lod_animations(
         &mut AnimationPlayer,
         &mut AnimationGraphHandle,
     )>,
-    mut lods: Query<&mut ZombieLod>,
+    mut lods: Query<&mut IkLod>,
 ) {
     *frame = frame.wrapping_add(1);
     let dt = time.delta_secs();
@@ -496,7 +478,7 @@ fn lod_animations(
             animator.skipped += dt;
         }
         if let Ok(mut zombie_lod) = lods.get_mut(animator.owner) {
-            let wanted = ZombieLod {
+            let wanted = IkLod {
                 animated: animate,
                 ik: !lod.enabled || distance < IK_DISTANCE,
             };
@@ -717,9 +699,9 @@ mod bench {
                 for _ in 0..3000 {
                     app.update();
                     let world = app.world_mut();
-                    let ready = world.get_resource::<crate::zombie_far::FarMeshes>().is_some_and(|f| f.ready());
+                    let ready = world.get_resource::<super::far::FarMeshes>().is_some_and(|f| f.ready());
                     let near = world.query_filtered::<(), With<FootIk>>().iter(world).count();
-                    let far_n = world.query_filtered::<(), With<crate::zombie_far::FarModel>>().iter(world).count();
+                    let far_n = world.query_filtered::<(), With<super::far::FarModel>>().iter(world).count();
                     if ready && near + far_n >= count && (far || far_n == 0) {
                         return (near, far_n);
                     }

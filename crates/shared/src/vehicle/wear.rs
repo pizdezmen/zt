@@ -1,6 +1,6 @@
 //! Топливо и прочность машины, урон от наезда и ударов.
 //!
-//! Всё это решает сервер (`server::vehicle_wear`), клиентам [`VehicleWear`]
+//! Всё это решает сервер (`server::vehicles::wear`), клиентам [`VehicleWear`]
 //! приходит по сети: водителю, чтобы его предсказание тоже не ехало с пустым
 //! баком, и всем, чтобы показать на экране.
 //!
@@ -12,34 +12,37 @@
 //!   сломана: мотор не тянет, как с пустым баком.
 //! - Канистра доливает бак, ремнабор чинит (держать в руках, E у машины).
 //!
-//! Числа подобраны на глаз, все здесь.
+//! Числа подобраны на глаз, лежат в `assets/vehicle_wear.ron` ([`WearStats`]).
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::VehicleSpec;
 
-/// Медленнее этого (м/с) машина зомби не сбивает, а только отодвигает.
-pub const RAM_MIN_SPEED: f32 = 3.0;
-/// Урон зомби за каждый м/с сверх [`RAM_MIN_SPEED`] у машины в 1200 кг
-/// (тяжелее бьёт сильнее, как корень из массы). 10 м/с (36 км/ч) у легковой
-/// = 98 урона, почти наверняка насмерть (у зомби 100).
-pub const RAM_DAMAGE_PER_SPEED: f32 = 14.0;
-/// Масса зомби для отдачи: столько теряет машина в скорости, когда сбивает
-/// зомби (зомби улетает со скоростью машины), кг.
-pub const ZOMBIE_MASS: f32 = 70.0;
-/// Прочности теряет машина за сбитого зомби на каждый м/с скорости.
-pub const RAM_WEAR_PER_SPEED: f32 = 0.4;
-/// Резкая смена скорости за один тик (удар), м/с, ниже которой урона нет:
-/// обычный тормоз и кочки дают меньше 1.
-pub const CRASH_MIN_DV: f32 = 6.0;
-/// Урон прочности за каждый м/с удара сверх [`CRASH_MIN_DV`]. Легковая в
-/// стену на 50 км/ч (14 м/с) теряет около 120 из 300.
-pub const CRASH_DAMAGE_PER_DV: f32 = 15.0;
-/// Сколько литров в одной канистре.
-pub const JERRYCAN_LITERS: f32 = 20.0;
-/// Какую долю прочности чинит один ремнабор.
-pub const REPAIR_KIT_SHARE: f32 = 0.5;
+/// Числа наезда, ударов, канистры и ремнабора (`assets/vehicle_wear.ron`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct WearStats {
+    /// Медленнее этого (м/с) машина зомби не сбивает, а только отодвигает.
+    pub ram_min_speed: f32,
+    /// Урон зомби за каждый м/с сверх `ram_min_speed` у машины в 1200 кг
+    /// (тяжелее бьёт сильнее, как корень из массы).
+    pub ram_damage_per_speed: f32,
+    /// Масса зомби для отдачи, кг.
+    pub zombie_mass: f32,
+    /// Прочности теряет машина за сбитого зомби на каждый м/с скорости.
+    pub ram_wear_per_speed: f32,
+    /// Резкая смена скорости за один тик (удар), м/с, ниже которой урона нет.
+    pub crash_min_dv: f32,
+    /// Урон прочности за каждый м/с удара сверх `crash_min_dv`.
+    pub crash_damage_per_dv: f32,
+    /// Сколько литров в одной канистре.
+    pub jerrycan_liters: f32,
+    /// Какую долю прочности чинит один ремнабор.
+    pub repair_kit_share: f32,
+}
+
+crate::builtin_stats!(stats, WearStats, "vehicle_wear.ron");
+
 /// Ключи вещей в `items.ron`.
 pub const JERRYCAN_KEY: &str = "jerrycan";
 pub const REPAIR_KIT_KEY: &str = "repair_kit";
@@ -100,17 +103,17 @@ impl VehicleWear {
 
 /// Сколько урона получает зомби, которого сбила машина на скорости `speed`.
 pub fn ram_damage_to_zombie(spec: &VehicleSpec, speed: f32) -> f32 {
-    (speed - RAM_MIN_SPEED).max(0.0) * RAM_DAMAGE_PER_SPEED * (spec.mass / 1200.0).sqrt()
+    (speed - stats().ram_min_speed).max(0.0) * stats().ram_damage_per_speed * (spec.mass / 1200.0).sqrt()
 }
 
 /// Сколько прочности теряет машина, сбив зомби на скорости `speed`.
 pub fn ram_wear(speed: f32) -> f32 {
-    if speed < RAM_MIN_SPEED { 0.0 } else { speed * RAM_WEAR_PER_SPEED }
+    if speed < stats().ram_min_speed { 0.0 } else { speed * stats().ram_wear_per_speed }
 }
 
 /// Урон машине от удара: скорость за один тик поменялась на `dv` м/с.
 pub fn crash_damage(dv: f32) -> f32 {
-    (dv - CRASH_MIN_DV).max(0.0) * CRASH_DAMAGE_PER_DV
+    (dv - stats().crash_min_dv).max(0.0) * stats().crash_damage_per_dv
 }
 
 #[cfg(test)]
@@ -122,8 +125,8 @@ mod tests {
     fn fast_car_kills_zombie_slow_does_not() {
         let car = VehicleKind::CarMedium.spec();
         assert_eq!(ram_damage_to_zombie(car, 2.0), 0.0);
-        assert!(ram_damage_to_zombie(car, 6.0) < crate::zombie::ZOMBIE_HEALTH);
-        assert!(ram_damage_to_zombie(car, 11.0) >= crate::zombie::ZOMBIE_HEALTH);
+        assert!(ram_damage_to_zombie(car, 6.0) < crate::zombie::stats().health);
+        assert!(ram_damage_to_zombie(car, 11.0) >= crate::zombie::stats().health);
         // Грузовик тяжелее: на той же скорости бьёт сильнее.
         let truck = VehicleKind::ArmyTruck.spec();
         assert!(ram_damage_to_zombie(truck, 6.0) > ram_damage_to_zombie(car, 6.0));

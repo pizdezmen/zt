@@ -13,6 +13,7 @@ use bevy::prelude::*;
 
 pub mod action;
 pub mod crowd;
+pub mod data;
 pub mod dev;
 pub mod ground;
 pub mod houses;

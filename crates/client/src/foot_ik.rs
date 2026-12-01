@@ -25,7 +25,21 @@ use shared::seat::Seated;
 use shared::zombie::Zombie;
 use shared::{Action, MotionState, Stance};
 
-use crate::zombie::ZombieLod;
+/// Что IK ног положено в этом кадре (пишет тот, кто решает, насколько
+/// подробно рисовать модель, например зомби вдали). Нет компонента: всё.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct IkLod {
+    /// Кости посчитаны анимацией в этом кадре.
+    pub animated: bool,
+    /// Достаточно близко для IK ног.
+    pub ik: bool,
+}
+
+impl Default for IkLod {
+    fn default() -> Self {
+        Self { animated: true, ik: true }
+    }
+}
 
 pub struct FootIkPlugin;
 
@@ -174,7 +188,7 @@ fn solve_feet(
         &Transform,
         Option<&MotionState>,
         Option<&Zombie>,
-        Option<&ZombieLod>,
+        Option<&IkLod>,
         Has<Seated>,
         &mut FootIk,
     )>,

@@ -30,7 +30,7 @@ use shared::{BODY_RADIUS, Player, STANDING_HEIGHT, SimPosition};
 use crate::inbox::Inbox;
 use crate::PlayerEntity;
 use crate::population::Population;
-use crate::zombie_damage::{DamageZombie, ZombieIndex};
+use crate::zombie_damage::{BodilessHealth, DamageZombie, ZombieIndex};
 use shared::tick::Tick;
 
 /// Дуло должно быть не дальше этого от плеча игрока, м.
@@ -73,9 +73,7 @@ impl Plugin for WeaponPlugin {
                 (handle_fire, handle_reload).chain().in_set(Tick::Input),
                 handle_hits.in_set(Tick::Hits),
                 finish_reload.in_set(Tick::Effects),
-                // Сначала инвентарь (там патроны), потом состояние оружия:
-                // оба идут хозяину по одному каналу, по порядку.
-                send_status.in_set(Tick::Send).after(crate::inventory::SendInventory),
+                send_status.in_set(Tick::Send),
             ),
         );
     }
@@ -228,6 +226,7 @@ fn handle_hits(
     mut players: Query<&mut Gunner>,
     zombies: Query<(&SimPosition, &Health), With<ZombieBody>>,
     population: Option<Res<Population>>,
+    bodiless: Res<BodilessHealth>,
     mut damage: MessageWriter<DamageZombie>,
 ) {
     let blocked = |a: Vec3, b: Vec3| obstacles.first_hit(a, b).is_some();
@@ -248,7 +247,7 @@ fn handle_hits(
                 .and_then(|&e| zombies.get(e).ok().map(|(feet, hp)| (feet.0, hp.0)))
                 .or_else(|| {
                     let record = population.as_ref()?.record(claim.zombie)?;
-                    Some((record.feet, record.health))
+                    Some((record.feet, *bodiless.0.get(&claim.zombie)?))
                 });
             match check_hit(&claim, &mut gunner, &catalog, target, &blocked) {
                 Ok(amount) => {
