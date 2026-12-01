@@ -377,4 +377,46 @@ mod tests {
         assert_eq!(again.killed, 1);
         assert!(again.record(victim).is_none());
     }
+
+    /// Зомби мира отдельно, на `MinimalPlugins`: подошёл игрок = записи рядом
+    /// стали телами со здоровьем из `BodilessHealth`, ушёл = снова записи.
+    #[test]
+    fn wake_near_player_and_sleep_when_gone() {
+        let (terrain, plan) = world();
+        let terrain = Terrain::new(terrain);
+        let plan = Plan::new(Arc::try_unwrap(plan).unwrap(), &terrain.0);
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, shared::tick::plugin, PopulationPlugin))
+            .insert_resource(WorldChanges::in_memory())
+            .insert_resource(terrain)
+            .insert_resource(plan);
+        let tick = |app: &mut App| {
+            app.world_mut().resource_mut::<Time>().advance_by(CHECK_EVERY);
+            app.world_mut().run_schedule(FixedUpdate);
+        };
+        tick(&mut app);
+        let (records, _) = app.world().resource::<Population>().counts();
+        assert!(records > 100);
+        // Ставим игрока прямо у какой-нибудь записи, раненой заранее.
+        let (victim, feet) = {
+            let pop = app.world().resource::<Population>();
+            let r = pop.cells.values().next().unwrap()[0];
+            (r.id, r.feet)
+        };
+        app.world_mut().resource_mut::<BodilessHealth>().0.insert(victim, 30.0);
+        let player = app.world_mut().spawn((Player, SimPosition(feet))).id();
+        tick(&mut app);
+        let bodies: Vec<(ZombieId, f32)> = app
+            .world_mut()
+            .query::<(&ZombieBody, &Health)>()
+            .iter(app.world())
+            .map(|(b, h)| (b.id, h.0))
+            .collect();
+        assert!(bodies.contains(&(victim, 30.0)), "запись рядом не стала телом с тем же здоровьем");
+        // Игрок ушёл: тела снова записи, здоровье помнится.
+        app.world_mut().despawn(player);
+        tick(&mut app);
+        assert_eq!(app.world_mut().query::<&ZombieBody>().iter(app.world()).count(), 0);
+        assert_eq!(app.world().resource::<BodilessHealth>().0.get(&victim), Some(&30.0));
+    }
 }

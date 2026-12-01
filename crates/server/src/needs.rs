@@ -120,3 +120,42 @@ fn send_to_owner(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shared::{Player, SimPosition};
+
+    /// Голод отдельно, вместе с уроном игроку (кто снимает здоровье).
+    fn app() -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, shared::tick::plugin, crate::player_damage::plugin, NeedsPlugin))
+            .init_resource::<ItemCatalog>();
+        app
+    }
+
+    fn tick(app: &mut App, secs: f32) {
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(core::time::Duration::from_secs_f32(secs));
+        app.world_mut().run_schedule(FixedUpdate);
+    }
+
+    #[test]
+    fn hunger_hurts_and_respawn_feeds() {
+        let mut app = app();
+        let p = app
+            .world_mut()
+            .spawn((Player, SimPosition(Vec3::ZERO), PlayerHealth::default(), Needs { food: 0.0, water: 0.0 }))
+            .id();
+        tick(&mut app, 1.0);
+        let health = *app.world().get::<PlayerHealth>(p).unwrap();
+        assert!(health.current < health.max, "голод не отнимает здоровье");
+        // Очень долго голодает: умирает, появляется заново сытым.
+        app.world_mut().get_mut::<PlayerHealth>(p).unwrap().current = 0.001;
+        tick(&mut app, 1.0);
+        assert_eq!(app.world().get::<PlayerHealth>(p).unwrap().deaths, 1);
+        let needs = *app.world().get::<Needs>(p).unwrap();
+        assert!(needs.food > 99.0 && needs.water > 99.0, "{needs:?}");
+    }
+}

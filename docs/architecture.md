@@ -169,6 +169,20 @@ client/src/weapon/   прицел, модели, эффекты, плагин cl
    Номер зомби `ZombieId` в уроне, смерти, попаданиях и зомби мира. Виды
    машин в `assets/vehicles.ron`. `movement` и `vehicle` разложены на части.
 
+5. Сделано (01.12.2026), после независимой проверки: урон и смерть игрока
+   одной механикой `server::player_damage` (событие `DamagePlayer`, после
+   смерти `PlayerRespawned`), травмы на сервере в `server::injuries`;
+   смерть зомби без тела тоже в `zombie_damage` (`BodilessHealth`). Числа
+   баланса в `assets/*.ron` (`zombies`, `player`, `needs`, `injuries`,
+   `vehicle_wear`, `world_cars`), читает `shared::data`. Игрок собирается
+   `server::players::player_body`. Порядок между механиками только фазами
+   (`MoveSet::Push` для толкания, износ машин внутри `server::vehicles`).
+   У клиента нет кругов модулей. Выделенный сервер собирает
+   `server::DedicatedServerPlugin`.
+
 Осталось на заметку: файлы `worldgen` (`special`, `plan`, `building`) и
 `client/ui/build.rs` около 740–800 строк кода; делить, когда в них будут
-новые правки.
+новые правки. Тестов на `MinimalPlugins` ещё нет у стрельбы, инвентаря,
+машин мира, сохранений, рассылки зомби, меню разработчика и у клиента:
+дописывать, когда механику правят. `Seated` по сети хранит `Entity` машины
+(lightyear сам переводит его в сущность у клиента), см. вопрос к правилу 8.
