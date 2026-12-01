@@ -9,11 +9,13 @@
 pub mod changes;
 pub mod dev;
 pub mod inbox;
+pub mod injuries;
 pub mod inventory;
 pub mod melee;
 pub mod needs;
 pub mod net;
 pub mod perf;
+pub mod player_damage;
 pub mod players;
 pub mod population;
 pub mod ron_file;
@@ -51,6 +53,8 @@ impl Plugin for GameServerPlugin {
             terrain_upload::plugin,
             perf::plugin,
             zombie_damage::plugin,
+            player_damage::plugin,
+            injuries::plugin,
             zombie_spawn::plugin,
             zombie_net::plugin,
             inventory::InventoryPlugin,

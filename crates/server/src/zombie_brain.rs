@@ -21,20 +21,19 @@
 //! и восемь соседних. Зомби без цели ищет игрока не каждый тик, а раз в
 //! [`LOOK_EVERY`] тиков (по очереди по номеру), и это один поиск в сетке по
 //! своей клетке. Зомби идут по ядрам (`par_iter_mut`): каждый пишет только
-//! свой ввод и свой мозг, удары собираются в общий список и применяются после.
+//! свой ввод и свой мозг, удары собираются в общий список и уходят событием
+//! [`DamagePlayer`]: урон и смерть считает `player_damage`.
 
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use shared::tick::Tick;
 use bevy::utils::Parallel;
-use shared::injuries::{Dice, Injuries};
-use shared::needs::Needs;
-use shared::player_health::{self, PlayerHealth};
+use shared::player_health::PlayerHealth;
 use shared::seat::Seated;
-use shared::terrain::{Plan, Terrain};
 use shared::zombie::ZombieBody;
+use crate::player_damage::{DamageCause, DamagePlayer};
 use crate::zombie_nav;
-use shared::{MotionState, Player, PlayerInput, PreviousSim, SimPosition, Velocity, BotInput};
+use shared::{Player, PlayerInput, SimPosition, BotInput};
 
 /// Дальше этого зомби игрока не замечает, м.
 pub const SIGHT: f32 = 20.0;
@@ -67,12 +66,13 @@ impl Plugin for ZombieBrainPlugin {
     fn build(&self, app: &mut App) {
         // У каждого тела зомби на сервере есть мозг.
         app.register_required_components::<ZombieBody, ZombieMind>()
+            .add_message::<DamagePlayer>()
             .init_resource::<zombie_nav::HouseFootprints>()
             .init_resource::<zombie_nav::NavFields>()
             .init_resource::<zombie_nav::Chased>()
             .add_systems(
                 FixedUpdate,
-                (zombie_nav::build_fields, think, respawn_dead)
+                (zombie_nav::build_fields, think)
                     .chain()
                     .in_set(Tick::Decide),
             );
@@ -205,11 +205,11 @@ fn think(
     time: Res<Time>,
     mut tick: Local<u32>,
     mut hits: Local<Parallel<Vec<Entity>>>,
-    mut dice: Local<Dice>,
     mut chasing: Local<Parallel<Vec<Entity>>>,
     fields: Res<zombie_nav::NavFields>,
     mut chased: ResMut<zombie_nav::Chased>,
-    mut players: Query<(Entity, &SimPosition, &mut PlayerHealth, Has<Seated>, Option<&mut Injuries>), With<Player>>,
+    players: Query<(Entity, &SimPosition, &PlayerHealth, Has<Seated>), With<Player>>,
+    mut damage: MessageWriter<DamagePlayer>,
     mut zombies: Query<(&ZombieBody, &SimPosition, &mut BotInput, &mut ZombieMind), Without<Player>>,
 ) {
     let dt = time.delta_secs();
@@ -219,8 +219,8 @@ fn think(
     // Снимок игроков, которых можно бить: живые и не в машине.
     let targets: Vec<Target> = players
         .iter()
-        .filter(|(_, _, h, seated, _)| !h.is_dead() && !seated)
-        .map(|(entity, p, _, _, _)| Target { entity, feet: p.0 })
+        .filter(|(_, _, h, seated)| !h.is_dead() && !seated)
+        .map(|(entity, p, _, _)| Target { entity, feet: p.0 })
         .collect();
     let by_entity: HashMap<Entity, usize> =
         targets.iter().enumerate().map(|(i, t)| (t.entity, i)).collect();
@@ -289,62 +289,9 @@ fn think(
     chased.0.clear();
     chased.0.extend(chasing.drain());
 
-    for entity in hits.drain() {
-        let Ok((_, _, mut h, _, injuries)) = players.get_mut(entity) else { continue };
-        // Удар может ранить: кровотечение или перелом (см. `injuries`).
-        if let Some(mut injuries) = injuries
-            && !h.is_dead()
-        {
-            let (bleed, fracture) = (dice.roll(), dice.roll());
-            injuries.zombie_hit(bleed, fracture);
-        }
-        if player_health::damage(&mut h, DAMAGE) {
-            info!("Игрок {entity:?} погиб");
-        }
-    }
-}
-
-/// Погибший игрок сразу появляется заново у места появления мира, с полным
-/// здоровьем, сытый, напоенный и без травм. Сидящий в машине ждёт, пока выйдет (зомби в машине не бьют,
-/// так что пока так не бывает).
-#[allow(clippy::type_complexity)]
-fn respawn_dead(
-    terrain: Option<Res<Terrain>>,
-    plan: Option<Res<Plan>>,
-    mut players: Query<
-        (
-            &mut PlayerHealth,
-            &mut SimPosition,
-            &mut Velocity,
-            &mut PreviousSim,
-            &mut MotionState,
-            Option<&mut Needs>,
-            Option<&mut Injuries>,
-        ),
-        (With<Player>, Without<Seated>, Without<ZombieBody>),
-    >,
-) {
-    for (mut health, mut position, mut velocity, mut previous, mut state, needs, injuries) in &mut players {
-        if !health.is_dead() {
-            continue;
-        }
-        let spawn = plan.as_ref().map_or((0.0, 0.0), |p| p.spawn);
-        let y = terrain.as_ref().map_or(0.0, |t| t.height(spawn.0, spawn.1));
-        position.0 = Vec3::new(spawn.0, y, spawn.1);
-        velocity.0 = Vec3::ZERO;
-        previous.position = position.0;
-        *state = MotionState::default();
-        *health = PlayerHealth {
-            current: health.max,
-            deaths: health.deaths.wrapping_add(1),
-            ..*health
-        };
-        if let Some(mut needs) = needs {
-            *needs = Needs::default();
-        }
-        if let Some(mut injuries) = injuries {
-            *injuries = Injuries::default();
-        }
+    // Удар дошёл: урон считает `player_damage`, травмы `injuries`.
+    for player in hits.drain() {
+        damage.write(DamagePlayer { player, amount: DAMAGE, cause: DamageCause::ZombieHit });
     }
 }
 

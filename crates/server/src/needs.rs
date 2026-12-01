@@ -1,8 +1,9 @@
-//! Голод, жажда и травмы на сервере: сытость и вода убывают со временем,
-//! кровотечение и голод на нуле отнимают здоровье. Вещь в руках (еда, вода,
-//! бинт, аптечка) используется по просьбе [`Consume`]. Хозяину шлём
-//! [`NeedsStatus`], когда число на полосе поменялось. Выносливость
-//! считается в движении (`shared`), травмы от ударов в `zombie_brain`.
+//! Голод и жажда на сервере: сытость и вода убывают со временем, на нуле
+//! отнимают здоровье (событием [`DamagePlayer`], урон считает
+//! `player_damage`). Вещь в руках (еда, вода, бинт, аптечка) используется по
+//! просьбе [`Consume`]. Хозяину шлём [`NeedsStatus`], когда число на полосе
+//! поменялось. Выносливость считается в движении (`shared`), травмы в
+//! `injuries`. Появился заново: сытый и напоенный.
 
 use bevy::prelude::*;
 
@@ -11,25 +12,30 @@ use lightyear::prelude::server::ClientOf;
 use lightyear::prelude::*;
 use shared::inventory::{Inventory, ItemCatalog};
 use shared::inventory_net::InventoryChannel;
+use crate::player_damage::{DamageCause, DamagePlayer, PlayerRespawned};
 use shared::injuries::{Injuries, hunger_rate};
 use shared::needs::{Consume, Needs, NeedsStatus, consumable, use_item, worth_using};
-use shared::player_health::{self, PlayerHealth};
+use shared::player_health::PlayerHealth;
 use shared::tick::Tick;
 
 pub struct NeedsPlugin;
 
 impl Plugin for NeedsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(crate::inbox::plugin::<Consume>).add_systems(
-            FixedUpdate,
-            (
-                // Съеденная вещь уходит из инвентаря; инвентарь уйдёт хозяину
-                // в фазе рассылки.
-                consume.in_set(Tick::Input),
-                (drain, hurt).chain().in_set(Tick::Effects),
-                send_to_owner.in_set(Tick::Send),
-            ),
-        );
+        app.add_plugins(crate::inbox::plugin::<Consume>)
+            .add_message::<DamagePlayer>()
+            .add_message::<PlayerRespawned>()
+            .add_systems(
+                FixedUpdate,
+                (
+                    // Съеденная вещь уходит из инвентаря; инвентарь уйдёт
+                    // хозяину в фазе рассылки.
+                    consume.in_set(Tick::Input),
+                    starve.in_set(Tick::Hits),
+                    (drain, reset_on_respawn).in_set(Tick::Effects),
+                    send_to_owner.in_set(Tick::Send),
+                ),
+            );
     }
 }
 
@@ -44,13 +50,22 @@ fn drain(time: Res<Time>, mut players: Query<&mut Needs>) {
     }
 }
 
-/// Кровотечение и голод с жаждой на нуле отнимают здоровье.
-fn hurt(time: Res<Time>, mut players: Query<(&Needs, &Injuries, &mut PlayerHealth)>) {
+/// Голод и жажда на нуле отнимают здоровье.
+fn starve(time: Res<Time>, players: Query<(Entity, &Needs)>, mut damage: MessageWriter<DamagePlayer>) {
     let dt = time.delta_secs();
-    for (needs, injuries, mut health) in &mut players {
-        let rate = injuries.bleed_rate() + hunger_rate(needs.food, needs.water);
-        if rate > 0.0 && player_health::damage(&mut health, rate * dt) {
-            info!("Игрок погиб от ран или голода");
+    for (player, needs) in &players {
+        let rate = hunger_rate(needs.food, needs.water);
+        if rate > 0.0 {
+            damage.write(DamagePlayer { player, amount: rate * dt, cause: DamageCause::Hunger });
+        }
+    }
+}
+
+/// Появился заново: сытый и напоенный.
+fn reset_on_respawn(mut respawned: MessageReader<PlayerRespawned>, mut players: Query<&mut Needs>) {
+    for r in respawned.read() {
+        if let Ok(mut needs) = players.get_mut(r.player) {
+            *needs = Needs::default();
         }
     }
 }
