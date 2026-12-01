@@ -1,260 +1,99 @@
-//! Дальние зомби: простая модель без скелета.
+//! Простые модели зомби: одна сетка без скелета вместо полной модели.
 //!
-//! Модель зомби со скелетом = около 57 сущностей (кости, сетка, плеер
-//! анимации). Зомби видно на [`shared::zombie_net::ZOMBIE_VIEW_DISTANCE`]
-//! (1 км), в городе это тысячи моделей и сотни тысяч сущностей. Каждый кадр
-//! Bevy проходит их все: положения костей, анимация, границы, видимость.
-//! Это и съедало кадр (строка «Отправка» в замерах F3).
+//! Полная модель зомби со скелетом = около 57 сущностей (кости, сетка, плеер
+//! анимации), и каждый кадр Bevy проходит их все: анимация, положения
+//! костей, границы, видимость. Тысяча полных моделей стоит больше, чем вся
+//! остальная игра (строка «Отправка» в замерах F3).
 //!
-//! Поэтому дальше [`FAR_DISTANCE`] от камеры зомби рисуется одной сеткой без
-//! костей, «запечённой» в позе из клипа `idle`, одна сущность на зомби.
-//! Подошёл ближе: снова полная модель с анимацией и IK ног (переключение с
-//! запасом [`HYSTERESIS`], чтобы на границе не моргало).
+//! Поэтому полную модель получают только ближние зомби: не дальше
+//! [`FAR_DISTANCE`] от камеры и не больше [`NEAR_BUDGET`] ближайших. Остальные
+//! рисуются простой моделью: одна сетка, запечённая заранее в позах клипов
+//! (см. `bake.rs`). Идущий или бегущий простой зомби меняет сетку на
+//! следующий кадр клипа, стоящий стоит в позе `idle`.
 //!
-//! Запекание: при загрузке модели каждого вида ставим глубоко под землёй
-//! (скрытыми), включаем `idle`, через пару кадров считаем по костям, где
-//! оказалась каждая вершина, и сохраняем как обычную сетку
-//! ([`FarMeshes`]). Пока сетка вида не готова, такой зомби остаётся полной
-//! моделью.
+//! На границе переключение с запасом ([`HYSTERESIS`], [`BUDGET_HYSTERESIS`]),
+//! чтобы не моргало. Пока сетки вида не запечены, такой зомби остаётся
+//! полной моделью.
 
-use bevy::camera::primitives::{Aabb, MeshAabb};
-use bevy::mesh::VertexAttributeValues;
-use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::prelude::*;
-use bevy::world_serialization::WorldAssetRoot;
 use shared::zombie::Zombie;
 
+use super::bake::{FRAMES, FarMeshes, pose};
+use super::{HasModel, IDLE, MODEL_NAME, ZombieAnimLod, ZombieAssets, clip_and_rate, view_transform};
 use crate::camera::GameCamera;
 use crate::foot_ik::{FootIk, FootIkRig, IkLod};
-use super::{HasModel, MODEL_NAME, ZombieAnimLod, ZombieAssets, view_transform};
 use crate::zombie_net::Corpse;
 
-/// Запекание простых сеток и переключение моделей, до того как зомби
-/// получат полные модели (`add_models`).
+/// Переключение моделей до того, как зомби получат полные модели
+/// (`add_models`), и смена кадров у простых.
 pub(super) fn plugin(app: &mut App) {
-    app.init_resource::<FarMeshes>().add_systems(
+    app.add_systems(
         Update,
-        (start_bakers, bake, switch_models)
-            .chain()
-            .before(super::add_models)
-            .run_if(resource_exists::<ZombieAssets>),
+        (switch_models.before(super::add_models), animate_far).run_if(resource_exists::<ZombieAssets>),
     );
 }
 
-/// Дальше этого от камеры (м) зомби простой моделью. Совпадает с
-/// расстоянием, где кости и так считаются только раз в 4 кадра.
+/// Дальше этого от камеры (м) зомби всегда простой моделью.
 pub const FAR_DISTANCE: f32 = 120.0;
 /// Запас на границе, м: простой становится полным ближе
 /// `FAR_DISTANCE - HYSTERESIS`, полный простым дальше `FAR_DISTANCE`.
 const HYSTERESIS: f32 = 10.0;
+/// Полных моделей не больше стольких ближайших к камере зомби. Толпа в
+/// 10 тысяч рядом с игроком: полные только у передних, задние простые.
+pub const NEAR_BUDGET: usize = 250;
+/// Запас для ограничения [`NEAR_BUDGET`]: полный остаётся полным, пока он
+/// среди стольких ближайших (на пятую часть больше), чтобы не моргал.
+const BUDGET_KEEP: usize = NEAR_BUDGET + NEAR_BUDGET / 5;
 /// Сколько простых зомби за кадр превращать в полные (модель со скелетом
 /// создаётся дорого), чтобы не было рывка, когда подходишь к толпе.
 const NEAR_PER_FRAME: usize = 48;
-/// Где под землёй стоят модели для запекания, м.
-const BAKE_DEPTH: f32 = -2000.0;
-/// Момент клипа `idle`, в котором запекаем позу, с.
-const BAKE_POSE_SECS: f32 = 0.5;
-/// Сколько кадров анимации ждать до запекания.
-const BAKE_FRAMES: u32 = 3;
 
-/// Простые сетки по виду зомби (по месту в `ZombieAssets::scenes`): сетка и
-/// материал каждой части. Пустой список = вид ещё не запечён.
-#[derive(Resource, Default)]
-pub struct FarMeshes(Vec<Vec<FarPart>>);
-
-/// Часть простой модели. Границы считаем один раз при запекании: иначе
-/// Bevy считал бы их по всем вершинам у каждого нового простого зомби.
-#[derive(Clone)]
-struct FarPart {
-    mesh: Handle<Mesh>,
-    material: Handle<StandardMaterial>,
-    aabb: Aabb,
-}
-
-impl FarMeshes {
-    /// Все ли виды уже запечены (или не запеклись совсем).
-    pub fn ready(&self) -> bool {
-        !self.0.is_empty() && self.0.iter().all(|p| !p.is_empty())
-    }
-
-    fn of(&self, variant: u8) -> Option<&[FarPart]> {
-        if self.0.is_empty() {
-            return None;
-        }
-        let parts = &self.0[variant as usize % self.0.len()];
-        (!parts.is_empty()).then_some(parts.as_slice())
-    }
-}
-
-/// Зомби сейчас простой моделью: дочерние сущности с сетками.
+/// Зомби с сервера выбран для полной модели, `add_models` её поставит.
 #[derive(Component)]
-pub struct FarModel(Vec<Entity>);
+pub(super) struct WantsFull;
 
-/// Модель вида `variant`, которую запекаем.
+/// Зомби сейчас простой моделью: дочерние сущности с сетками, какая поза
+/// показана и где он в клипе.
 #[derive(Component)]
-pub(crate) struct Baker {
-    variant: usize,
-    frames: u32,
+pub struct FarModel {
+    parts: Vec<Entity>,
+    pose: usize,
+    clip: usize,
+    /// Время в клипе, с.
+    time: f32,
 }
 
-/// Ставит модели всех видов для запекания (один раз).
-fn start_bakers(
-    mut commands: Commands,
-    assets: Res<ZombieAssets>,
-    mut far: ResMut<FarMeshes>,
-    mut started: Local<bool>,
-) {
-    if *started {
-        return;
+/// Расстояние до `n`-го ближайшего зомби (бесконечность, если их меньше).
+fn nth_distance(distances: &mut [f32], n: usize) -> f32 {
+    if distances.len() <= n {
+        return f32::INFINITY;
     }
-    *started = true;
-    far.0 = vec![Vec::new(); assets.scenes.len()];
-    for (variant, (_, scene)) in assets.scenes.iter().enumerate() {
-        commands
-            .spawn((
-                Name::new("ZombieBaker"),
-                Baker { variant, frames: 0 },
-                Transform::from_xyz(0.0, BAKE_DEPTH, 0.0),
-                Visibility::Hidden,
-            ))
-            .with_child((WorldAssetRoot(scene.clone()), Transform::default()));
-    }
+    *distances.select_nth_unstable_by(n, f32::total_cmp).1
 }
 
-/// Включает `idle` у загрузившихся моделей для запекания и через
-/// [`BAKE_FRAMES`] кадров запекает их сетки.
-fn bake(
-    mut commands: Commands,
-    assets: Res<ZombieAssets>,
-    mut bakers: Query<(Entity, &mut Baker, &GlobalTransform)>,
-    descendants: Query<&Children>,
-    mut players: Query<(&mut AnimationPlayer, Has<AnimationGraphHandle>)>,
-    skinned: Query<(&Mesh3d, &MeshMaterial3d<StandardMaterial>, &SkinnedMesh)>,
-    globals: Query<&GlobalTransform>,
-    bindposes: Res<Assets<SkinnedMeshInverseBindposes>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut far: ResMut<FarMeshes>,
-) {
-    for (root, mut baker, root_global) in &mut bakers {
-        // Сцена ещё не появилась.
-        let Some(player) = descendants.iter_descendants(root).find(|e| players.contains(*e)) else {
-            continue;
-        };
-        let Ok((mut animation, has_graph)) = players.get_mut(player) else {
-            continue;
-        };
-        if !has_graph {
-            if let Some(&idle) = assets.clips.first() {
-                animation.play(idle).repeat().seek_to(BAKE_POSE_SECS);
-                animation.pause_all();
-                commands.entity(player).insert(AnimationGraphHandle(assets.graph.clone()));
-            }
-            continue;
-        }
-        baker.frames += 1;
-        if baker.frames < BAKE_FRAMES {
-            continue;
-        }
-        let to_local = root_global.to_matrix().inverse();
-        let mut parts = Vec::new();
-        for entity in descendants.iter_descendants(root) {
-            let Ok((mesh, material, skin)) = skinned.get(entity) else {
-                continue;
-            };
-            let Some(inverse) = bindposes.get(&skin.inverse_bindposes) else {
-                continue;
-            };
-            let joints: Option<Vec<Mat4>> = skin
-                .joints
-                .iter()
-                .zip(inverse.iter())
-                .map(|(joint, inverse)| globals.get(*joint).ok().map(|g| to_local * g.to_matrix() * *inverse))
-                .collect();
-            let baked = joints.and_then(|joints| meshes.get(&mesh.0).and_then(|m| bake_mesh(m, &joints)));
-            if let Some(baked) = baked
-                && let Some(aabb) = baked.get_aabb()
-            {
-                parts.push(FarPart {
-                    mesh: meshes.add(baked),
-                    material: material.0.clone(),
-                    aabb,
-                });
-            }
-        }
-        if parts.is_empty() {
-            warn!("Зомби вида {}: не удалось запечь простую модель", baker.variant);
-        }
-        if let Some(slot) = far.0.get_mut(baker.variant) {
-            *slot = parts;
-        }
-        commands.entity(root).despawn();
+/// До каких расстояний зомби может стать полным и остаться полным.
+#[derive(Clone, Copy, Debug)]
+struct Limits {
+    enter: f32,
+    keep: f32,
+}
+
+impl Limits {
+    fn of(distances: &mut [f32]) -> Self {
+        let keep = nth_distance(distances, BUDGET_KEEP).min(FAR_DISTANCE);
+        let enter = nth_distance(distances, NEAR_BUDGET).min(FAR_DISTANCE - HYSTERESIS);
+        Self { enter, keep }
+    }
+
+    /// Полным ли быть зомби на расстоянии `distance`.
+    fn wants_full(self, distance: f32, now_full: bool) -> bool {
+        if now_full { distance <= self.keep } else { distance < self.enter }
     }
 }
 
-/// Сетка со скелетом → обычная сетка в позе, где матрица кости `i` =
-/// `joints[i]` (уже с обратной матрицей привязки, в координатах зомби).
-fn bake_mesh(mesh: &Mesh, joints: &[Mat4]) -> Option<Mesh> {
-    let Ok(VertexAttributeValues::Float32x3(positions)) = mesh.try_attribute(Mesh::ATTRIBUTE_POSITION) else {
-        return None;
-    };
-    let indices: Vec<[u16; 4]> = match mesh.try_attribute(Mesh::ATTRIBUTE_JOINT_INDEX).ok()? {
-        VertexAttributeValues::Uint16x4(v) => v.clone(),
-        VertexAttributeValues::Uint8x4(v) => v.iter().map(|j| j.map(u16::from)).collect(),
-        _ => return None,
-    };
-    let Ok(VertexAttributeValues::Float32x4(weights)) = mesh.try_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT) else {
-        return None;
-    };
-    if indices.len() != positions.len() || weights.len() != positions.len() {
-        return None;
-    }
-    let skin: Vec<Mat4> = indices
-        .iter()
-        .zip(weights)
-        .map(|(index, weight)| {
-            let mut m = Mat4::ZERO;
-            for k in 0..4 {
-                if weight[k] != 0.0 {
-                    m += *joints.get(index[k] as usize).unwrap_or(&Mat4::IDENTITY) * weight[k];
-                }
-            }
-            m
-        })
-        .collect();
-    let mut out = mesh.clone();
-    let new_positions: Vec<[f32; 3]> = positions
-        .iter()
-        .zip(&skin)
-        .map(|(p, m)| m.transform_point3(Vec3::from(*p)).to_array())
-        .collect();
-    out.try_insert_attribute(Mesh::ATTRIBUTE_POSITION, new_positions).ok()?;
-    if let Ok(VertexAttributeValues::Float32x3(normals)) = mesh.try_attribute(Mesh::ATTRIBUTE_NORMAL) {
-        let normals: Vec<[f32; 3]> = normals
-            .iter()
-            .zip(&skin)
-            .map(|(n, m)| m.transform_vector3(Vec3::from(*n)).normalize_or(Vec3::Y).to_array())
-            .collect();
-        out.try_insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals).ok()?;
-    }
-    if let Ok(VertexAttributeValues::Float32x4(tangents)) = mesh.try_attribute(Mesh::ATTRIBUTE_TANGENT) {
-        let tangents: Vec<[f32; 4]> = tangents
-            .iter()
-            .zip(&skin)
-            .map(|(t, m)| {
-                let v = m.transform_vector3(Vec3::new(t[0], t[1], t[2])).normalize_or(Vec3::X);
-                [v.x, v.y, v.z, t[3]]
-            })
-            .collect();
-        out.try_insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents).ok()?;
-    }
-    out.try_remove_attribute(Mesh::ATTRIBUTE_JOINT_INDEX).ok()?;
-    out.try_remove_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT).ok()?;
-    out.final_aabb = None;
-    Some(out)
-}
-
-/// Дальние зомби становятся простыми, ближние полными. Новым зомби сразу
-/// простая модель, если далеко; полную ставит `add_models` (идёт следом).
+/// Дальние и лишние зомби становятся простыми, ближние полными. Новым
+/// зомби сразу простая модель, если им не положена полная; полную ставит
+/// `add_models` (идёт следом).
 #[allow(clippy::type_complexity)]
 fn switch_models(
     mut commands: Commands,
@@ -268,17 +107,25 @@ fn switch_models(
     names: Query<&Name>,
 ) {
     let eye = cameras.iter().next().map(|c| c.translation());
+    let distance = |z: &Zombie| eye.map_or(0.0, |eye| eye.distance(z.position));
+    let mut distances: Vec<f32> = zombies.iter().map(|(_, z, ..)| distance(z)).collect();
+    let limits = Limits::of(&mut distances);
+
     let mut to_near = 0;
     for (entity, zombie, children, has_model, far_model) in &zombies {
-        let distance = eye.map_or(0.0, |eye| eye.distance(zombie.position));
-        let parts = far.of(zombie.variant);
-        let want_far = lod.far_models
-            && parts.is_some()
-            && match far_model {
-                Some(_) => distance > FAR_DISTANCE - HYSTERESIS,
-                None => distance > FAR_DISTANCE,
-            };
+        let parts = far.parts(zombie.variant, pose(IDLE, 0));
+        let want_far =
+            lod.far_models && parts.is_some() && !limits.wants_full(distance(zombie), far_model.is_none());
         match (far_model, want_far) {
+            // Новому зомби положена полная модель: её поставит `add_models`
+            // (только тем, кого выбрали здесь). Пока простые модели не
+            // запечены (первую секунду), новые ждут без модели: иначе толпа
+            // на старте вся встала бы полными.
+            (None, false) if !has_model => {
+                if !lod.far_models || far.ready() {
+                    commands.entity(entity).insert(WantsFull);
+                }
+            }
             // Простой подошёл близко: убираем сетки, полную модель поставит
             // `add_models`.
             (Some(model), false) => {
@@ -286,30 +133,28 @@ fn switch_models(
                     continue;
                 }
                 to_near += 1;
-                for part in &model.0 {
+                for part in &model.parts {
                     commands.entity(*part).despawn();
                 }
-                commands.entity(entity).remove::<FarModel>();
+                commands.entity(entity).remove::<FarModel>().insert(WantsFull);
             }
-            // Полный (или новый) ушёл далеко.
+            // Полный (или новый) ушёл далеко или стал лишним.
             (None, true) => {
                 let Some(parts) = parts else {
                     continue;
                 };
-                let mut e = commands.entity(entity);
                 if has_model {
                     for child in children.into_iter().flatten() {
                         if names.get(*child).is_ok_and(|n| n.as_str() == MODEL_NAME) {
                             commands.entity(*child).despawn();
                         }
                     }
-                    e = commands.entity(entity);
-                    e.remove::<(HasModel, IkLod, FootIkRig, FootIk)>();
+                    commands.entity(entity).remove::<(HasModel, IkLod, FootIkRig, FootIk)>();
                 } else {
-                    e.insert((view_transform(zombie), Visibility::default()));
+                    commands.entity(entity).insert((view_transform(zombie), Visibility::default()));
                 }
                 let mut spawned = Vec::with_capacity(parts.len());
-                e.with_children(|parent| {
+                commands.entity(entity).with_children(|parent| {
                     for part in parts {
                         spawned.push(
                             parent
@@ -323,9 +168,76 @@ fn switch_models(
                         );
                     }
                 });
-                e.insert(FarModel(spawned));
+                // Вразнобой, чтобы толпа не шагала в ногу.
+                let time = (entity.index_u32() % 97) as f32 * 0.1;
+                commands.entity(entity).insert(FarModel {
+                    parts: spawned,
+                    pose: pose(IDLE, 0),
+                    clip: IDLE,
+                    time,
+                });
             }
             _ => {}
         }
+    }
+}
+
+/// Простые зомби «идут»: время в клипе по скорости тела, сетка = ближайший
+/// запечённый кадр. Сетка меняется, только когда сменился кадр.
+fn animate_far(
+    time: Res<Time>,
+    far: Res<FarMeshes>,
+    mut zombies: Query<(&Zombie, &mut FarModel)>,
+    mut parts: Query<(&mut Mesh3d, &mut bevy::camera::primitives::Aabb)>,
+) {
+    let dt = time.delta_secs();
+    for (zombie, mut model) in &mut zombies {
+        let (clip, rate) = clip_and_rate(zombie);
+        model.clip = clip;
+        let duration = far.duration(clip);
+        let frame = if duration > 0.0 && clip != IDLE {
+            model.time = (model.time + dt * rate).rem_euclid(duration);
+            (model.time / duration * FRAMES as f32) as usize
+        } else {
+            0
+        };
+        let wanted = pose(clip, frame);
+        if wanted == model.pose {
+            continue;
+        }
+        let Some(new_parts) = far.parts(zombie.variant, wanted) else {
+            continue;
+        };
+        model.pose = wanted;
+        for (entity, part) in model.parts.iter().zip(new_parts) {
+            if let Ok((mut mesh, mut aabb)) = parts.get_mut(*entity) {
+                mesh.0 = part.mesh.clone();
+                *aabb = part.aabb;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn budget_keeps_nearest() {
+        // Мало зомби: ограничение только по расстоянию.
+        let limits = Limits::of(&mut vec![5.0; 10]);
+        assert!(limits.wants_full(FAR_DISTANCE - HYSTERESIS - 1.0, false));
+        assert!(!limits.wants_full(FAR_DISTANCE - 1.0, false));
+        assert!(limits.wants_full(FAR_DISTANCE - 1.0, true));
+        assert!(!limits.wants_full(FAR_DISTANCE + 1.0, true));
+        // Много: новые полные только среди NEAR_BUDGET ближайших, а полные
+        // держатся, пока среди BUDGET_KEEP ближайших.
+        let mut many: Vec<f32> = (0..1000).map(|i| i as f32 * 0.1).collect();
+        let limits = Limits::of(&mut many);
+        let at = |rank: usize| rank as f32 * 0.1;
+        assert!(limits.wants_full(at(NEAR_BUDGET - 1), false));
+        assert!(!limits.wants_full(at(NEAR_BUDGET + 1), false));
+        assert!(limits.wants_full(at(NEAR_BUDGET + 1), true));
+        assert!(!limits.wants_full(at(BUDGET_KEEP + 1), true));
     }
 }
