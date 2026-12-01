@@ -23,3 +23,5 @@
 # SVG значков (пишет tools/icons/make_icons.py, в игре только PNG).
 /tools/icons/svg/
 /schedules/
+# Кэш Python от запуска инструментов.
+__pycache__/
